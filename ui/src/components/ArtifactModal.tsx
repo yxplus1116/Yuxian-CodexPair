@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { ChevronDown, Clock3, FileCode2, FileText, MessageSquareText, Terminal, X } from "lucide-react";
 import { getArtifact } from "../mcp";
 import type { Artifact, TaskRecord, TimelineEvent } from "../types";
+import { useOverlay, type Overlay } from "../useOverlay";
 import { fmtDuration, fmtShortTime, formatDurationInText } from "../utils/format";
 import { CopyButton, Notice } from "./Feedback";
 import { FileDiffWorkbench } from "./FileDiffWorkbench";
@@ -76,10 +77,17 @@ function ArtifactFiles({ task, event, files, revision }: Omit<EventProps, "actor
   </>;
 }
 
-/** 独立挂载到 body，避免时间轴裁切。关闭后恢复进入弹窗前的焦点和滚动设置 */
-function ArtifactModal({ task, event, actor, files, revision, available, initial, close }: EventProps & {
-  files: ChangedFile[]; available: Tab[]; initial: Tab; close: () => void;
-}): JSX.Element {
+/** 退场时保留选中材料和内部滚动位置，直到对话框自身动画结束 */
+interface ModalProps extends EventProps, Pick<Overlay<Tab>, "state" | "close" | "onAnimationEnd"> {
+  files: ChangedFile[];
+  available: Tab[];
+  initial: Tab;
+}
+
+/** 独立挂载到 body，避免时间轴裁切。卸载后恢复进入弹窗前的焦点和滚动设置 */
+function ArtifactModal({
+  task, event, actor, files, revision, available, initial, state, close, onAnimationEnd,
+}: ModalProps): JSX.Element {
   const [current, setCurrent] = useState(initial);
   const id = useId();
   const panel = useRef<HTMLDivElement>(null);
@@ -132,8 +140,9 @@ function ArtifactModal({ task, event, actor, files, revision, available, initial
     e.currentTarget.querySelectorAll("button")[index].focus();
   }
 
-  return createPortal(<div className="modal-shade" onClick={e => { if (e.target === e.currentTarget) close(); }}>
-    <div className="artifact-modal" role="dialog" aria-modal="true" aria-labelledby={id + "-title"} ref={panel}>
+  return createPortal(<div className="modal-shade" data-state={state} onClick={e => { if (e.target === e.currentTarget) close(); }}>
+    <div className="artifact-modal" data-state={state} onAnimationEnd={onAnimationEnd}
+      role="dialog" aria-modal="true" aria-labelledby={id + "-title"} ref={panel}>
       <header className="modal-title">
         <h2 id={id + "-title"}>{formatDurationInText(event.title)}</h2>
         <button ref={closeButton} className="icon" aria-label="关闭查看器" title="关闭查看器" onClick={close}>
@@ -162,7 +171,7 @@ function ArtifactModal({ task, event, actor, files, revision, available, initial
 /** 每轮只展示一个文件入口，材料在用户选择时才打开并读取 */
 export function EventActions(props: EventProps): JSX.Element | null {
   const { event } = props;
-  const [selected, setSelected] = useState<Tab>();
+  const { value: selected, show, state, close, onAnimationEnd } = useOverlay<Tab>("dialog-out");
   const files = eventFiles(event);
   const totals = fileTotals(files, event.diff_stat);
   const present = {
@@ -176,7 +185,7 @@ export function EventActions(props: EventProps): JSX.Element | null {
   return <div className="event-actions">
     {available.map(tab => <button key={tab.id} aria-haspopup="dialog" onClick={e => {
       e.currentTarget.focus({ preventScroll: true });
-      setSelected(tab);
+      show(tab);
     }}>
       <tab.icon strokeWidth={1.75} />{tab.label}
       {tab.id === "files" && <>
@@ -185,6 +194,6 @@ export function EventActions(props: EventProps): JSX.Element | null {
       </>}
     </button>)}
     {selected && <ArtifactModal {...props} initial={selected} available={available} files={files}
-      close={() => setSelected(undefined)} />}
+      state={state} close={close} onAnimationEnd={onAnimationEnd} />}
   </div>;
 }

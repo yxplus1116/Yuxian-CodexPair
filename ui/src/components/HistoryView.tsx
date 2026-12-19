@@ -1,12 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
-  ArrowLeft, ChevronDown, Clock3, Coins, Cpu, FileCode2, Folder, Gauge, GitBranch, History, Layers,
+  ArrowLeft, ChevronDown, Clock3, Coins, FileCode2, Folder, GitBranch, History, Layers,
   Repeat, Search, ShieldCheck, Timer, X,
 } from "lucide-react";
 import { getTask } from "../mcp";
 import type { DashboardState, Phase, TaskCard, TaskKey, TaskRecord } from "../types";
 import { exactTokens, fmtDuration, fmtRelativeTime, fmtShortTime, fmtTokens } from "../utils/format";
-import { ModelUsagePanel } from "./ModelUsagePanel";
+import { CodexSpecs, ModelUsagePanel } from "./ModelUsagePanel";
 import { Notice } from "./Feedback";
 import { taskFiles } from "./FileListView";
 import { FileChangesSection } from "./FileDiffWorkbench";
@@ -167,13 +167,9 @@ function Detail({ target, revision, onBack }: { target: TaskKey; revision: strin
           <TaskHeading task={task} phase={task.phase} />
           <div className="detail-context">
             <p className="muted mono" title={task.cwd}>{task.cwd}</p>
-            {!task.model_usage.length && <div className="wrap history-meta">
-              {task.codex_model && <span><Cpu strokeWidth={1.75} />{task.codex_model}</span>}
-              {task.codex_effort && <span><Gauge strokeWidth={1.75} />{task.codex_effort}</span>}
-            </div>}
             <time dateTime={task.started_at}>{fmtShortTime(task.started_at)} 开始</time>
           </div>
-          <ModelUsagePanel rows={task.model_usage} />
+          <CodexSpecs rows={task.model_usage} model={task.codex_model} effort={task.codex_effort || task.effort_override} withLogo />
           <FileChangesSection task={task} files={taskFiles(task)} revision={revision} />
           <TimelineList task={task} revision={revision} />
         </>}

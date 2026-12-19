@@ -12,7 +12,8 @@ import { taskFiles } from "./FileListView";
 import { FileDiffWorkbench } from "./FileDiffWorkbench";
 import { MarkdownView } from "./MarkdownView";
 import { TerminalLogView } from "./TerminalLogView";
-import { TimelineList } from "./TimelineList";
+import { TimelineList, type TimelineJump } from "./TimelineList";
+import { TimelineOverviewTrigger } from "./TimelineOverview";
 
 const examples = [
   "/codex-pair 帮我排查并修复当前项目里的一个 Bug",
@@ -54,7 +55,7 @@ const panels = [
 ] as const;
 
 /** 仅在查看含裁剪正文的实时轴时补齐原文，不用历史详情覆盖更新的实时事件 */
-function LiveTimeline({ task, revision }: { task: TaskRecord; revision: number }): JSX.Element {
+function LiveTimeline({ task, revision, jump }: { task: TaskRecord; revision: number; jump?: TimelineJump }): JSX.Element {
   const { workspace_key, task_id, events } = task;
   const [details, setDetails] = useState<Map<string, string>>();
   const [failed, setFailed] = useState(false);
@@ -76,25 +77,38 @@ function LiveTimeline({ task, revision }: { task: TaskRecord; revision: number }
   return <>
     {events.length === 30 && <p className="archive-hint">显示最近 30 条记录，完整时间轴可在历史回放中查看</p>}
     {ids && failed && <p className="archive-hint" role="alert">部分正文仅显示摘要，请刷新看板重试</p>}
-    <TimelineList task={timeline} revision={revision} />
+    <TimelineList task={timeline} revision={revision} hideTitle jump={jump} />
   </>;
 }
 
 /** 运行期间仅使用轻量快照，完整材料由时间轴按需读取 */
 function Inspector({ state, revision }: { state: DashboardState; revision: number }): JSX.Element {
   const [active, setActive] = useState<typeof panels[number]["id"]>("log");
+  const [jump, setJump] = useState<TimelineJump>();
   const { active_task: task, live, live_prompt_preview: prompt } = state;
   const events = task?.events ?? [];
   const files = task ? taskFiles(task) : [];
   const counts = { log: null, prompt: null, files: files.length, timeline: events.length };
+  /** 切换到时间轴和定位同批提交，连续选择同一事件也会重新定位 */
+  function selectEvent(id: string): void {
+    setActive("timeline");
+    setJump(previous => ({ id, nonce: (previous?.nonce ?? 0) + 1 }));
+  }
+
   return (
     <section className="card inspector" aria-label="实时详情">
       <nav aria-label="检查内容" className="inspector-tabs">
         {panels.map(({ id, name, icon: Icon }) => (
-          <button key={id} aria-pressed={active === id} onClick={() => setActive(id)}>
-            <Icon strokeWidth={1.75} />{name}
-            {counts[id] != null && <span className="count">{counts[id]}</span>}
-          </button>
+          <div key={id} className="tab-slot">
+            <button className="inspector-tab" aria-pressed={active === id} onClick={() => {
+              setJump(undefined);
+              setActive(id);
+            }}>
+              <Icon strokeWidth={1.75} />{name}
+              {counts[id] != null && <span className="count">{counts[id]}</span>}
+            </button>
+            {id === "timeline" && events.length > 0 && <TimelineOverviewTrigger events={events} onSelectEvent={selectEvent} />}
+          </div>
         ))}
       </nav>
       {active === "log" && <TerminalLogView key={live.run_id} text={state.live_log_tail} live={live.running} />}
@@ -106,7 +120,7 @@ function Inspector({ state, revision }: { state: DashboardState; revision: numbe
       </> : <div className="empty"><FileText strokeWidth={1.75} />本轮尚未下发派工单</div>)}
       {active === "files" && (task ? <FileDiffWorkbench task={task} files={files} revision={revision} />
         : <div className="empty">暂无任务文件记录</div>)}
-      {active === "timeline" && (task ? <LiveTimeline task={task} revision={revision} />
+      {active === "timeline" && (task ? <LiveTimeline task={task} revision={revision} jump={jump} />
         : <div className="empty">暂无事件记录</div>)}
     </section>
   );

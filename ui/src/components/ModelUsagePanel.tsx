@@ -2,6 +2,32 @@ import { AntigravityLogo, CodexLogo } from "./BrandLogos";
 import type { ModelUsage } from "../types";
 import { exactTokens, fmtDuration, fmtTokens, usageTitle } from "../utils/format";
 
+/** 实时卡片已有头像，历史详情在摘要前补充同一身份标志 */
+interface CodexSpecsProps {
+  rows: ModelUsage[];
+  model?: string | null;
+  effort?: string | null;
+  withLogo?: boolean;
+}
+
+/** 只合计本任务实测的 Codex 行，避免混入宿主用量或把缺测显示为零 */
+export function CodexSpecs({ rows, model, effort, withLogo }: CodexSpecsProps): JSX.Element | null {
+  const codex = rows.filter(row => row.actor === "codex");
+  const measured = codex.filter(row => row.tokens_available && row.billable_tokens != null);
+  const name = model?.trim() || (codex.length === 1 ? codex[0].model : undefined);
+  const level = effort?.trim() || codex.find(row => row.model === name)?.effort;
+  if (!name && !level && !measured.length) return null;
+  const billable = measured.reduce((total, row) => total + (row.billable_tokens ?? 0), 0);
+  const breakdown = measured.map(row => row.model + "\n" + usageTitle(row));
+  const title = ["Codex 计费合计 " + exactTokens(billable), ...breakdown].join("\n\n");
+  return <div className="codex-specs">
+    {withLogo && <CodexLogo />}
+    {name && <span className="spec-model" title={name}>{name}</span>}
+    {level && <span className="chip" title={level}>{level}</span>}
+    {measured.length > 0 && <span className="spec-tokens" title={title}>Token <strong>{fmtTokens(billable)}</strong></span>}
+  </div>;
+}
+
 /** 模型明细只展示实测的计数，输入量为零时不显示缓存命中率 */
 function UsageRow({ row }: { row: ModelUsage }): JSX.Element {
   const host = row.actor === "antigravity";
@@ -32,7 +58,7 @@ function UsageRow({ row }: { row: ModelUsage }): JSX.Element {
   </div>;
 }
 
-/** 任务与工作区共用模型计量行，使用后端完整聚合结果 */
+/** 工作区总览保留后端完整的分模型用量 */
 export function ModelUsagePanel({ rows }: { rows: ModelUsage[] }): JSX.Element | null {
   if (!rows.length) return null;
   const codex = rows.filter(row => row.actor === "codex");
