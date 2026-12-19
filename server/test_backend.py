@@ -1,0 +1,502 @@
+"""Isolated regression tests for the Codex Pair bridge and dashboard."""
+
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import closing
+from pathlib import Path
+from unittest.mock import patch
+
+SERVER = Path(__file__).resolve().parent
+BRIDGE = SERVER.parent / "skills" / "codex-pair" / "scripts" / "codex_bridge.py"
+sys.path.insert(0, str(SERVER))
+
+import pair_store as store
+import git_diff
+
+
+BANNER = """OpenAI Codex v1.2.3
+--------
+workdir: /example
+model: gpt-6.3-astra
+reasoning effort: xhigh
+session id: aabb-1234
+--------
+"""
+BODY = """diff --git a/types.ts b/types.ts
+ model: z.string().nullish(),
+reasoning effort: low
+session id: dead-beef
+tokens used
+15
+tokens used
+
+466,376
+"""
+
+
+class Sandbox(unittest.TestCase):
+    """Keep CLI fixtures, Codex state, workspaces and all archives outside the user's home."""
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(patch.dict(os.environ, HOME=str(self.root), CODEX_PAIR_DATA_DIR=str(self.root / "data")))
+        self.cwd = self.root / "repo"
+        self.cwd.mkdir()
+        self.key, self.archive, _ = store.ensure_workspace(self.cwd)
+        self.log = self.archive / "runs" / "example.log"
+
+    def make_rollout(self, *totals):
+        """Create a private Codex index and a rollout with cumulative counters."""
+        index = self.root / ".codex"
+        index.mkdir()
+        self.rollout = index / "session.jsonl"
+        self.rollout.write_text("".join(self.token_line(t) for t in totals))
+        with closing(sqlite3.connect(index / "state_5.sqlite")) as db:
+            db.execute("CREATE TABLE threads(id TEXT, rollout_path TEXT)")
+            db.execute("INSERT INTO threads VALUES (?, ?)", ("aabb-1234", str(self.rollout)))
+            db.commit()
+
+    @staticmethod
+    def token_line(totals):
+        return json.dumps({"payload": {"type": "token_count", "info": {"total_token_usage": totals}}}) + "\n"
+
+    def bridge(self, *args, code="", banner=BANNER, body=BODY):
+        """Dispatch the actual bridge through an isolated CLI that never contacts Codex."""
+        fake = self.root / "codex"
+        fake.write_text(
+            f"#!{sys.executable}\nimport sys, json\nfrom pathlib import Path\nsys.stdin.read()\n"
+            "Path(__file__).with_name('args.json').write_text(json.dumps(sys.argv))\n"
+            f"print({banner!r})\n{code}\nprint({body!r})\n"
+        )
+        fake.chmod(0o700)
+        subprocess.run([sys.executable, BRIDGE, *args, "--cwd", self.cwd, "--prompt", "test"],
+                       env=dict(os.environ, CODEX_BIN=str(fake)), capture_output=True, check=True)
+        return store.load_tasks(self.key)[0]
+
+
+class OutputTests(Sandbox):
+    def test_banner_only_and_final_tokens(self):
+        text = "\x1b[1m" + BANNER.replace("v1.2.3", "v1.2.3\x1b[0m") + BODY + BANNER.replace("astra", "wrong")
+        self.log.write_text(text)
+        header = {"model": "gpt-6.3-astra", "effort": "xhigh", "session_id": "aabb-1234"}
+        output = store.CodexOutputParser()
+        for line in text.splitlines():
+            output.feed(line)
+        self.assertEqual(output.header, header)
+        self.assertEqual(output.billable_tokens, 466376)
+        self.assertEqual(store.parse_log_header_and_tokens(str(self.log)), dict(header, billable_tokens=466376))
+
+    def test_missing_late_or_incomplete_banner(self):
+        for text in (BODY, "\n" * 40 + BANNER, BANNER.rstrip("-\n"), BANNER.split("\n", 1)[1]):
+            with self.subTest(text=text):
+                self.log.write_text(text + "\ntokens used\n0\n")
+                self.assertEqual(store.parse_log_header_and_tokens(str(self.log)), {"billable_tokens": 0})
+
+    def test_duration(self):
+        for value, expected in [(0, "0s"), (28.5, "28.5s"), (60, "1m 0s"), (1402.7, "23m 23s"),
+                                (3600, "1h 00m 00s"), (3665, "1h 01m 05s")]:
+            self.assertEqual(store.format_duration(value), expected)
+
+
+class UsageTests(Sandbox):
+    BEFORE = dict(input_tokens=100, cached_input_tokens=70, output_tokens=15, total_tokens=115)
+    AFTER = dict(input_tokens=300, cached_input_tokens=120, output_tokens=60, total_tokens=360,
+                 reasoning_output_tokens=22, cache_write_input_tokens=5)
+
+    def test_read_only_latest_rollout_and_missing_state(self):
+        self.assertIsNone(store.read_rollout_token_totals("aabb-1234"))
+        self.make_rollout(self.BEFORE, self.AFTER)
+        with self.rollout.open("a") as f:
+            f.write('{"payload":{"type":"token_count","info":null}}\n{"type":"token_count"')
+        with patch.object(sqlite3, "connect", wraps=sqlite3.connect) as connect:
+            self.assertEqual(store.read_rollout_token_totals("aabb-1234"), self.AFTER)
+            connect.assert_called_once_with((self.root / ".codex/state_5.sqlite").as_uri() + "?mode=ro",
+                                            uri=True, timeout=1.0)
+        with patch.object(sqlite3, "connect", side_effect=sqlite3.OperationalError("locked")):
+            self.assertIsNone(store.read_rollout_token_totals("aabb-1234"))
+        self.assertIsNone(store.read_rollout_token_totals("unknown"))
+        self.rollout.unlink()
+        self.assertIsNone(store.read_rollout_token_totals("aabb-1234"))
+
+    def test_real_bridge_resume_delta_and_stdout_priority(self):
+        self.make_rollout(self.BEFORE)
+        first = self.bridge("run", body="")["events"][-1]
+        self.assertEqual(first["token_usage"]["billable_tokens"], 45)
+        self.assertEqual(first["token_usage"]["source"], "rollout")
+        code = f"with Path({str(self.rollout)!r}).open('a') as f: f.write({self.token_line(self.AFTER)!r})"
+        task = self.bridge("resume", "--last", code=code)
+        usage = task["events"][-1]["token_usage"]
+        self.assertEqual(usage, dict(source="rollout+stdout", billable_tokens=466376, input_tokens=200,
+                                     cached_input_tokens=50, uncached_input_tokens=150, output_tokens=45,
+                                     reasoning_output_tokens=22, total_tokens=245, cache_write_input_tokens=5,
+                                     cache_hit_rate=0.25))
+        self.assertEqual(task["codex_model"], "gpt-6.3-astra")
+        self.assertEqual(store.run_token_usage(None, self.BEFORE, self.AFTER)["billable_tokens"], 0)
+        models = store.compute_model_usage(task)
+        codex = next(m for m in models if m["actor"] == "codex")
+        self.assertEqual((codex["runs"], codex["cache_hit_rate"]), (2, 0.4))
+        host = next(m for m in models if m["actor"] == "antigravity")
+        self.assertEqual((host["runs"], host["tokens_available"], host["note"]), (2, False, store.HOST_NOTE))
+
+    def test_repair_is_a_view_and_stats_include_full_runs(self):
+        self.make_rollout(self.BEFORE)
+        self.log.write_text(BANNER + BODY)
+        bad = "z.string().nullish(),"
+        store.upsert_task_event(cwd=self.cwd, codex_model=bad, event={
+            "kind": "codex_done", "model": bad, "log_file": str(self.log), "title": "完成(耗时 1402.7s)",
+        })
+        saved = (self.archive / "tasks.json").read_bytes()
+        task = store.load_tasks(self.key)[0]
+        view = store.repair_and_enrich_task(task)
+        self.assertEqual(task["events"][0]["model"], bad)
+        self.assertEqual(view["events"][0]["title"], "完成（23m 23s）")
+        self.assertEqual(view["events"][0]["token_usage"]["input_tokens"], 100)
+        state = store.build_dashboard_state()
+        for item in (state["active_task"], state["history"][0], store.summarize_task_card(task)):
+            self.assertEqual((item["codex_model"], item["codex_effort"]), ("gpt-6.3-astra", "xhigh"))
+            self.assertEqual(item["total_billable_tokens"], 466376)
+            self.assertEqual(item["model_usage"], state["stats"]["model_usage"])
+        self.assertEqual((self.archive / "tasks.json").read_bytes(), saved)
+        store.upsert_task_event(cwd=self.cwd, start_new_task=True, event={
+            "kind": "codex_done", "model": "other", "token_usage": {"billable_tokens": 12},
+        })
+        stats = store.build_dashboard_state()["stats"]
+        self.assertEqual(stats["total_billable_tokens"], 466388)
+        self.assertEqual(len(stats["model_usage"]), 2)
+
+    def test_shared_session_does_not_double_count(self):
+        self.make_rollout(self.AFTER)
+        self.log.write_text(BANNER + BODY)
+        run = {"kind": "codex_done", "log_file": str(self.log)}
+        view = store.repair_and_enrich_task({"events": [run, run]})
+        self.assertEqual(view["model_usage"][0]["input_tokens"], 0)
+        self.assertEqual(view["total_billable_tokens"], 2 * 466376)
+        self.log.write_text(BANNER + "tokens used\n195\n")
+        first = dict(run, log_file=None, session_id="aabb-1234", token_usage=store.run_token_usage(None, self.BEFORE))
+        view = store.repair_and_enrich_task({"events": [first, run]})
+        self.assertEqual(view["events"][1]["token_usage"]["input_tokens"], 200)
+        self.assertEqual(view["total_billable_tokens"], 240)
+
+    def test_cross_task_resume_keeps_stdout_only(self):
+        self.make_rollout(self.AFTER)
+        for mode, count in (("exec", 45), ("resume", 195)):
+            self.log = self.log.with_name(mode + ".log")
+            self.log.write_text(BANNER + f"tokens used\n{count}\n")
+            store.upsert_task_event(cwd=self.cwd, start_new_task=True, event={
+                "kind": "codex_done", "mode": mode, "session_id": "aabb-1234",
+                "log_file": str(self.log), "title": "异常退出（exit 1，耗时 1402.7s）",
+            })
+        state = store.build_dashboard_state()
+        self.assertEqual(state["stats"]["total_billable_tokens"], 240)
+        self.assertEqual(state["stats"]["model_usage"][0]["input_tokens"], 0)
+        self.assertEqual(state["active_task"]["events"][0]["title"], "异常退出（exit 1，23m 23s）")
+
+    def test_historical_checkpoints_across_large_jsonl_and_explicit_host_usage(self):
+        self.make_rollout(self.BEFORE)
+        with self.rollout.open("a") as f:
+            f.write(json.dumps({"message": "a" * 500000}) + "\n")
+            f.write(self.token_line(self.AFTER))
+            f.write(" " * (store.LOG_TAIL_BYTES - 30))
+        runs = [
+            {"kind": "codex_done", "session_id": "aabb-1234", "model": name,
+             "token_usage": {"source": "stdout", "billable_tokens": amount}}
+            for name, amount in [("first", 45), ("second", 195)]
+        ]
+        runs.append({"kind": "review", "token_usage": {"billable_tokens": 15}})
+        task = store.repair_and_enrich_task({"events": runs})
+        by_model = {row["model"]: row for row in task["model_usage"]}
+        self.assertEqual(by_model["first"]["input_tokens"], 100)
+        self.assertEqual(by_model["second"]["input_tokens"], 200)
+        self.assertEqual(by_model["second"]["cache_hit_rate"], 0.25)
+        self.assertTrue(by_model["Antigravity"]["tokens_available"])
+        self.assertEqual(task["total_billable_tokens"], 255)
+
+
+class EffortTests(Sandbox):
+    def assert_dispatch(self, task, expected):
+        argv = json.loads((self.root / "args.json").read_text())
+        options = [arg for arg in argv if arg.startswith("model_reasoning_effort=")]
+        self.assertEqual(options, [f'model_reasoning_effort="{expected}"'] if expected else [])
+        for item in (task, task["events"][-1], store.read_live_status(self.key), store.summarize_task_card(task)):
+            self.assertEqual(item["effort_override"], expected)
+            self.assertEqual(item["effort_source"], "override" if expected else "default")
+
+    def test_override_inherit_change_clear_and_default(self):
+        config = self.root / ".codex" / "config.toml"
+        config.parent.mkdir()
+        original = 'model_reasoning_effort = "low"\n'
+        config.write_text(original)
+        self.assert_dispatch(self.bridge("run", banner=""), None)
+        self.assert_dispatch(self.bridge("resume", "-e", "persistent"), "persistent")
+        self.assert_dispatch(self.bridge("resume", "--last"), "persistent")
+        self.assert_dispatch(self.bridge("resume", "--effort", "none"), "none")
+        self.assert_dispatch(self.bridge("resume", "--effort", "default"), None)
+        task = self.bridge("resume", banner="")
+        self.assert_dispatch(task, None)
+        self.assertEqual(task["codex_effort"], "low")
+        self.assertEqual(config.read_text(), original)
+
+    def test_explicit_session_uses_own_task(self):
+        first = self.bridge("run", "--effort", "future-level")
+        self.assert_dispatch(first, "future-level")
+        store.upsert_task_event(cwd=self.cwd, start_new_task=True, codex_session_id="other", effort_override="ultra")
+        resumed = self.bridge("resume", "--session", "aabb-1234")
+        self.assertEqual(resumed["task_id"], first["task_id"])
+        self.assert_dispatch(resumed, "future-level")
+        self.assertEqual(store.load_tasks(self.key)[1]["effort_override"], "ultra")
+
+    def test_first_manual_resume_uses_planned_override(self):
+        planned = store.upsert_task_event(cwd=self.cwd, phase="planning", effort_override="ultra")
+        resumed = self.bridge("resume", "--session", "aabb-1234")
+        self.assertEqual(resumed["task_id"], planned["task_id"])
+        self.assert_dispatch(resumed, "ultra")
+
+
+class GitTests(Sandbox):
+    """Use local commits only, with no global Git identity or configuration."""
+
+    def git(self, *args):
+        return subprocess.check_output(["git", "-C", self.cwd, *args]).decode().strip()
+
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch.dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull))
+        self.git("init", "-q")
+        self.git("config", "user.name", "Test")
+        self.git("config", "user.email", "test@example.invalid")
+        self.file = self.cwd / "a.txt"
+        self.file.write_text("alpha\nbeta\ngamma\n")
+        (self.cwd / "other.txt").write_text("other\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "initial")
+        self.head = self.git("rev-parse", "HEAD")
+        self.diff = self.archive / "runs" / "sample.diff"
+
+    def test_bridge_snapshot_merge_and_caps(self):
+        self.file.write_text("changed\n")
+        (self.cwd / "新增 文件").write_text("one\ntwo")
+        (self.cwd / "image").write_bytes(b"\0binary")
+        task = self.bridge("run")
+        run = task["events"][-1]
+        self.assertEqual((run["git_head_before"], run["git_head_after"]), (self.head, self.head))
+        stats = {v["path"]: v for v in task["file_changes"]}
+        self.assertEqual((stats["a.txt"]["added"], stats["a.txt"]["deleted"]), (1, 3))
+        self.assertEqual(stats["新增 文件"]["added"], 2)
+        self.assertTrue(stats["image"]["is_binary"])
+        archive = Path(run["diff_file"]).read_text()
+        self.assertIn("+changed\n", archive)
+        self.assertIn("+one\n+two\n\\ No newline", archive)
+        self.assertNotIn("\0", archive)
+        self.file.write_text("x" * (git_diff.PATCH_LIMIT + 1))
+        (self.cwd / "新增 文件").unlink()
+        for n in range(12):
+            (self.cwd / f"large{n}").write_bytes(b"y" * git_diff.NEW_FILE_LIMIT)
+        second = self.bridge("resume")
+        diff = Path(second["events"][-1]["diff_file"])
+        self.assertIn("# diff omitted (>250 KiB)", diff.read_text())
+        self.assertLessEqual(diff.stat().st_size, git_diff.ARCHIVE_LIMIT)
+        self.assertIn("新增 文件", [c["path"] for c in second["file_changes"]])
+        self.assertEqual([c["path"] for c in second["file_changes"]].count("a.txt"), 1)
+
+    def test_snapshot_subdirectory_rename_and_staging(self):
+        sub = self.cwd / "sub"
+        sub.mkdir()
+        (sub / "old").write_text("text\n")
+        self.git("add", "sub")
+        self.git("commit", "-qm", "create")
+        self.git("mv", "sub/old", "sub/新 文件")
+        self.file.write_text("outside\n")
+        view = git_diff.snapshot(sub, self.diff)
+        self.assertEqual(view["changed_files"], ["新 文件"])
+        self.assertEqual(view["file_changes"][0]["status"], "R")
+        self.assertIn("rename to 新 文件", self.diff.read_text())
+        self.assertNotIn("outside", self.diff.read_text())
+
+    def test_archive_wins_and_run_scope(self):
+        self.file.write_text("archived\n")
+        (self.cwd / "a.txt.extra").write_text("neighbor\n")
+        (self.cwd / "other.txt").write_text("another file\n")
+        first = git_diff.snapshot(self.cwd, self.diff)
+        task = store.upsert_task_event(cwd=self.cwd, event=dict(first, kind="codex_done", run_id="one"))
+        self.file.write_text("second\n")
+        second = git_diff.snapshot(self.cwd, self.diff.with_name("second.diff"))
+        store.upsert_task_event(cwd=self.cwd, event=dict(second, kind="codex_done", run_id="two"))
+        self.file.write_text("live\n")
+        data = store.extract_file_diff(self.key, "a.txt", run_id="one")
+        self.assertEqual((data["source"], data["added"], data["deleted"]), ("archive", 1, 3))
+        self.assertIn("+archived", data["raw_diff"])
+        self.assertNotIn("another file", data["raw_diff"])
+        self.assertNotIn("neighbor", data["raw_diff"])
+        self.assertIn("+second", store.extract_file_diff(self.key, "a.txt", task["task_id"])["raw_diff"])
+        self.assertEqual(store.extract_file_diff(self.key, "a.txt.extra")["source"], "archive")
+        self.diff.with_name("second.diff").unlink()
+        self.assertIn("+live", store.extract_file_diff(self.key, "a.txt", task["task_id"])["raw_diff"])
+
+    def test_relative_archive_and_redirect_outside_runs(self):
+        self.file.write_text("snapshot\n")
+        git_diff.snapshot(self.cwd, self.diff)
+        store.upsert_task_event(cwd=self.cwd, event={"kind": "codex_done", "diff_file": "runs/sample.diff"})
+        self.file.write_text("live\n")
+        self.assertEqual(store.extract_file_diff(self.key, "a.txt")["source"], "archive")
+        outside = self.root / "outside.diff"
+        self.diff.rename(outside)
+        self.diff.symlink_to(outside)
+        self.assertEqual(store.extract_file_diff(self.key, "a.txt")["source"], "working_tree")
+
+    def test_deleted_directory_is_not_a_file(self):
+        directory = self.cwd / "removed"
+        directory.mkdir()
+        child = directory / "child"
+        child.write_text("child text\n")
+        self.git("add", "removed")
+        self.git("commit", "-qm", "directory")
+        child.unlink()
+        directory.rmdir()
+        with self.assertRaises(FileNotFoundError):
+            store.extract_file_diff(self.key, "removed")
+        self.assertEqual(store.extract_file_diff(self.key, "removed/child")["status"], "D")
+
+    def test_worktree_and_legacy_status(self):
+        self.enterContext(patch.object(git_diff.time, "monotonic", return_value=30))
+        self.file.write_text("alpha\n++changed\ngamma\n")
+        data = store.extract_file_diff(self.key, "a.txt")
+        self.assertEqual((data["source"], data["status"], data["added"], data["deleted"]),
+                         ("working_tree", "M", 1, 1))
+        hunk = data["hunks"][0]
+        self.assertEqual(hunk["old_start"], 1)
+        self.assertEqual(hunk["lines"][1], {"type": "del", "old_line": 2, "new_line": None, "text": "beta"})
+        self.assertEqual(hunk["lines"][2], {"type": "add", "old_line": None, "new_line": 2, "text": "++changed"})
+        self.assertEqual(hunk["lines"][3]["new_line"], 3)
+        store.upsert_task_event(cwd=self.cwd, changed_files=["a.txt", "other.txt"],
+                                event={"kind": "codex_done", "git_status": [" M a.txt", "A  other.txt"]})
+        state = store.build_dashboard_state()
+        changes = state["active_task"]["file_changes"]
+        self.assertEqual(changes[0], dict(path="a.txt", status="M", added=1, deleted=1, is_binary=False))
+        self.assertEqual(changes[1]["added"], 1)
+        with patch.object(git_diff, "git", side_effect=AssertionError("per-poll git lookup")):
+            self.assertEqual(store.build_dashboard_state()["history"][0]["file_changes"], changes)
+
+    def test_untracked_binary_and_truncation(self):
+        path = self.cwd / "新 文.txt"
+        path.write_text("first\nsecond")
+        data = store.extract_file_diff(self.key, path.name)
+        self.assertEqual((data["source"], data["status"], data["added"]), ("untracked", "A", 2))
+        self.assertEqual(data["hunks"][0]["lines"][-1]["type"], "meta")
+        path.write_bytes(b"\x00\xffbinary")
+        self.assertTrue(store.extract_file_diff(self.key, path.name)["is_binary"])
+        self.file.write_bytes(b"\x00binary")
+        binary = store.extract_file_diff(self.key, "a.txt")
+        self.assertTrue(binary["is_binary"])
+        self.assertEqual(binary["hunks"], [])
+        for raw in (b"x\n" * 5000, b"y" * 500000):
+            path.write_bytes(raw)
+            data = store.extract_file_diff(self.key, path.name)
+            self.assertTrue(data["truncated"])
+            self.assertLessEqual(len(data["raw_diff"].splitlines()), 2500)
+            self.assertLessEqual(len(data["raw_diff"].encode()), 280 * 1024)
+        self.file.write_text("line\n" * 5000)
+        live = store.extract_file_diff(self.key, self.file.name)
+        self.assertTrue(live["truncated"])
+        self.assertEqual(live["added"], 5000)
+        self.git("commit", "-qam", "large tracked change")
+        committed = store.extract_file_diff(self.key, self.file.name)
+        self.assertTrue(committed["truncated"])
+        self.assertEqual(committed["added"], 5000)
+
+    def test_commit_and_specific_range(self):
+        self.file.write_text("first commit\n")
+        self.git("commit", "-qam", "first")
+        after = self.git("rev-parse", "HEAD")
+        self.file.write_text("latest commit\n")
+        self.git("commit", "-qam", "latest")
+        last = store.extract_file_diff(self.key, "a.txt")
+        self.assertEqual(last["source"], "commit")
+        self.assertIn("+latest commit", last["raw_diff"])
+        store.upsert_task_event(cwd=self.cwd, event={
+            "kind": "codex_done", "git_head_before": self.head, "git_head_after": after, "run_id": "first",
+        })
+        data = store.extract_file_diff(self.key, "a.txt", run_id="first")
+        self.assertIn("+first commit", data["raw_diff"])
+        self.assertTrue(after.startswith(data["commit_ref"]))
+
+    def test_paths_and_private_files(self):
+        (self.cwd / "escape").symlink_to(self.root)
+        (self.cwd / ".gitignore").write_text("ignored\n")
+        (self.cwd / "ignored").write_text("not public")
+        for path in ("", ".", "../file", "../../etc/passwd", "sub/../a.txt", str(self.file), "/etc/passwd",
+                     "escape/nope", "C:\\file", ".git/config", ".env", "auth.json", "a\0b"):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                store.extract_file_diff(self.key, path)
+        for path in ("ignored", "*.txt", ":(glob)*"):
+            with self.subTest(path=path), self.assertRaises(FileNotFoundError):
+                store.extract_file_diff(self.key, path)
+        with self.assertRaises(ValueError):
+            store.extract_file_diff("../../other", "a.txt")
+        (self.archive / "meta.json").unlink()
+        with self.assertRaises(ValueError):
+            store.extract_file_diff(self.key, "a.txt")
+
+    def test_snapshot_excludes_private_and_escaped_paths(self):
+        private = self.cwd / ".env"
+        private.write_text("private fixture\n")
+        self.git("add", ".env")
+        self.file.write_text("included\n")
+        (self.cwd / "escape").symlink_to(self.root / "outside")
+        with patch.dict(os.environ, GIT_DIR=str(self.root / "unknown"), GIT_WORK_TREE=str(self.root)):
+            git_diff.snapshot(self.cwd, self.diff)
+            live = store.extract_file_diff(self.key, self.file.name)
+        self.assertIn("+included", live["raw_diff"])
+        self.assertIn("+included", self.diff.read_text())
+        self.assertNotIn("private fixture", self.diff.read_text())
+        self.assertNotIn("escape", self.diff.read_text())
+
+    def test_stdio_rpc_and_existing_endpoints(self):
+        """Exercise the actual newline-delimited MCP transport, including rejected requests."""
+        self.file.write_text("working tree\n")
+        (self.cwd / "external").symlink_to(self.root)
+        self.log.write_text(BANNER + BODY)
+        store.upsert_task_event(cwd=self.cwd, task_id="test", event={
+            "kind": "codex_done", "log_file": str(self.log), "model": "incorrect",
+        })
+        calls = [{"method": "initialize"}, {"method": "tools/list"}]
+        def call(name, **arguments):
+            calls.append({"method": "tools/call", "params": {"name": name, "arguments": arguments}})
+        call("open_codex_pair", cwd=str(self.cwd), antigravity_model="Host", effort_override="max")
+        call("open_codex_pair", cwd=str(self.cwd), event_kind="completed", active_actor="idle")
+        call("codex_pair_get_state", workspace_key=self.key)
+        call("codex_pair_get_task_detail", workspace_key=self.key, task_id="test")
+        call("codex_pair_get_artifact", path=str(self.log))
+        call("codex_pair_reset_live", workspace_key=self.key)
+        call("codex_pair_get_file_diff", workspace_key=self.key, file_path="a.txt", task_id="test")
+        for key, path in [(self.key, "../../etc/passwd"), (self.key, "external/out"), ("../bad", "a.txt"),
+                          (self.key, str(self.file))]:
+            call("codex_pair_get_file_diff", workspace_key=key, file_path=path)
+        call("codex_pair_get_file_diff", workspace_key=self.key, file_path="a.txt", cwd=str(self.root))
+        call("codex_pair_get_artifact", path=str(self.file))
+        payload = "".join(json.dumps(dict(c, id=i, jsonrpc="2.0")) + "\n" for i, c in enumerate(calls))
+        proc = subprocess.run([sys.executable, SERVER / "mcp_server.py"], input=payload, capture_output=True,
+                              text=True, check=True, timeout=20)
+        responses = [json.loads(line) for line in proc.stdout.splitlines()]
+        self.assertEqual([r["id"] for r in responses], list(range(len(calls))))
+        results = [r["result"] for r in responses]
+        tools = {t["name"]: t for t in results[1]["tools"]}
+        self.assertEqual(tools["codex_pair_get_file_diff"]["_meta"], {"ui": {"visibility": ["app"]}})
+        self.assertTrue({"antigravity_model", "effort_override"} <= tools["open_codex_pair"]["inputSchema"]["properties"].keys())
+        self.assertTrue(all(not r["isError"] for r in results[2:9]))
+        self.assertTrue(all(r["isError"] for r in results[9:]))
+        state = results[4]["structuredContent"]
+        self.assertEqual(state["live"]["effort_override"], "max")
+        self.assertEqual(state["active_task"]["antigravity_model"], "Host")
+        detail = results[5]["structuredContent"]["task"]
+        self.assertEqual(detail["events"][0]["model"], "gpt-6.3-astra")
+        self.assertEqual(detail["total_billable_tokens"], 466376)
+        host = next(m for m in detail["model_usage"] if m["actor"] == "antigravity")
+        self.assertEqual((host["model"], host["runs"], host["tokens_available"]), ("Host", 1, False))
+        self.assertEqual(results[6]["structuredContent"]["content"], BANNER + BODY)
+        self.assertFalse(results[7]["structuredContent"]["live"]["running"])
+        self.assertEqual(results[8]["structuredContent"]["source"], "working_tree")

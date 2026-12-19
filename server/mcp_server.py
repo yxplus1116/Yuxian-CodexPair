@@ -63,6 +63,14 @@ TOOLS_SPEC: list[dict[str, Any]] = [
                     "type": "string",
                     "description": "Optional explicit task ID to update.",
                 },
+                "antigravity_model": {
+                    "type": "string",
+                    "description": "Host model name when supplied by Antigravity.",
+                },
+                "effort_override": {
+                    "type": "string",
+                    "description": "Task-specific Codex reasoning effort, or default to clear the override.",
+                },
                 "start_new_task": {
                     "type": "boolean",
                     "description": "Set true when beginning a brand-new user request in the same workspace.",
@@ -180,6 +188,23 @@ TOOLS_SPEC: list[dict[str, Any]] = [
         "_meta": {"ui": {"visibility": ["app"]}},
     },
     {
+        "name": "codex_pair_get_file_diff",
+        "title": "Get Codex Pair File Diff",
+        "description": "App-only structured diff for one workspace-relative file in an archived or live run.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "workspace_key": {"type": "string"},
+                "file_path": {"type": "string"},
+                "task_id": {"type": "string"},
+                "run_id": {"type": "string"},
+            },
+            "required": ["workspace_key", "file_path"],
+            "additionalProperties": False,
+        },
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
+    {
         "name": "codex_pair_get_artifact",
         "title": "Read Archived Prompt, Log, or Report",
         "description": "App-only endpoint to safely read an archived prompt, run log, or Codex final report.",
@@ -218,6 +243,8 @@ def _handle_open_codex_pair(args: dict[str, Any]) -> dict[str, Any]:
             "phase",
             "active_actor",
             "summary",
+            "antigravity_model",
+            "effort_override",
             "event_kind",
             "event_title",
             "event_detail",
@@ -248,6 +275,8 @@ def _handle_open_codex_pair(args: dict[str, Any]) -> dict[str, Any]:
             active_actor=args.get("active_actor"),
             milestone=args.get("milestone"),
             summary=args.get("summary"),
+            antigravity_model=args.get("antigravity_model"),
+            effort_override=args.get("effort_override"),
             round_num=args.get("round_num"),
             max_rounds=args.get("max_rounds"),
             git_branch=args.get("git_branch"),
@@ -264,6 +293,7 @@ def _handle_open_codex_pair(args: dict[str, Any]) -> dict[str, Any]:
                 {
                     "running": False,
                     "task_id": updated_task["task_id"],
+                    **pair_store.effort_settings(updated_task.get("effort_override")),
                     "phase": updated_task.get("phase"),
                     "active_actor": updated_task.get("active_actor"),
                     "last_action": updated_task.get("summary") or "",
@@ -317,9 +347,9 @@ def _handle_get_task_detail(args: dict[str, Any]) -> dict[str, Any]:
         }
 
     # Enrich each run event with compact previews (full log still loadable on demand)
-    enriched = dict(found)
+    enriched = pair_store.repair_and_enrich_task(found, shared=pair_store.shared_sessions(tasks))
     events_out: list[dict[str, Any]] = []
-    for ev in found.get("events") or []:
+    for ev in enriched["events"]:
         e = dict(ev)
         if e.get("prompt_file"):
             ok, txt, trunc = pair_store.safe_read_artifact(e["prompt_file"], max_chars=16000)
@@ -339,6 +369,23 @@ def _handle_get_task_detail(args: dict[str, Any]) -> dict[str, Any]:
         "structuredContent": {"task": enriched},
         "isError": False,
     }
+
+
+def _handle_get_file_diff(args: dict[str, Any]) -> dict[str, Any]:
+    """Reject unexpected fields even if the client skips MCP schema validation."""
+    try:
+        if set(args) - {"workspace_key", "file_path", "task_id", "run_id"} or not all(
+            isinstance(value, str) for value in args.values()
+        ):
+            raise ValueError("Invalid file diff arguments")
+        diff = pair_store.extract_file_diff(
+            args.get("workspace_key", ""), args.get("file_path", ""), args.get("task_id"), args.get("run_id")
+        )
+    except (ValueError, OSError, RuntimeError) as exc:
+        message = str(exc) if isinstance(exc, (ValueError, FileNotFoundError)) else "Cannot load file diff"
+        return {"content": [{"type": "text", "text": message}], "structuredContent": {"error": message},
+                "isError": True}
+    return {"content": [{"type": "text", "text": "loaded"}], "structuredContent": diff, "isError": False}
 
 
 def _handle_get_artifact(args: dict[str, Any]) -> dict[str, Any]:
@@ -366,10 +413,12 @@ def _handle_get_artifact(args: dict[str, Any]) -> dict[str, Any]:
 def _handle_reset_live(args: dict[str, Any]) -> dict[str, Any]:
     wkey = str(args.get("workspace_key") or "")
     if wkey:
+        previous = pair_store.read_live_status(wkey)
         pair_store.write_live_status(
             wkey,
             {
                 "running": False,
+                **pair_store.effort_settings(previous.get("effort_override")),
                 "active_actor": "idle",
                 "phase": "done",
                 "last_action": "已手动重置实时状态",
@@ -387,6 +436,7 @@ TOOL_HANDLERS = {
     "open_codex_pair": _handle_open_codex_pair,
     "codex_pair_get_state": _handle_get_state,
     "codex_pair_get_task_detail": _handle_get_task_detail,
+    "codex_pair_get_file_diff": _handle_get_file_diff,
     "codex_pair_get_artifact": _handle_get_artifact,
     "codex_pair_reset_live": _handle_reset_live,
 }

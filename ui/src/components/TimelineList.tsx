@@ -1,13 +1,15 @@
 import { useEffect, useState } from "react";
 import {
-  Activity, ChevronDown, Clock3, Compass, Cpu, FileDiff, FileText, Gauge, GitCommitHorizontal,
+  Activity, AlertCircle, CheckCircle2, ChevronDown, Clock3, Coins, Compass, Cpu, FileDiff, FileText, GitCommitHorizontal,
   MessageSquareText, RefreshCw, Terminal, User, type LucideIcon,
 } from "lucide-react";
 import { getArtifact } from "../mcp";
-import type { Artifact, TimelineEvent } from "../types";
-import { fmtShortTime, parseGitLine } from "../utils/format";
+import type { Artifact, TaskRecord, TimelineEvent } from "../types";
+import { fmtDuration, fmtShortTime, fmtTokens, formatDurationInText, usageTitle } from "../utils/format";
+import { EventDetail } from "./EventDetail";
 import { Notice, SessionButton } from "./Feedback";
-import { FileListView } from "./FileListView";
+import { FileChangesSection } from "./FileDiffWorkbench";
+import { eventFiles } from "./FileListView";
 import { MarkdownView } from "./MarkdownView";
 import { TerminalLogView } from "./TerminalLogView";
 
@@ -76,14 +78,22 @@ function ArtifactDrawer(props: DrawerProps): JSX.Element | null {
   );
 }
 
-/** 仅展示本次事件有记录的运行指标，退出码为零也应可见 */
+/** 轮次元数据保持单行高度，只有确实提供计量或退出码时才显示相应字段 */
 function EventMeta({ event }: { event: TimelineEvent }): JSX.Element {
+  const usage = event.token_usage;
+  const success = event.exit_code === 0;
+  const Result = success ? CheckCircle2 : AlertCircle;
+  const model = [event.model, event.effort].filter(Boolean).join(" · ");
   return <div className="wrap event-meta">
-    {event.mode && <span className="chip mono">{event.mode}</span>}
-    {event.duration_sec != null && <span className="chip"><Clock3 strokeWidth={1.75} />{event.duration_sec}s</span>}
-    {event.exit_code != null && <span className="chip mono" data-tone={event.exit_code === 0 ? "green" : "red"}>exit {event.exit_code}</span>}
-    {event.model && <span className="chip"><Cpu strokeWidth={1.75} />{event.model}</span>}
-    {event.effort && <span className="chip"><Gauge strokeWidth={1.75} />{event.effort}</span>}
+    {event.mode && <span className="mode mono">{event.mode.toUpperCase()}</span>}
+    {event.duration_sec != null && <span><Clock3 strokeWidth={1.75} />{fmtDuration(event.duration_sec)}</span>}
+    {usage?.billable_tokens != null && <span title={usageTitle(usage)}>
+      <Coins strokeWidth={1.75} />{fmtTokens(usage.billable_tokens)} tok
+    </span>}
+    {model && <span className="round-model" title={model}><Cpu strokeWidth={1.75} /><b>{model}</b></span>}
+    {event.exit_code != null && <span className="outcome" data-tone={success ? "green" : "red"}>
+      <Result strokeWidth={1.75} />{success ? "成功" : `失败 (exit ${event.exit_code})`}
+    </span>}
     {event.session_id && <SessionButton id={event.session_id} />}
   </div>;
 }
@@ -104,7 +114,8 @@ function DiffStat({ text }: { text: string }): JSX.Element {
 }
 
 /** 时间轴遵循服务端事件顺序，文件以任务所属路径为基准 */
-export function TimelineList({ events, cwd }: { events: TimelineEvent[]; cwd: string }): JSX.Element {
+export function TimelineList({ task, revision }: { task: TaskRecord; revision: string | number }): JSX.Element {
+  const { events } = task;
   if (!events.length) return <div className="empty"><GitCommitHorizontal strokeWidth={1.75} />暂无事件记录</div>;
   return (
     <ol className="timeline">
@@ -118,11 +129,11 @@ export function TimelineList({ events, cwd }: { events: TimelineEvent[]; cwd: st
                 <strong data-tone={tone}>{name}</strong>
                 <time dateTime={event.timestamp} title={event.timestamp}>{fmtShortTime(event.timestamp)}</time>
               </div>
-              <h3>{event.title}</h3>
+              <h3>{formatDurationInText(event.title)}</h3>
               <EventMeta event={event} />
-              {event.detail.trim() && <MarkdownView text={event.detail} compact />}
+              {event.detail.trim() && <EventDetail text={event.detail} />}
               {event.diff_stat.trim() && <DiffStat text={event.diff_stat} />}
-              {!!event.git_status?.length && <FileListView cwd={cwd} files={event.git_status.map(line => parseGitLine(line))} />}
+              <FileChangesSection task={task} files={eventFiles(event)} runId={event.run_id} revision={revision} />
               <div className="drawers">
                 <ArtifactDrawer icon={FileText} label="派工单原文" path={event.prompt_file}
                   preview={event.prompt_preview} truncated={event.prompt_truncated} />

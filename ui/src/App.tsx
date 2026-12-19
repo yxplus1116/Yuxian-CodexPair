@@ -39,7 +39,7 @@ export function App(): JSX.Element {
         {error && <div className="feedback group" role="alert">{error}<button className="link" onClick={refresh}>重试</button></div>}
         {!state && !error && <Notice loading="正在连接协作工作区" />}
         {state && (view === "live"
-          ? <LiveView state={state} resetting={dashboard.resetting} onReset={dashboard.reset}
+          ? <LiveView state={state} revision={dashboard.revision} resetting={dashboard.resetting} onReset={dashboard.reset}
               onReplay={({ workspace_key, task_id }) => navigate("history", { workspace_key, task_id })} />
           : <HistoryView key={workspace} state={state} revision={dashboard.revision}
               initial={!workspace || replay?.workspace_key === workspace ? replay : undefined} />)}

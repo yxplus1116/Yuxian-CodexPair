@@ -1,4 +1,4 @@
-import type { Phase } from "../types";
+import type { Phase, TokenUsage } from "../types";
 
 /** 同一语义色用于徽标、节点及时间轴 */
 export type Tone = "blue" | "green" | "amber" | "red" | "neutral";
@@ -12,7 +12,7 @@ interface PhaseMeta {
 }
 
 export const phases: Record<Phase, PhaseMeta> = {
-  planning: { label: "需求分析中", tone: "blue", step: 0, direction: "still" },
+  planning: { label: "需求分析中", tone: "blue", step: 0, direction: "forward" },
   awaiting_approval: { label: "待确认方案", tone: "amber", step: 1, direction: "still" },
   codex_coding: { label: "Codex 编码中", tone: "green", step: 2, direction: "forward" },
   reviewing: { label: "独立审查中", tone: "blue", step: 3, direction: "reverse" },
@@ -25,11 +25,46 @@ export const phases: Record<Phase, PhaseMeta> = {
 /** 时间分量至少两位 */
 const pad = (value: number): string => String(value).padStart(2, "0");
 
-/** 运行时长按秒显示，超过一小时增加小时位 */
-export function fmtClock(seconds: number): string {
-  const s = Number.isFinite(seconds) ? Math.max(0, Math.floor(seconds)) : 0;
-  const hours = s >= 3600 ? pad(Math.floor(s / 3600)) + ":" : "";
-  return hours + pad(Math.floor(s / 60) % 60) + ":" + pad(s % 60);
+/** 短轮次保留十分之一秒，长轮次与服务端一样按原始秒数取整，恰好半秒时取偶数 */
+export function fmtDuration(seconds?: number | null): string {
+  if (seconds == null || !Number.isFinite(seconds)) return "暂无";
+  if (seconds < 60) {
+    const rounded = Math.max(0, Math.round(seconds * 10) / 10);
+    if (rounded < 60) return `${rounded}s`;
+  }
+  const total = seconds % 2 === 0.5 ? Math.floor(seconds) : Math.round(seconds);
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor(total / 60) % 60;
+  const rest = total % 60;
+  return hours ? `${hours}h ${pad(minutes)}m ${pad(rest)}s` : `${minutes}m ${rest}s`;
+}
+
+/** 仅处理旧标题中的独立耗时，跳过模型名和原始日志 */
+export function formatDurationInText(text: string): string {
+  return text.replace(/(^|[^\w.])(\d+(?:\.\d+)?)s\b/g,
+    (match: string, prefix: string, seconds: string): string =>
+      Number(seconds) < 60 && !seconds.includes(".") ? match : prefix + fmtDuration(Number(seconds)));
+}
+
+/** 计费摘要沿用十进制单位，缺测不显示为零 */
+export function fmtTokens(n?: number | null): string {
+  if (n == null || !Number.isFinite(n)) return "暂无";
+  if (n < 1000) return String(Math.round(n));
+  return n < 1000000 ? `${Number((n / 1000).toFixed(1))}K` : `${Number((n / 1000000).toFixed(2))}M`;
+}
+
+/** 短数字始终提供可核对的精确值 */
+export function exactTokens(n?: number | null): string {
+  return n == null ? "暂无计量" : `${n.toLocaleString("en-US")} tok`;
+}
+
+/** 终端只报告计费量时，不推测缓存和推理明细 */
+export function usageTitle(usage: TokenUsage): string {
+  const fields = [
+    ["计费", usage.billable_tokens], ["输入", usage.input_tokens], ["缓存命中", usage.cached_input_tokens],
+    ["未缓存", usage.uncached_input_tokens], ["输出", usage.output_tokens], ["推理", usage.reasoning_output_tokens],
+  ] as const;
+  return fields.flatMap(([label, value]) => value == null ? [] : [label + " " + exactTokens(value)]).join("\n");
 }
 
 /** 桥接器的 UTC 时间按查看者本地时区展示 */

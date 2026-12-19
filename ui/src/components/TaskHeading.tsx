@@ -36,14 +36,14 @@ export function TaskHeading({ task, phase, workspace, session, children }: Headi
   return (
     <div className="task-head">
       <div className="wrap task-title">
-        <h2>{task?.title || "Codex Pair 实时协作"}</h2>
+        <h2 title={task?.title}>{task?.title || "Codex Pair 实时协作"}</h2>
         <PhaseBadge phase={phase} />
         {task && <span className="badge"><Track strokeWidth={1.75} />{milestone ? "大需求里程碑" : "小改动直跑"}</span>}
       </div>
       <div className="wrap task-info">
         {project && <span title={task?.cwd}><Folder strokeWidth={1.75} />{project}</span>}
-        {task?.git_branch && <span><GitBranch strokeWidth={1.75} />{task.git_branch}</span>}
-        {task?.milestone && <span><Flag strokeWidth={1.75} />{task.milestone}</span>}
+        {task?.git_branch && <span title={task.git_branch}><GitBranch strokeWidth={1.75} />{task.git_branch}</span>}
+        {task?.milestone && <span title={task.milestone}><Flag strokeWidth={1.75} />{task.milestone}</span>}
         {task && <span><Repeat strokeWidth={1.75} />轮次 {task.round_num} / {task.max_rounds}</span>}
       </div>
       {(sid || children) && <div className="row task-actions">

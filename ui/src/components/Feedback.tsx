@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
-import { AlertCircle, Check, CheckCircle2, Copy, LoaderCircle, X } from "lucide-react";
+import { AlertCircle, Check, CheckCircle2, Copy, LoaderCircle, X, type LucideIcon } from "lucide-react";
 
 /** 统一反馈出口，异步操作完成后才提示成功 */
 export type Notify = (text: string, error?: boolean, manualCopy?: string) => void;
@@ -25,16 +25,38 @@ export function Toast({ text, error, manualCopy, close }: Message & { close: () 
   </div>;
 }
 
-/** 宿主剪贴板可能受限，成功后才切换完成图标 */
+/** 受限 iframe 可尝试选区复制，完成后立即恢复原控件焦点 */
+function copySelection(text: string): boolean {
+  const focus = document.activeElement;
+  const area = document.createElement("textarea");
+  area.className = "copy-buffer";
+  area.value = text;
+  area.readOnly = true;
+  try {
+    document.body.appendChild(area);
+    area.focus({ preventScroll: true });
+    area.select();
+    return document.execCommand("copy");
+  } catch {
+    return false;
+  } finally {
+    area.remove();
+    if (focus instanceof HTMLElement) focus.focus({ preventScroll: true });
+  }
+}
+
+/** 两种自动复制方式均失败后才显示手动选择框 */
 export async function copyText(text: string, success: string, notify: Notify): Promise<boolean> {
   try {
     await navigator.clipboard.writeText(text);
-    notify(success);
-    return true;
   } catch {
-    notify("剪贴板不可用，请手动复制", true, text);
-    return false;
+    if (!copySelection(text)) {
+      notify("剪贴板不可用，请手动复制", true, text);
+      return false;
+    }
   }
+  notify(success);
+  return true;
 }
 
 /** 忙碌、失败与重试共用就地提示 */
@@ -50,12 +72,13 @@ export function Notice({ error, loading, retry }: { error?: string; loading?: st
 interface CopyProps {
   text: string;
   label: string;
+  icon?: LucideIcon;
   children?: ReactNode;
   className?: string;
 }
 
 /** 在宿主禁用剪贴板时如实反馈，离开面板后释放反馈定时器 */
-export function CopyButton({ text, label, children, className = "icon" }: CopyProps): JSX.Element {
+export function CopyButton({ text, label, children, className = "icon", icon = Copy }: CopyProps): JSX.Element {
   const notify = useContext(Feedback);
   const [copied, setCopied] = useState(false);
   useEffect(() => {
@@ -64,7 +87,7 @@ export function CopyButton({ text, label, children, className = "icon" }: CopyPr
     return () => window.clearTimeout(timer);
   }, [copied]);
 
-  const Icon = copied ? Check : Copy;
+  const Icon = copied ? Check : icon;
   const title = `复制${label}`;
   return <button className={className} title={title} aria-label={title} disabled={!text}
     onClick={() => void copyText(text, `已复制${label}`, notify).then(setCopied)}>
