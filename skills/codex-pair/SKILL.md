@@ -19,7 +19,8 @@ Use this runbook whenever `/codex-pair` is invoked or the user asks you to plan,
 - **Strict delegation rule**: Do **not** silently implement or modify production code yourself when this skill is active. Delegate all code authoring, refactoring, bug fixes, and unit test writing to local Codex.
   - **Allowed direct actions for you**: reading/searching files, inspecting `git status`/`git diff`, creating/switching git branches, calling the `open_codex_pair` MCP dashboard tool, writing temporary Task Briefs outside the repo (or user-requested design docs), running builds/tests/linters/independent verification scripts, and committing when appropriate.
   - **Only bypass Codex if**: the user explicitly asks you to edit directly, or `codex_bridge.py check` fails and the user approves a manual fallback.
-- **100% Honor Local Codex Defaults**: **Never** pass `--model` or `--effort` to `codex_bridge.py` unless the user explicitly asks for a different model or reasoning effort in that turn. Always inherit `~/.codex/config.toml`.
+- **Local defaults.** For a new task, omit `--model` and `--effort` unless the user explicitly requests an override. Inherit the corresponding defaults from `~/.codex/config.toml` and never edit that file.
+- **Task-specific reasoning effort.** Accept `/codex-pair --effort <level> ...`, `/codex-pair -e <level> ...`, or an explicit natural-language request such as “Use ultra effort for this task.” Pass the requested level to the bridge for this task only. Examples include `none`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`, and `persistent`. Let the installed Codex CLI validate the level. The literal `none` is an explicit level. Use `default` to clear a previous override.
 
 ---
 
@@ -103,6 +104,8 @@ Multi-module features, architectural refactoring, framework/runtime/dependency u
        --prompt-file "/tmp/codex-pair-review-fix.md"
      ```
    - Pass `--task-id <TASK_ID>` if explicitly attaching to a specific task created via `open_codex_pair`.
+   - For an explicit effort request, set `effort_override` on `open_codex_pair` and pass `--effort <level>` to `codex_bridge.py run`. For example, `/codex-pair -e xhigh ...` adds `--effort xhigh` to the new task command. Supply `antigravity_model` only when the host reports its name.
+   - On `resume`, omit `--effort` to inherit the same task's override. Pass `--effort <level>` to change it or `--effort default` to return this task and later resumes to local config. A fresh task starts with local defaults. Never write overrides to `~/.codex/config.toml`.
 5. **Async execution discipline**:
    - Call `run_command` with `WaitMsBeforeAsync: 10000` and `NotificationTimeoutSeconds: 300`.
    - Never poll in a loop; inform the user in 1 concise sentence when backgrounded and end your turn to wait for automatic wakeup.

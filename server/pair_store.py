@@ -11,11 +11,227 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import time
 import uuid
+from contextlib import closing
 from datetime import datetime, timezone
+from functools import lru_cache
+from itertools import accumulate
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
+
+if __package__:
+    from . import git_diff
+else:
+    import git_diff
+
+
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+BANNER_LINES = 40
+LOG_TAIL_BYTES = 128 * 1024
+LEGACY_DURATION = re.compile(r"[（(]((?:exit -?\d+[，,]\s*)?)耗时\s*(\d{1,12}(?:\.\d+)?)s[）)]")
+TOKEN_FIELDS = (
+    "input_tokens", "cached_input_tokens", "cache_write_input_tokens",
+    "output_tokens", "reasoning_output_tokens", "total_tokens",
+)
+USAGE_FIELDS = TOKEN_FIELDS + ("uncached_input_tokens", "billable_tokens")
+HOST_TURNS = {"plan", "review", "dispatch", "review_fix", "completed", "blocked"}
+HOST_NOTE = "宿主未向插件开放精确 Token 计量（展示协作轮次）"
+_index_busy_until = 0.0
+
+
+def format_duration(seconds: float | int) -> str:
+    """Keep sub-minute precision and round longer runs to the nearest second."""
+    if seconds < 60:
+        return f"{seconds:g}s"
+    minutes, sec = divmod(round(seconds), 60)
+    hours, minutes = divmod(minutes, 60)
+    if hours:
+        return f"{hours}h {minutes:02d}m {sec:02d}s"
+    return f"{minutes}m {sec}s"
+
+
+class CodexOutputParser:
+    """Share the same bounded startup banner and final token counter across live and saved runs."""
+
+    def __init__(self) -> None:
+        self.header: dict[str, str] = {}
+        self.billable_tokens: int | None = None
+        self._pending: dict[str, str] = {}
+        self._state = "version"
+        self._lines = 0
+        self._awaiting_count = False
+
+    def feed(self, line: str) -> str:
+        """Consume one output line, returning its ANSI-free text for live hints."""
+        clean = ANSI_RE.sub("", line)
+        text = clean.strip()
+        self._lines += 1
+        if self._lines <= BANNER_LINES and self._state != "done":
+            if self._state == "version":
+                if text.startswith("OpenAI Codex v"):
+                    self._state = "opening"
+            elif text == "--------":
+                if self._state == "opening":
+                    self._state = "fields"
+                else:
+                    self.header = self._pending
+                    self._state = "done"
+            elif self._state == "fields":
+                key, _, value = text.partition(":")
+                field = {"model": "model", "reasoning effort": "effort", "session id": "session_id"}.get(key.lower())
+                if field and value.strip():
+                    self._pending[field] = value.strip()
+        self.feed_count(text)
+        return clean
+
+    def feed_count(self, text: str) -> None:
+        """Only the next non-empty line may supply a count; the final valid count wins."""
+        if not text:
+            return
+        if self._awaiting_count and len(text) <= 30 and re.fullmatch(r"[0-9]+(?:,[0-9]{3})*", text):
+            self.billable_tokens = int(text.replace(",", ""))
+        self._awaiting_count = text == "tokens used"
+
+
+@lru_cache(maxsize=256)
+def _log_snapshot(path: Path, mtime_ns: int, size: int) -> dict[str, Any]:
+    """Cache just the parsed values until this log changes, even for multi-MiB runs."""
+    parser = CodexOutputParser()
+    with path.open("rb") as log:
+        for _ in range(BANNER_LINES):
+            line = log.readline(8192)
+            if not line or len(line) == 8192:
+                break
+            parser.feed(line.decode("utf-8", "replace"))
+            if parser.header:
+                break
+        counts = CodexOutputParser()
+        log.seek(max(0, size - LOG_TAIL_BYTES - 1))
+        if size > LOG_TAIL_BYTES:
+            log.readline(LOG_TAIL_BYTES)
+        for line in log.read(LOG_TAIL_BYTES).decode("utf-8", "replace").splitlines():
+            counts.feed_count(ANSI_RE.sub("", line).strip())
+    result: dict[str, Any] = dict(parser.header)
+    if counts.billable_tokens is not None:
+        result["billable_tokens"] = counts.billable_tokens
+    return result
+
+
+def parse_log_header_and_tokens(log_file: str) -> dict[str, Any]:
+    """Recover only banner fields and the last CLI count from an available log."""
+    try:
+        path = Path(log_file).resolve()
+        if path.suffix != ".log":
+            return {}
+        stat = path.stat()
+        if path.is_file():
+            return dict(_log_snapshot(path, stat.st_mtime_ns, stat.st_size))
+    except (OSError, RuntimeError, ValueError, TypeError):
+        pass
+    return {}
+
+
+def _rollout_lines(path: Path, size: int) -> Iterator[bytes]:
+    """Scan backwards in blocks, skipping oversized message bodies and stopping at recent counters."""
+    remainder = b""
+    with path.open("rb") as stream:
+        while size:
+            count = min(size, LOG_TAIL_BYTES)
+            size -= count
+            stream.seek(size)
+            parts = (stream.read(count) + remainder).split(b"\n")
+            yield from reversed(parts[1:])
+            remainder = parts[0][:LOG_TAIL_BYTES]
+        yield remainder
+
+
+@lru_cache(maxsize=128)
+def _rollout_snapshot(
+    path: Path, mtime_ns: int, size: int, marks: tuple[int, ...],
+) -> list[dict[str, int]]:
+    """Read the latest counters or exact cumulative billable checkpoints for archived turns."""
+    matches = []
+    for line in _rollout_lines(path, size):
+        if b'"token_count"' not in line:
+            continue
+        try:
+            payload = json.loads(line)["payload"]
+            if payload["type"] != "token_count":
+                continue
+            usage = payload["info"]["total_token_usage"]
+            if not isinstance(usage, dict) or not any(usage.get(k) is not None for k in TOKEN_FIELDS):
+                continue
+            totals = {key: int(usage.get(key) or 0) for key in TOKEN_FIELDS}
+        except (KeyError, TypeError, ValueError, OverflowError, RecursionError):
+            continue
+        if min(totals.values()) < 0:
+            continue
+        if not marks:
+            return [totals]
+        billable = max(0, totals["input_tokens"] - totals["cached_input_tokens"]) + totals["output_tokens"]
+        if billable == marks[-1 - len(matches)]:
+            matches.append(totals)
+            if len(matches) == len(marks):
+                return matches[::-1]
+        elif not matches:
+            break  # A later, unaccounted-for turn makes the attribution ambiguous.
+    return []
+
+
+def _session_snapshots(session_id: str, marks: tuple[int, ...] = ()) -> list[dict[str, int]]:
+    """Resolve one session via Codex's read-only index; missing or busy state is optional."""
+    global _index_busy_until
+    if not session_id or time.monotonic() < _index_busy_until:
+        return []
+    database = Path.home() / ".codex" / "state_5.sqlite"
+    try:
+        if not database.is_file():
+            return []
+        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=1.0)) as db:
+            row = db.execute("SELECT rollout_path FROM threads WHERE id = ?", (session_id,)).fetchone()
+        if not row or not row[0]:
+            return []
+        path = Path(row[0]).expanduser().resolve()
+        if path.suffix != ".jsonl" or not path.is_file():
+            return []
+        stat = path.stat()
+        return _rollout_snapshot(path, stat.st_mtime_ns, stat.st_size, marks)
+    except sqlite3.OperationalError as exc:
+        # A locked index should cost one timeout per poll, not one per history card.
+        if getattr(exc, "sqlite_errorcode", None) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            _index_busy_until = time.monotonic() + 1
+        return []
+    except (sqlite3.Error, OSError, RuntimeError, TypeError, ValueError):
+        return []
+
+
+def read_rollout_token_totals(session_id: str) -> dict[str, int] | None:
+    """Return the last complete token_count without exposing any cached mutable state."""
+    snapshots = _session_snapshots(session_id)
+    return dict(snapshots[0]) if snapshots else None
+
+
+def _cache_hit_rate(usage: dict[str, Any]) -> float:
+    """Compute a weighted rate from input counters, including the zero-input case."""
+    inputs = usage.get("input_tokens", 0)
+    return round(usage.get("cached_input_tokens", 0) / inputs, 4) if inputs > 0 else 0.0
+
+
+def run_token_usage(
+    stdout_tokens: int | None, after: dict[str, int] | None, before: dict[str, int] | None = None,
+) -> dict[str, Any] | None:
+    """Convert cumulative counters to one run. Only a new session may use a zero baseline."""
+    if after is None:
+        return {"source": "stdout", "billable_tokens": stdout_tokens} if stdout_tokens is not None else None
+    usage: dict[str, Any] = {k: max(0, after.get(k, 0) - (before or {}).get(k, 0)) for k in TOKEN_FIELDS}
+    uncached = max(0, usage["input_tokens"] - usage["cached_input_tokens"])
+    usage["uncached_input_tokens"] = uncached
+    usage["cache_hit_rate"] = _cache_hit_rate(usage)
+    usage["billable_tokens"] = stdout_tokens if stdout_tokens is not None else uncached + usage["output_tokens"]
+    usage["source"] = "rollout+stdout" if stdout_tokens is not None else "rollout"
+    return usage
 
 
 def get_data_root() -> Path:
@@ -56,10 +272,33 @@ def workspace_key_for_cwd(cwd: str | Path) -> tuple[str, str, str]:
     return f"{slug}-{digest}", name, str(resolved)
 
 
-def workspace_dir(workspace_key: str) -> Path:
+def _workspace_location(workspace_key: str) -> Path:
+    """Reject traversal or symlink redirects before creating or reading workspace data."""
+    if (not isinstance(workspace_key, str) or not re.fullmatch(r"[A-Za-z0-9._-]+", workspace_key)
+            or workspace_key in (".", "..")):
+        raise ValueError("Invalid workspace_key")
     d = get_data_root() / "workspaces" / workspace_key
+    if any(p.is_symlink() for p in (d.parent, d, d / "meta.json", d / "tasks.json", d / "runs")):
+        raise ValueError("Invalid workspace archive")
+    return d
+
+
+def workspace_dir(workspace_key: str) -> Path:
+    d = _workspace_location(workspace_key)
     (d / "runs").mkdir(parents=True, exist_ok=True)
     return d
+
+
+def _workspace_cwd(workspace_key: str) -> Path:
+    """Trust the registered workspace metadata only, never paths from a task or tool argument."""
+    meta = read_json(_workspace_location(workspace_key) / "meta.json", {})
+    if (not isinstance(meta, dict) or meta.get("workspace_key") != workspace_key
+            or not isinstance(meta.get("cwd"), str) or not Path(meta["cwd"]).is_absolute()):
+        raise ValueError("Unknown workspace or missing workspace metadata")
+    cwd = Path(meta["cwd"]).resolve()
+    if workspace_key_for_cwd(cwd)[0] != workspace_key:
+        raise ValueError("Workspace path does not match its registered key")
+    return cwd
 
 
 def ensure_workspace(cwd: str | Path) -> tuple[str, Path, dict[str, Any]]:
@@ -82,6 +321,47 @@ def ensure_workspace(cwd: str | Path) -> tuple[str, Path, dict[str, Any]]:
 def load_tasks(workspace_key: str) -> list[dict[str, Any]]:
     data = read_json(workspace_dir(workspace_key) / "tasks.json", [])
     return data if isinstance(data, list) else []
+
+
+def extract_file_diff(
+    workspace_key: str, file_path: str, task_id: str | None = None, run_id: str | None = None,
+) -> dict[str, Any]:
+    """Read one validated path, preferring its newest matching archived run over live Git."""
+    cwd = _workspace_cwd(workspace_key)
+    git_diff.checked_path(cwd, file_path)
+    runs_dir = (_workspace_location(workspace_key) / "runs").resolve()
+    fallback = None
+    committed = None
+    for task in load_tasks(workspace_key):
+        if task_id is not None and task.get("task_id") != task_id:
+            continue
+        for run in reversed(task.get("events") or []):
+            if run.get("kind") != "codex_done" or (run_id is not None and run.get("run_id") != run_id):
+                continue
+            changes = run.get("file_changes") or []
+            change = next((c for c in changes if c.get("path") == file_path), None)
+            if fallback is None and (run_id or change):
+                fallback = run
+            if committed is None and run.get("git_head_before") != run.get("git_head_after"):
+                committed = run
+            if not run.get("diff_file") or (changes and not change):
+                continue
+            section = b""
+            try:
+                candidate = Path(run["diff_file"])
+                if not candidate.is_absolute():
+                    candidate = (runs_dir if candidate.parent == Path(".") else runs_dir.parent) / candidate
+                archive = candidate.resolve()
+                if archive.parent == runs_dir and archive.suffix == ".diff" and archive.is_file():
+                    section = git_diff.archived_section(archive, file_path)
+            except (OSError, RuntimeError, TypeError, ValueError):
+                pass
+            if section:
+                return git_diff.parse_patch(file_path, section, "archive", change=change)
+            if change:
+                # The latest matching snapshot may have hit its budget. Never substitute an older patch.
+                return git_diff.current_or_committed(cwd, file_path, run)
+    return git_diff.current_or_committed(cwd, file_path, fallback or committed or {})
 
 
 def save_tasks(workspace_key: str, tasks: list[dict[str, Any]]) -> None:
@@ -138,6 +418,12 @@ def read_live_status(workspace_key: str) -> dict[str, Any]:
     return live
 
 
+def effort_settings(level: str | None) -> dict[str, str | None]:
+    """Represent config inheritance separately from an explicit level, including 'none'."""
+    override = None if level in (None, "default") else level
+    return {"effort_override": override, "effort_source": "override" if override else "default"}
+
+
 def upsert_task_event(
     *,
     cwd: str | Path,
@@ -153,8 +439,11 @@ def upsert_task_event(
     codex_session_id: str | None = None,
     codex_model: str | None = None,
     codex_effort: str | None = None,
+    antigravity_model: str | None = None,
+    effort_override: str | None = None,
     git_branch: str | None = None,
     changed_files: list[str] | None = None,
+    file_changes: list[dict[str, Any]] | None = None,
     event: dict[str, Any] | None = None,
     start_new_task: bool = False,
 ) -> dict[str, Any]:
@@ -247,6 +536,16 @@ def upsert_task_event(
             tasks.pop(target_idx)
             tasks.insert(0, target)
 
+    if antigravity_model:
+        target["antigravity_model"] = antigravity_model
+    # Omitted dashboard updates preserve an existing preference; "default" clears it.
+    level = target.get("effort_override") if effort_override is None else effort_override
+    target.update(effort_settings(level))
+    if file_changes is not None:
+        # Every run snapshots HEAD, so keep the latest stats for each path without summing repeats.
+        by_path = {c["path"]: c for c in target.get("file_changes") or []}
+        by_path.update((c["path"], c) for c in file_changes)
+        target["file_changes"] = list(by_path.values())
     if event:
         ev = dict(event)
         ev.setdefault("event_id", f"ev-{uuid.uuid4().hex[:8]}")
@@ -264,10 +563,10 @@ def list_workspaces() -> list[dict[str, Any]]:
         return []
     result: list[dict[str, Any]] = []
     for child in ws_root.iterdir():
-        if not child.is_dir():
+        if child.is_symlink() or not child.is_dir():
             continue
         meta = read_json(child / "meta.json", {})
-        if not meta.get("workspace_key"):
+        if meta.get("workspace_key") != child.name:
             continue
         tasks = load_tasks(meta["workspace_key"])
         live = read_live_status(meta["workspace_key"])
@@ -291,12 +590,14 @@ def list_workspaces() -> list[dict[str, Any]]:
 def read_tail_text(path_str: str | None, max_lines: int = 45, max_chars: int = 12000) -> str:
     if not path_str:
         return ""
-    p = Path(path_str)
-    if not p.is_file():
-        return ""
     try:
-        raw = p.read_text(encoding="utf-8", errors="replace")
-    except Exception:
+        p = Path(path_str).resolve()
+        if not p.is_relative_to(get_data_root().resolve()) or not p.is_file():
+            return ""
+        with p.open("rb") as stream:
+            stream.seek(max(0, p.stat().st_size - 4 * max_chars))
+            raw = stream.read(4 * max_chars).decode("utf-8", "replace")
+    except (OSError, RuntimeError, ValueError):
         return ""
     lines = raw.splitlines()
     tail = "\n".join(lines[-max_lines:])
@@ -323,7 +624,142 @@ def safe_read_artifact(file_path: str, max_chars: int = 120000) -> tuple[bool, s
     return True, text, truncated
 
 
-def summarize_task_card(task: dict[str, Any]) -> dict[str, Any]:
+def _recover_session_usage(runs: list[dict[str, Any]]) -> None:
+    """Recover full totals for a single exec, otherwise require a verifiable per-turn delta."""
+    missing = [run for run in runs if "input_tokens" not in (run.get("token_usage") or {})]
+    if not missing:
+        return
+    if len(missing) > 1:
+        amounts = [(run.get("token_usage") or {}).get("billable_tokens") for run in runs]
+        if runs[0].get("mode") == "resume" or not all(isinstance(n, int) and n > 0 for n in amounts):
+            return
+        snapshots = _session_snapshots(runs[0]["session_id"], tuple(accumulate(amounts)))
+        for index, totals in enumerate(snapshots):
+            if "input_tokens" not in runs[index]["token_usage"]:
+                baseline = snapshots[index - 1] if index else None
+                runs[index]["token_usage"] = run_token_usage(amounts[index], totals, baseline)
+        return
+    run = missing[0]
+    billable = (run.get("token_usage") or {}).get("billable_tokens")
+    single_exec = len(runs) == 1 and run.get("mode") != "resume"
+    if not single_exec and billable is None:
+        return
+    totals = read_rollout_token_totals(run["session_id"])
+    if not totals:
+        return
+    known = [e["token_usage"] for e in runs if e is not run]
+    baseline = {k: sum(u.get(k, 0) for u in known) for k in TOKEN_FIELDS}
+    delta = run_token_usage(None, totals, baseline)
+    if single_exec or (delta and delta["billable_tokens"] == billable):
+        run["token_usage"] = run_token_usage(billable, totals, baseline)
+
+
+def _aggregate_usage(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Merge individual runs or task summaries by actor and model, weighting by input tokens."""
+    groups: dict[tuple[str, str], dict[str, Any]] = {}
+    for row in rows:
+        actor, model = row["actor"], row["model"]
+        group = groups.setdefault((actor, model), {
+            "actor": actor, "model": model, "runs": 0, "tokens_available": False,
+        })
+        group["runs"] += row.get("runs", 1)
+        if actor == "codex":
+            group.setdefault("effort", row.get("effort"))
+            group["duration_sec"] = round(group.get("duration_sec", 0) + float(row.get("duration_sec") or 0), 1)
+        if row.get("tokens_available"):
+            group["tokens_available"] = True
+        if actor == "codex" or row.get("tokens_available"):
+            for key in USAGE_FIELDS:
+                group[key] = group.get(key, 0) + int(row.get(key) or 0)
+            group["cache_hit_rate"] = _cache_hit_rate(group)
+    for group in groups.values():
+        if group["actor"] == "antigravity" and not group["tokens_available"]:
+            group["note"] = HOST_NOTE
+    return list(groups.values())
+
+
+def compute_model_usage(task: dict[str, Any]) -> list[dict[str, Any]]:
+    """Count completed Codex runs and host turns, including idle/user completion notifications."""
+    rows = []
+    for event in reversed(task.get("events") or []):
+        kind = event.get("kind")
+        usage = event.get("token_usage") or {}
+        if kind == "codex_done":
+            rows.append({
+                **usage, "actor": "codex", "model": event.get("model") or task.get("codex_model") or "Codex",
+                "effort": event.get("effort") or task.get("codex_effort"),
+                "duration_sec": event.get("duration_sec"), "tokens_available": bool(usage),
+            })
+        elif kind in HOST_TURNS:
+            rows.append({
+                **usage, "actor": "antigravity", "model": task.get("antigravity_model") or "Antigravity",
+                "tokens_available": bool(usage),
+            })
+    return _aggregate_usage(rows)
+
+
+def shared_sessions(tasks: list[dict[str, Any]]) -> set[str]:
+    """A session resumed in another task cannot safely supply totals for either task."""
+    seen: set[str] = set()
+    shared: set[str] = set()
+    for task in tasks:
+        ids = {e["session_id"] for e in task.get("events") or [] if e.get("session_id")}
+        if task.get("codex_session_id"):
+            ids.add(task["codex_session_id"])
+        shared.update(seen & ids)
+        seen.update(ids)
+    return shared
+
+
+def repair_and_enrich_task(
+    task: dict[str, Any], *, shared: set[str] | None = None,
+) -> dict[str, Any]:
+    """Build a repaired read view without rewriting old tasks or their nested events."""
+    events = [dict(event) for event in task.get("events") or []]
+    view = dict(task, events=events)
+    view.update(effort_settings(task.get("effort_override")))
+    sessions: dict[str, list[dict[str, Any]]] = {}
+    for run in events:
+        if run.get("kind") != "codex_done":
+            continue
+        if run.get("title"):
+            run["title"] = LEGACY_DURATION.sub(
+                lambda m: f"（{m[1]}{format_duration(float(m[2]))}）", run["title"]
+            )
+        log = parse_log_header_and_tokens(run["log_file"]) if run.get("log_file") else {}
+        for key in ("model", "effort", "session_id"):
+            if key in log:
+                run[key] = log[key]
+            if run.get(key):
+                view["codex_" + key] = run[key]
+        usage = run.get("token_usage") or {}
+        if "billable_tokens" in log and usage.get("billable_tokens") != log["billable_tokens"]:
+            source = "rollout+stdout" if "input_tokens" in usage else "stdout"
+            run["token_usage"] = dict(usage, billable_tokens=log["billable_tokens"], source=source)
+        if run.get("session_id"):
+            sessions.setdefault(run["session_id"], []).append(run)
+    for sid, runs in sessions.items():
+        if not shared or sid not in shared:
+            _recover_session_usage(runs)
+    cwd = None
+    if task.get("changed_files") and task.get("workspace_key"):
+        try:
+            cwd = _workspace_cwd(task["workspace_key"])
+        except (OSError, RuntimeError, ValueError):
+            pass  # Keep archived status data even if the workspace has moved.
+    view["file_changes"] = git_diff.legacy_changes(view, cwd)
+    view["model_usage"] = compute_model_usage(view)
+    view["total_billable_tokens"] = sum(row.get("billable_tokens", 0) for row in view["model_usage"])
+    return view
+
+
+def summarize_task_card(task: dict[str, Any], *, shared: set[str] | None = None) -> dict[str, Any]:
+    """Summarize a complete task history, before trimming events for the dashboard."""
+    return _task_card(repair_and_enrich_task(task, shared=shared))
+
+
+def _task_card(task: dict[str, Any]) -> dict[str, Any]:
+    """Reuse an already repaired view when an active task also appears in history."""
     events = task.get("events") or []
     dispatch_count = sum(1 for e in events if e.get("kind") in ("codex_done", "dispatch"))
     codex_runs = [e for e in events if e.get("kind") == "codex_done"]
@@ -347,8 +783,14 @@ def summarize_task_card(task: dict[str, Any]) -> dict[str, Any]:
         "codex_session_id": task.get("codex_session_id"),
         "codex_model": task.get("codex_model"),
         "codex_effort": task.get("codex_effort"),
+        "antigravity_model": task.get("antigravity_model"),
+        "effort_override": task["effort_override"],
+        "effort_source": task["effort_source"],
+        "model_usage": task["model_usage"],
+        "total_billable_tokens": task["total_billable_tokens"],
         "git_branch": task.get("git_branch"),
         "changed_files": (task.get("changed_files") or [])[:25],
+        "file_changes": task["file_changes"][:25],
         "summary": task.get("summary") or "",
         "event_count": len(events),
         "codex_run_count": len(codex_runs),
@@ -372,6 +814,7 @@ def build_dashboard_state(filter_workspace_key: str | None = None) -> dict[str, 
             active_wkey = workspaces[0]["workspace_key"]
 
     live: dict[str, Any] = {}
+    ws_tasks: list[dict[str, Any]] = []
     active_task: dict[str, Any] | None = None
     live_log_tail = ""
     live_prompt_preview = ""
@@ -400,17 +843,21 @@ def build_dashboard_state(filter_workspace_key: str | None = None) -> dict[str, 
                     break
 
     # Collect history task cards across filtered or all workspaces
-    history_cards: list[dict[str, Any]] = []
+    history: list[dict[str, Any]] = []
     target_ws_list = (
         [w for w in workspaces if w["workspace_key"] == filter_workspace_key]
         if filter_workspace_key
         else workspaces
     )
     for ws in target_ws_list:
-        for task in load_tasks(ws["workspace_key"]):
-            history_cards.append(summarize_task_card(task))
-    history_cards.sort(key=lambda c: c.get("updated_at") or "", reverse=True)
-    history_cards = history_cards[:50]
+        history.extend(ws_tasks if ws["workspace_key"] == active_wkey else load_tasks(ws["workspace_key"]))
+    history.sort(key=lambda c: c.get("updated_at") or "", reverse=True)
+    shared = shared_sessions(history)
+    active_view = repair_and_enrich_task(active_task, shared=shared) if active_task else None
+    history_cards = [
+        _task_card(active_view) if task is active_task and active_view else summarize_task_card(task, shared=shared)
+        for task in history[:50]
+    ]
 
     # Compute KPI stats
     total_tasks = len(history_cards)
@@ -423,10 +870,14 @@ def build_dashboard_state(filter_workspace_key: str | None = None) -> dict[str, 
 
     # Trim active_task events slightly for live payload while keeping recent details
     active_task_view = None
-    if active_task:
-        active_task_view = dict(active_task)
+    if active_view:
+        active_task_view = dict(active_view)
+        if not live.get("running") and live.get("task_id") == active_view.get("task_id"):
+            for key in ("model", "effort", "session_id"):
+                if key in live and active_view.get("codex_" + key):
+                    live[key] = active_view["codex_" + key]
         trimmed_events = []
-        for ev in (active_task.get("events") or [])[-30:]:
+        for ev in active_view["events"][-30:]:
             ev_copy = dict(ev)
             if isinstance(ev_copy.get("detail"), str) and len(ev_copy["detail"]) > 2500:
                 ev_copy["detail"] = ev_copy["detail"][:2500] + "\n... (点击查看完整内容)"
@@ -450,5 +901,7 @@ def build_dashboard_state(filter_workspace_key: str | None = None) -> dict[str, 
             "total_runs": total_runs,
             "total_fix_rounds": total_fix_rounds,
             "avg_codex_sec": avg_sec,
+            "total_billable_tokens": sum(c["total_billable_tokens"] for c in history_cards),
+            "model_usage": _aggregate_usage([row for c in history_cards for row in c["model_usage"]]),
         },
     }

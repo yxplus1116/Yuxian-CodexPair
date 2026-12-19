@@ -30,14 +30,11 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 PLUGIN_ROOT = SCRIPT_DIR.parents[2]
 sys.path.insert(0, str(PLUGIN_ROOT / "server"))
 
+import git_diff  # noqa: E402
 import pair_store  # noqa: E402
 
 
 CODEX_CONFIG_PATH = Path.home() / ".codex" / "config.toml"
-ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
-SESSION_ID_RE = re.compile(r"^\s*session id:\s*([0-9a-fA-F-]+)\s*$", re.IGNORECASE)
-MODEL_RE = re.compile(r"^\s*model:\s*(.+?)\s*$", re.IGNORECASE)
-EFFORT_RE = re.compile(r"^\s*reasoning effort:\s*(.+?)\s*$", re.IGNORECASE)
 
 
 def _version_sort_key(path: Path) -> tuple[int, ...]:
@@ -98,67 +95,7 @@ def read_codex_config_summary() -> dict[str, Any]:
 
 
 def is_git_repo(cwd: Path) -> bool:
-    res = subprocess.run(
-        ["git", "-C", str(cwd), "rev-parse", "--is-inside-work-tree"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    return res.returncode == 0 and res.stdout.strip() == "true"
-
-
-def git_snapshot(cwd: Path) -> dict[str, Any]:
-    if not is_git_repo(cwd):
-        return {"is_git": False, "branch": "", "status_lines": [], "diff_stat": "", "changed_files": []}
-
-    branch_res = subprocess.run(
-        ["git", "-C", str(cwd), "symbolic-ref", "--short", "HEAD"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if branch_res.returncode == 0 and branch_res.stdout.strip():
-        branch = branch_res.stdout.strip()
-    else:
-        branch = (
-            subprocess.run(
-                ["git", "-C", str(cwd), "rev-parse", "--short", "HEAD"],
-                capture_output=True,
-                text=True,
-                check=False,
-            ).stdout.strip()
-            or "(unborn)"
-        )
-
-    status_raw = subprocess.run(
-        ["git", "-C", str(cwd), "status", "--short"],
-        capture_output=True,
-        text=True,
-        check=False,
-    ).stdout.rstrip()
-    status_lines = [ln for ln in status_raw.splitlines() if ln.strip()]
-    changed_files: list[str] = []
-    for ln in status_lines:
-        path_part = ln[3:].strip() if len(ln) > 3 else ln.strip()
-        if " -> " in path_part:
-            path_part = path_part.split(" -> ", 1)[1].strip()
-        if path_part:
-            changed_files.append(path_part)
-
-    diff_stat = subprocess.run(
-        ["git", "-C", str(cwd), "diff", "--stat"],
-        capture_output=True,
-        text=True,
-        check=False,
-    ).stdout.rstrip()
-
-    return {
-        "is_git": True,
-        "branch": branch,
-        "status_lines": status_lines,
-        "diff_stat": diff_stat,
-        "changed_files": changed_files,
-    }
+    return git_diff.git(cwd, "rev-parse", "--is-inside-work-tree").strip() == "true"
 
 
 def read_prompt(args: argparse.Namespace) -> str:
@@ -208,9 +145,10 @@ def cmd_check(args: argparse.Namespace) -> int:
         return 1
 
     ver = subprocess.run([codex_bin, "--version"], capture_output=True, text=True, check=False)
-    login = subprocess.run([codex_bin, "login", "status"], capture_output=True, text=True, check=False)
+    # Some CLI versions include a masked key in the human-readable login message.
+    login = subprocess.run([codex_bin, "login", "status"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     report["version"] = (ver.stdout or ver.stderr).strip()
-    report["login_status"] = (login.stdout or login.stderr).strip()
+    report["login_status"] = "Logged in" if login.returncode == 0 else "Login check failed"
     report["ok"] = ver.returncode == 0 and login.returncode == 0
 
     if args.json:
@@ -231,9 +169,11 @@ def cmd_check(args: argparse.Namespace) -> int:
 def cmd_sessions(args: argparse.Namespace) -> int:
     cwd = Path(args.cwd).resolve()
     wkey, _, _ = pair_store.ensure_workspace(cwd)
-    tasks = pair_store.load_tasks(wkey)[: args.limit]
+    tasks = pair_store.load_tasks(wkey)
+    shared = pair_store.shared_sessions(tasks)
+    tasks = tasks[: args.limit]
     if args.json:
-        print(json.dumps([pair_store.summarize_task_card(t) for t in tasks], indent=2, ensure_ascii=False))
+        print(json.dumps([pair_store.summarize_task_card(t, shared=shared) for t in tasks], indent=2, ensure_ascii=False))
         return 0
     if not tasks:
         print(f"No recorded Codex Pair tasks for {cwd}")
@@ -250,14 +190,36 @@ def cmd_sessions(args: argparse.Namespace) -> int:
     return 0
 
 
-def _latest_session_id_for_workspace(wkey: str) -> str | None:
-    for task in pair_store.load_tasks(wkey):
-        if task.get("codex_session_id"):
-            return str(task["codex_session_id"])
-        for ev in reversed(task.get("events") or []):
-            if ev.get("session_id"):
-                return str(ev["session_id"])
-    return None
+def _resume_target(
+    wkey: str, task_id: str | None, session_id: str | None,
+) -> tuple[dict[str, Any], str | None]:
+    """Resolve the session and preference from the same task, including older explicit sessions."""
+    tasks = pair_store.load_tasks(wkey)
+    for task in tasks:
+        if task_id and task["task_id"] != task_id:
+            continue
+        sessions = [task.get("codex_session_id")]
+        sessions.extend(e.get("session_id") for e in reversed(task.get("events") or []))
+        if session_id and not task_id and session_id not in sessions:
+            continue
+        target = session_id or next((sid for sid in sessions if sid), None)
+        if task_id or target:
+            return task, target
+    if tasks and not task_id:
+        active = tasks[0]
+        # An MCP planning record can precede the first recorded run of an external session.
+        has_session = active.get("codex_session_id") or any(e.get("session_id") for e in active.get("events") or [])
+        if not session_id or (not has_session and active.get("phase") != "done"):
+            return active, session_id
+    return {}, session_id
+
+
+def _add_model_options(cmd: list[str], model: str | None, effort: str | None) -> None:
+    """Let the installed CLI validate levels; omit config entirely when inheriting its defaults."""
+    if model:
+        cmd.extend(["-m", model])
+    if effort and effort != "default":
+        cmd.extend(["--config", f"model_reasoning_effort={json.dumps(effort)}"])
 
 
 def _run_codex_process(
@@ -270,12 +232,23 @@ def _run_codex_process(
     task_id: str | None,
     task_title: str | None,
     milestone: str | None,
+    effort: str | None = None,
+    model: str | None = None,
+    start_new_task: bool = False,
     fallback_session_id: str | None = None,
     summary_json_path: str | None = None,
 ) -> int:
     wkey, wdir, _meta = pair_store.ensure_workspace(cwd)
     cfg = read_codex_config_summary()
-    git_before = git_snapshot(cwd)
+    settings = pair_store.effort_settings(effort)
+    detected_effort = settings["effort_override"] or cfg.get("model_reasoning_effort")
+    detected_model = model or cfg.get("model")
+    git_head_before = git_diff.git_head(cwd)
+    branch_before = git_diff.git(cwd, "symbolic-ref", "--short", "HEAD").strip() or git_head_before[:7]
+    rollout_before = (
+        pair_store.read_rollout_token_totals(fallback_session_id)
+        if mode == "resume" and fallback_session_id else None
+    )
 
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")[:19]
     run_id = f"{stamp}-p{os.getpid()}-{mode}"
@@ -294,8 +267,8 @@ def _run_codex_process(
     # Determine round number from active task
     existing_tasks = pair_store.load_tasks(wkey)
     current_round = 1
-    if existing_tasks:
-        cand = next((t for t in existing_tasks if task_id and t.get("task_id") == task_id), existing_tasks[0])
+    if existing_tasks and not start_new_task:
+        cand = next((t for t in existing_tasks if t.get("task_id") == task_id), None) if task_id else existing_tasks[0]
         if cand and (task_id or cand.get("phase") != "done"):
             current_round = int(cand.get("round_num") or 0) + 1
 
@@ -308,6 +281,7 @@ def _run_codex_process(
     task_rec = pair_store.upsert_task_event(
         cwd=cwd,
         task_id=task_id,
+        start_new_task=start_new_task,
         title=task_title or first_line or "Codex Pair 编码任务",
         phase=phase,
         active_actor="codex",
@@ -315,9 +289,10 @@ def _run_codex_process(
         summary=f"Codex 正在执行（{mode} · {sandbox}）...",
         round_num=current_round,
         codex_session_id=fallback_session_id,
-        codex_model=cfg.get("model"),
-        codex_effort=cfg.get("model_reasoning_effort"),
-        git_branch=git_before.get("branch") or None,
+        codex_model=detected_model,
+        codex_effort=detected_effort,
+        effort_override=effort or "default",
+        git_branch=branch_before or None,
         event={
             "actor": "antigravity",
             "kind": "review_fix" if mode == "resume" else "dispatch",
@@ -336,8 +311,6 @@ def _run_codex_process(
     started_epoch = time.time()
     t0 = time.monotonic()
     session_id = fallback_session_id
-    detected_model = cfg.get("model")
-    detected_effort = cfg.get("model_reasoning_effort")
     last_action = "正在启动本机 Codex CLI..."
 
     def _publish_live(running: bool, action: str) -> None:
@@ -355,6 +328,7 @@ def _run_codex_process(
                 "session_id": session_id,
                 "model": detected_model,
                 "effort": detected_effort,
+                **settings,
                 "sandbox": sandbox,
                 "last_action": action,
                 "log_file": str(log_file),
@@ -369,6 +343,7 @@ def _run_codex_process(
     env.setdefault("TERM", "xterm-256color")
 
     last_hb = time.monotonic()
+    output = pair_store.CodexOutputParser()
     exit_code = 1
     try:
         with log_file.open("w", encoding="utf-8") as log_fh:
@@ -404,16 +379,10 @@ def _run_codex_process(
                 sys.stdout.flush()
                 log_fh.write(line)
                 log_fh.flush()
-                clean_line = ANSI_RE.sub("", line)
-                m_sid = SESSION_ID_RE.match(clean_line)
-                if m_sid:
-                    session_id = m_sid.group(1)
-                m_mod = MODEL_RE.match(clean_line)
-                if m_mod:
-                    detected_model = m_mod.group(1).strip()
-                m_eff = EFFORT_RE.match(clean_line)
-                if m_eff:
-                    detected_effort = m_eff.group(1).strip()
+                clean_line = output.feed(line)
+                session_id = output.header.get("session_id", session_id)
+                detected_model = output.header.get("model", detected_model)
+                detected_effort = output.header.get("effort", detected_effort)
 
                 hint = _extract_live_hint(clean_line)
                 if hint:
@@ -425,20 +394,33 @@ def _run_codex_process(
                     last_hb = now_mono
 
             feeder.join(timeout=5)
+            proc.stdout.close()
             exit_code = proc.wait()
     finally:
         duration_sec = round(time.monotonic() - t0, 1)
-        git_after = git_snapshot(cwd)
+        rollout_after = pair_store.read_rollout_token_totals(session_id) if session_id else None
+        if mode == "resume" and (rollout_before is None or session_id != fallback_session_id):
+            # A cumulative session total cannot stand in for a missing resume delta.
+            rollout_after = None
+        token_usage = pair_store.run_token_usage(output.billable_tokens, rollout_after, rollout_before)
+        git_after = git_diff.snapshot(cwd, runs_dir / f"{run_id}.diff")
+        snapshot_fields = {
+            "git_head_before": git_head_before or None,
+            "git_head_after": git_after["head"],
+            "diff_file": git_after["diff_file"],
+            "file_changes": git_after["file_changes"],
+        }
         last_msg_text = ""
         if last_message_file.is_file():
             last_msg_text = last_message_file.read_text(encoding="utf-8", errors="replace").strip()
 
         next_phase = "reviewing" if exit_code == 0 else "blocked"
         next_actor = "antigravity"
+        duration = pair_store.format_duration(duration_sec)
         codex_title = (
-            f"Codex 完成第 {current_round} 轮编码（耗时 {duration_sec}s）"
+            f"Codex 完成第 {current_round} 轮编码（{duration}）"
             if exit_code == 0
-            else f"Codex 第 {current_round} 轮异常退出（exit {exit_code}，耗时 {duration_sec}s）"
+            else f"Codex 第 {current_round} 轮异常退出（exit {exit_code}，{duration}）"
         )
 
         pair_store.upsert_task_event(
@@ -454,8 +436,10 @@ def _run_codex_process(
             codex_session_id=session_id,
             codex_model=detected_model,
             codex_effort=detected_effort,
+            effort_override=effort or "default",
             git_branch=git_after.get("branch") or None,
-            changed_files=git_after.get("changed_files") or [],
+            changed_files=git_after["changed_files"],
+            file_changes=git_after["file_changes"],
             event={
                 "actor": "codex",
                 "kind": "codex_done",
@@ -465,10 +449,13 @@ def _run_codex_process(
                 "mode": mode,
                 "session_id": session_id,
                 "duration_sec": duration_sec,
+                "token_usage": token_usage,
                 "exit_code": exit_code,
                 "sandbox": sandbox,
                 "model": detected_model,
                 "effort": detected_effort,
+                **settings,
+                **snapshot_fields,
                 "git_status": (git_after.get("status_lines") or [])[:40],
                 "diff_stat": git_after.get("diff_stat") or "",
                 "prompt_file": str(prompt_file),
@@ -486,13 +473,16 @@ def _run_codex_process(
         "cwd": str(cwd),
         "sandbox": sandbox,
         "duration_sec": duration_sec,
+        "token_usage": token_usage,
         "exit_code": exit_code,
         "session_id": session_id,
         "model": detected_model,
         "effort": detected_effort,
+        **settings,
         "prompt_file": str(prompt_file),
         "last_message_file": str(last_message_file) if last_message_file.is_file() else None,
         "log_file": str(log_file),
+        **snapshot_fields,
         "git_branch": git_after.get("branch"),
         "changed_files": git_after.get("changed_files") or [],
     }
@@ -556,11 +546,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         "--color",
         "never",
     ]
-    # Respect ~/.codex/config.toml defaults unless explicitly overridden.
-    if args.model:
-        cmd.extend(["-m", args.model])
-    if args.effort:
-        cmd.extend(["--config", f'model_reasoning_effort="{args.effort}"'])
+    _add_model_options(cmd, args.model, args.effort)
     if args.worktree:
         cmd.append("--worktree")
     if args.ephemeral:
@@ -575,6 +561,8 @@ def cmd_run(args: argparse.Namespace) -> int:
 
     return _run_codex_process(
         mode="exec",
+        model=args.model,
+        effort=args.effort,
         cwd=cwd,
         cmd=cmd,
         prompt=prompt,
@@ -602,7 +590,8 @@ def cmd_resume(args: argparse.Namespace) -> int:
         return 1
 
     wkey, _, _ = pair_store.ensure_workspace(cwd)
-    target_session = args.session or _latest_session_id_for_workspace(wkey)
+    task, target_session = _resume_target(wkey, args.task_id, args.session)
+    effort = args.effort if args.effort is not None else task.get("effort_override")
 
     cmd = [
         codex_bin,
@@ -613,11 +602,7 @@ def cmd_resume(args: argparse.Namespace) -> int:
         "--config",
         f'sandbox_mode="{args.sandbox}"',
     ]
-    # Respect ~/.codex/config.toml defaults unless explicitly overridden.
-    if args.model:
-        cmd.extend(["-m", args.model])
-    if args.effort:
-        cmd.extend(["--config", f'model_reasoning_effort="{args.effort}"'])
+    _add_model_options(cmd, args.model, effort)
     if args.skip_git_repo_check or not is_git_repo(cwd):
         cmd.append("--skip-git-repo-check")
     for img in args.image or []:
@@ -630,11 +615,14 @@ def cmd_resume(args: argparse.Namespace) -> int:
 
     return _run_codex_process(
         mode="resume",
+        model=args.model,
+        effort=effort,
         cwd=cwd,
         cmd=cmd,
         prompt=prompt,
         sandbox=args.sandbox,
-        task_id=args.task_id,
+        task_id=args.task_id or task.get("task_id"),
+        start_new_task=bool(args.session and not args.task_id and not task),
         task_title=args.title,
         milestone=args.milestone,
         fallback_session_id=target_session,
@@ -674,7 +662,7 @@ def build_parser() -> argparse.ArgumentParser:
             help="Codex sandbox policy (default: workspace-write)",
         )
         p.add_argument("--model", help="Optional model override (omit to use ~/.codex/config.toml)")
-        p.add_argument("--effort", help="Optional reasoning effort override (omit to use ~/.codex/config.toml)")
+        p.add_argument("--effort", "-e", help="Task reasoning effort; resume inherits it, 'default' clears it")
         p.add_argument("--image", action="append", help="Optional image file(s) to attach")
         p.add_argument("--skip-git-repo-check", action="store_true", help="Allow non-git directory")
         p.add_argument("--json-summary", help="Optional path to write JSON run metadata")
