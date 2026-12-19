@@ -1,5 +1,5 @@
 import { memo, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowDownToLine, Terminal } from "lucide-react";
+import { ArrowDownToLine, RefreshCw, Terminal } from "lucide-react";
 import type { Tone } from "../utils/format";
 import { CopyButton } from "./Feedback";
 
@@ -7,6 +7,7 @@ import { CopyButton } from "./Feedback";
 interface TerminalProps {
   text: string;
   live?: boolean;
+  onReload?: () => void;
 }
 
 /** 依据 CLI 和桥接器输出的行首标识分类，避免将命令参数中的 error 标记为运行错误 */
@@ -24,7 +25,7 @@ function lineTone(line: string): Tone | "result" {
 const pageSize = 500;
 
 /** 日志跟随仅滚动内部视口，不改变页面、抽屉或选区的位置 */
-export const TerminalLogView = memo(function TerminalLogView({ text, live = false }: TerminalProps): JSX.Element {
+export const TerminalLogView = memo(function TerminalLogView({ text, live = false, onReload }: TerminalProps): JSX.Element {
   const [follow, setFollow] = useState(live);
   const [page, setPage] = useState(0);
   const viewport = useRef<HTMLDivElement>(null);
@@ -57,6 +58,9 @@ export const TerminalLogView = memo(function TerminalLogView({ text, live = fals
             <ArrowDownToLine strokeWidth={1.75} />
           </button>
           <CopyButton label="日志" text={text} />
+          {onReload && <button className="icon" title="重新读取日志" aria-label="重新读取日志" onClick={onReload}>
+            <RefreshCw strokeWidth={1.75} />
+          </button>}
         </div>
       </div>
       {!lines.length ? <div className="empty"><Terminal strokeWidth={1.75} />{live ? "等待本轮终端输出" : "日志文件为空"}</div> : (

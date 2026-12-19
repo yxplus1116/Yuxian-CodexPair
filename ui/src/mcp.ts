@@ -19,7 +19,7 @@ declare module "@modelcontextprotocol/ext-apps/app-with-deps" {
 }
 
 /** 面板复用同一 MCP 连接，禁用未使用的 WebMCP 工具发现 */
-export const host = new App({ name: "Codex Pair", version: "3.0.0" }, {}, { webMcpBridge: false });
+export const host = new App({ name: "Codex Pair", version: "4.0.0" }, {}, { webMcpBridge: false });
 
 /** 宿主只发送变化的字段，缺省时保留既有主题 */
 export function applyTheme(context?: McpUiHostContext): void {

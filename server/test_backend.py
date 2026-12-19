@@ -103,6 +103,57 @@ class OutputTests(Sandbox):
             self.assertEqual(store.format_duration(value), expected)
 
 
+class TaskTimingTests(Sandbox):
+    """Check complete task timing independently of the thirty-event live window."""
+
+    def test_wall_duration_and_coding_total(self):
+        task = store.upsert_task_event(cwd=self.cwd, phase="done")
+        task.update(started_at="2026-12-19T10:00:00+08:00", finished_at="2026-12-19T02:47:12Z",
+                    updated_at="2026-12-19T04:00:00Z")
+        task["events"] = [{"kind": "codex_done", "duration_sec": 20.5}] + [
+            {"kind": "review", "duration_sec": 90} for _ in range(30)
+        ] + [{"kind": "codex_done", "duration_sec": 60}]
+        store.save_tasks(self.key, [task])
+        state = store.build_dashboard_state(self.key)
+        self.assertEqual(len(state["active_task"]["events"]), 30)
+        for item in (state["active_task"], state["history"][0], store.repair_and_enrich_task(task),
+                     store.summarize_task_card(task)):
+            self.assertEqual((item["wall_duration_sec"], item["total_codex_sec"]), (2832, 80.5))
+        self.assertNotIn("wall_duration_sec", store.load_tasks(self.key)[0])
+
+    def test_unfinished_and_legacy_duration(self):
+        task = store.upsert_task_event(cwd=self.cwd, phase="codex_coding")
+        task.update(started_at="2026-12-19T02:00:00Z", updated_at="2026-12-19T02:01:00Z")
+        self.assertEqual(store.summarize_task_card(task)["wall_duration_sec"], 60)
+        store.write_live_status(self.key, {"running": True, "task_id": task["task_id"]})
+        with patch.object(store, "utc_now_iso", return_value="2026-12-19T02:03:00Z"):
+            self.assertEqual(store.summarize_task_card(task)["wall_duration_sec"], 180)
+        task["finished_at"] = "2026-12-19T01:59:59Z"
+        self.assertEqual(store.summarize_task_card(task)["wall_duration_sec"], 0)
+        task["started_at"] = "unknown"
+        self.assertIsNone(store.summarize_task_card(task)["wall_duration_sec"])
+
+    def test_resume_phase_and_legacy_fix_counts(self):
+        first = self.bridge("run")
+        live_file = self.archive / "live.json"
+        expected = f"assert json.loads(Path({str(live_file)!r}).read_text())['phase'] == 'codex_coding'"
+        task = self.bridge("resume", "--last", "--phase", "codex_coding", code=expected)
+        self.assertEqual(task["task_id"], first["task_id"])
+        dispatch, done = task["events"][-2:]
+        self.assertEqual((dispatch["kind"], dispatch["title"]), ("dispatch", "第 2 轮：向 Codex 续派任务 (resume)"))
+        self.assertEqual((done["mode"], done["phase"]), ("resume", "codex_coding"))
+        self.assertNotIn("--phase", json.loads((self.root / "args.json").read_text()))
+        store.upsert_task_event(cwd=self.cwd, task_id=task["task_id"], phase="done")
+        stats = store.build_dashboard_state(self.key)["stats"]
+        self.assertEqual((stats["total_fix_rounds"], stats["first_pass_count"]), (0, 1))
+        for args in ((), ("--phase", "codex_fixing")):
+            task = self.bridge("resume", *args)
+            self.assertEqual(task["events"][-2]["kind"], "review_fix")
+            self.assertEqual(task["events"][-1]["phase"], "codex_fixing")
+        del task["events"][-1]["phase"]
+        self.assertEqual(store.summarize_task_card(task)["fix_rounds"], 2)
+
+
 class UsageTests(Sandbox):
     BEFORE = dict(input_tokens=100, cached_input_tokens=70, output_tokens=15, total_tokens=115)
     AFTER = dict(input_tokens=300, cached_input_tokens=120, output_tokens=60, total_tokens=360,
@@ -493,6 +544,8 @@ class GitTests(Sandbox):
         self.assertEqual(state["live"]["effort_override"], "max")
         self.assertEqual(state["active_task"]["antigravity_model"], "Host")
         detail = results[5]["structuredContent"]["task"]
+        for key in ("wall_duration_sec", "total_codex_sec"):
+            self.assertEqual(detail[key], state["active_task"][key])
         self.assertEqual(detail["events"][0]["model"], "gpt-6.3-astra")
         self.assertEqual(detail["total_billable_tokens"], 466376)
         host = next(m for m in detail["model_usage"] if m["actor"] == "antigravity")

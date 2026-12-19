@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
 import {
-  ArrowRight, Code2, Compass, FileCode2, FileText, GitCommitHorizontal,
+  ArrowRight, FileCode2, FileText, GitCommitHorizontal,
   ShieldCheck, Terminal,
 } from "lucide-react";
 import { getTask } from "../mcp";
+import { AntigravityLogo, CodexLogo } from "./BrandLogos";
 import type { DashboardState, TaskRecord } from "../types";
 import { CollaborationStage, type StageProps } from "./CollaborationStage";
 import { CopyButton } from "./Feedback";
@@ -26,9 +27,9 @@ function Onboarding(): JSX.Element {
         <h2>开始第一次协作</h2>
         <p>在项目对话中输入 <code>/codex-pair</code> 并描述需求，即可在这里跟进进度、查看代码改动和审查结果。</p>
         <div className="diagram" aria-label="协作流程">
-          <div data-tone="blue"><span><Compass strokeWidth={1.75} /></span>规划</div>
+          <div data-tone="blue"><span><AntigravityLogo /></span>规划</div>
           <ArrowRight strokeWidth={1.75} />
-          <div data-tone="green"><span><Code2 strokeWidth={1.75} /></span>编码</div>
+          <div data-tone="green"><span><CodexLogo /></span>编码</div>
           <ArrowRight strokeWidth={1.75} />
           <div data-tone="blue"><span><ShieldCheck strokeWidth={1.75} /></span>独立审查</div>
         </div>

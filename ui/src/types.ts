@@ -95,6 +95,7 @@ const runFields = {
 /** 仅详情接口补充 Markdown 预览，日志始终按需读取 */
 const eventSchema = z.object({
   ...runFields,
+  phase: phase.optional(),
   event_id: z.string(),
   timestamp: z.string(),
   actor,
@@ -143,6 +144,8 @@ const taskBase = z.object({
   started_at: z.string(),
   updated_at: z.string(),
   finished_at: z.string().nullable(),
+  wall_duration_sec: z.number().nonnegative().nullish(),
+  total_codex_sec: z.number().nonnegative().optional(),
   codex_session_id: z.string().nullish(),
   codex_model: z.string().nullish(),
   codex_effort: z.string().nullish(),

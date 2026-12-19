@@ -1,6 +1,5 @@
 /* 同一工作台嵌入实时、历史和单轮时间轴，布局由可用宽度决定 */
 .changes-section { border-top: 1px solid var(--border); }
-.event .changes-section { border: 1px solid var(--border); border-radius: var(--control); overflow: hidden; }
 .changes-toggle {
   width: 100%; padding: 11px var(--pad); justify-content: flex-start; border-radius: 0; font-weight: 500;
 }
@@ -10,6 +9,25 @@
 .changes-toggle:hover { background: var(--canvas); }
 .changes-toggle:focus-visible, .file:focus-visible, .code-scroll:focus-visible { outline-offset: -2px; }
 .workbench { container-type: inline-size; min-width: 0; scroll-margin-top: 54px; --diff-height: clamp(280px, 47vh, 620px); }
+/* 文件列表和代码并排占满弹窗，长补丁只滚动代码区 */
+.modal-body:has(.workbench), .modal-body :is(.workbench,.viewer,.diff-side) {
+  display: flex; flex-direction: column; min-height: 0;
+}
+.modal-body .workbench { flex: 1; min-height: 290px; }
+.modal-body .diff-layout { flex: 1; min-height: 0; grid-template-rows: minmax(0,1fr); }
+.modal-body .diff-layout[data-dual] .files { max-height: none; overflow-y: auto; }
+.modal-body .split-view { flex: 1; min-height: 0; grid-template-rows: minmax(0,1fr); }
+.modal-body .viewer { animation: none; }
+.modal-body .code-scroll { flex: 1; min-height: 120px; max-height: none; }
+.modal-body :is(.diff-toolbar,.diff-header,.diff-stat,.side-title) { flex: none; }
+.diff-stat { background: var(--canvas); color: var(--text); font-size: 12px; border-bottom: 1px solid var(--rule); }
+.diff-stat summary { padding: 7px 14px; }
+.diff-stat summary:hover { color: var(--ink); }
+.diff-stat summary::-webkit-details-marker { display: none; }
+.diff-stat summary .lucide { width: 14px; height: 14px; }
+.diff-stat[open] summary .lucide { transform: rotate(180deg); }
+.diff-stat pre { padding: 12px; border-top: 1px solid var(--border); overflow-x: auto; }
+.diff-stat pre:focus-visible { outline-offset: -2px; }
 .diff-toolbar, .diff-header {
   display: flex; align-items: center; gap: 8px 14px; padding: 9px 14px;
   flex-wrap: wrap; font-size: 12px; border-bottom: 1px solid var(--border);
@@ -23,9 +41,9 @@
 .diff-toolbar .status-filters button { padding: 4px 10px; }
 .diff-toolbar .link { padding: 0; margin-right: auto; }
 .modes { flex: none; padding: 2px; border-radius: 7px; }
-.modes button { gap: 4px; padding-inline: 8px; font-size: 11px; border-radius: 5px; }
+.modes button { gap: 4px; padding-inline: 8px; font-size: 12px; border-radius: 5px; }
 .modes button .lucide { width: 14px; height: 14px; }
-.diff-layout { display: grid; grid-template-columns: minmax(0,1fr); }
+.diff-layout { overflow-x: clip; display: grid; grid-template-columns: minmax(0,1fr); }
 .diff-layout[data-dual="true"] { grid-template-columns: clamp(242px,25%,320px) minmax(0,1fr); }
 .diff-layout[data-dual="true"] .files {
   max-height: calc(var(--diff-height) + 54px); overflow-y: auto; border-right: 1px solid var(--border);
@@ -39,17 +57,16 @@
 .file[aria-pressed="true"] {
   background: color-mix(in srgb, var(--blue) 7%, var(--surface)); box-shadow: inset 3px 0 var(--blue);
 }
-.file-name { display: grid; color: var(--ink); font-size: 12px; }
+.file-name { display: grid; color: var(--ink); font-size: 13px; }
 .file[aria-pressed="true"] strong { color: var(--blue); }
-.file-name .muted { font-size: 10.5px; }
 .file-name > * { text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
 .git {
-  font-size: 11px; min-width: 22px; padding-inline: 3px; line-height: 20px; text-align: center; border-radius: 5px;
+  font-size: 12px; min-width: 22px; padding-inline: 3px; line-height: 20px; text-align: center; border-radius: 5px;
   color: var(--accent-text); background: var(--tint); font-weight: 600; flex: none;
 }
 .delta {
   display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: end; gap: 3px 6px;
-  font: 600 11px/1.5 var(--mono); font-variant-numeric: tabular-nums;
+  font: 600 12px/1.5 var(--sans); font-variant-numeric: tabular-nums;
 }
 .insertions { color: color-mix(in srgb, var(--green) 83%, var(--ink)); }
 .deletions { color: var(--red); }
@@ -60,12 +77,12 @@
 .diff-bar [data-part="del"] { background: var(--red); }
 .viewer { min-width: 0; animation: reveal .15s ease-out; }
 .diff-header { gap: 5px 10px; background: color-mix(in srgb, var(--canvas) 65%, var(--surface)); }
-.diff-path { flex: 1 1 160px; font: 12px/1.6 var(--mono); }
-.diff-path strong { min-width: 0; }
-.source { color: var(--text); border: 1px solid var(--border); padding: 1px 6px; font-size: 11px; border-radius: 5px; background: var(--surface); }
+.diff-path { flex: 1 1 160px; }
+.diff-path strong { min-width: 0; font-family: var(--mono); }
+.source { color: var(--text); border: 1px solid var(--border); padding: 1px 6px; font-size: 12px; border-radius: 5px; background: var(--surface); }
 .diff-tools { gap: 2px; margin-left: auto; }
 .diff-tools .lucide { width: 14px; height: 14px; }
-.copy-diff { font-size: 11px; min-height: 26px; padding: 2px 7px; margin-right: 3px; }
+.copy-diff { font-size: 12px; min-height: 26px; padding: 2px 7px; margin-right: 3px; }
 .copy-diff span { order: 1; }
 @container (max-width: 330px) { .diff-tools .copy-diff span { display: none; } }
 .diff-warning { color: color-mix(in srgb,var(--amber) 75%,var(--ink)); font-size: 12px; padding: 8px 12px; background: color-mix(in srgb,var(--amber) 8%,transparent); }
@@ -73,7 +90,7 @@
 /* 固定行高让两侧的空行、元信息和分块标题保持对齐 */
 .split-view { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
 .diff-side + .diff-side { border-left: 1px solid var(--border); }
-.side-title { font-size: 11px; color: var(--muted); line-height: 26px; padding-inline: 12px; border-bottom: 1px solid var(--rule); }
+.side-title { font-size: 12px; color: var(--muted); line-height: 26px; padding-inline: 12px; border-bottom: 1px solid var(--rule); }
 .code-scroll {
   overflow: auto; max-height: var(--diff-height); min-width: 0; tab-size: 4;
   font: 12px/22px var(--mono); font-variant-numeric: tabular-nums; white-space: pre;
@@ -87,7 +104,7 @@
 .code-row code { padding-right: 14px; }
 .gutter {
   position: sticky; left: 0; display: flex; flex: none; text-align: right;
-  color: var(--muted); background: var(--row-bg); user-select: none; -webkit-user-select: none; font-size: 11px;
+  color: var(--muted); background: var(--row-bg); user-select: none; -webkit-user-select: none; font-size: 12px;
 }
 .gutter span { min-width: 5ch; padding-inline: 5px; border-right: 1px solid var(--rule); background: color-mix(in srgb,var(--marker,var(--muted)) 7%,transparent); }
 .gutter i { width: 22px; text-align: center; font-style: normal; font-weight: 600; color: var(--marker); }
@@ -103,18 +120,17 @@
 @container (max-width: 759px) {
   .diff-layout .file { min-height: 48px; }
   .diff-toolbar .status-filters { flex-basis: 100%; }
-  .diff-total { font-size: 11px; gap: 6px; }
+  .diff-total { gap: 6px; }
   .diff-toolbar .search { max-width: 240px; }
   .viewer { animation: swap .16s ease-out; }
 }
 @keyframes swap { from { transform: translateX(5px); } }
 @container (max-width: 420px) {
-  .diff-toolbar .link { font-size: 11px; gap: 3px; }
+  .diff-toolbar .link { font-size: 12px; gap: 3px; }
   .diff-toolbar .modes button { padding-inline: 5px; }
   .diff-header { gap: 6px; }
 
   .gutter span { min-width: 4ch; padding-inline: 3px; }
   .gutter i { width: 16px; }
-  .code-scroll { font-size: 11px; }
   .file { padding-inline: 9px; gap: 7px; }
 }

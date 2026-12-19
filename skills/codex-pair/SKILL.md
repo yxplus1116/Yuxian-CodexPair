@@ -47,9 +47,9 @@ Localized bug fixes, small single-module enhancements, targeted test additions, 
 
 1. Read relevant code, tests, and `git status`.
 2. Call `open_codex_pair` (`start_new_task: true`, `track: "track_a"`, `phase: "planning"`).
-3. Craft a crisp Task Brief and immediately dispatch `codex_bridge.py run`.
+3. Craft a crisp Task Brief. Dispatch `codex_bridge.py run` for an independent task or `resume --phase codex_coding` for a follow-up (Section 4).
 4. Perform mandatory independent review and adversarial verification (Section 6).
-5. If issues are found, log review findings and dispatch `codex_bridge.py resume --last` (Section 7).
+5. If issues are found, log review findings and dispatch `codex_bridge.py resume --last --phase codex_fixing` (Section 7).
 6. Once verified green, call `open_codex_pair` (`phase: "done"`) and report concisely.
 
 ### Track B — Large Features, Refactoring, Upgrades, or Ambiguous Tasks (Plan First → Wait for Approval)
@@ -68,10 +68,9 @@ Multi-module features, architectural refactoring, framework/runtime/dependency u
 
 ## 4. Multi-Round Context Policy
 
-- **Same task / tight follow-ups / review fixes → `resume`**:
-  Always use `codex_bridge.py resume --cwd "<REPO>" --last` (or `--session <id>`) so Codex loads its full persisted SQLite conversation history (with native automatic context compaction). Never lose warm context mid-task.
-- **New independent task or distinct large milestone → fresh `run`**:
-  When moving to a brand-new user request or a cleanly separated next milestone whose predecessor is already verified and committed, start a fresh `codex_bridge.py run` with a clean Task Brief summarizing the current repo state so Codex avoids stale context noise.
+- **Continue the same feature or project.** Default to `codex_bridge.py resume --cwd "<REPO>" --last --phase codex_coding` for subsequent iterations and milestones. This preserves warm context and records a normal dispatch, even after a checkpoint. Use `--session <id>` instead of `--last` when targeting an earlier conversation.
+- **Correct review findings.** Use `resume --phase codex_fixing` only for review fixes. Omitting `--phase` still means a fix for compatibility with older callers. Always make the choice explicit in this workflow.
+- **Start an independent task.** Use a fresh `run` when prior context is unrelated or the user requests a fresh session.
 
 ---
 
@@ -85,23 +84,32 @@ Multi-module features, architectural refactoring, framework/runtime/dependency u
    - Inspect `git status --short` and branch before dispatching.
    - Never revert or overwrite uncommitted user edits; explicitly list pre-existing dirty files under "Do Not Touch" in the Task Brief.
    - For Track B work on a clean `main`/`master` branch, create a scoped branch (e.g., `feat/<topic>` or `refactor/<topic>`) or confirm branch preference.
-   - Store temporary Task Briefs outside the repo (e.g., `/tmp/codex-pair-brief-<slug>.md`).
+   - Write temporary Task Briefs with shell redirection under `~/.cache/antigravity-codex-bridge/tmp/`. Never use `write_file` to write `/tmp/*.md`. This keeps the host's Files Changed panel focused on project edits. Run the following setup and the chosen dispatch command in one shell so the unique brief is removed on exit.
+     ```bash
+     brief_dir="$HOME/.cache/antigravity-codex-bridge/tmp"
+     mkdir -p "$brief_dir"
+     brief="$(mktemp "$brief_dir/brief.XXXXXXXX")" || exit 1
+     trap 'rm -f "$brief"' EXIT
+     cat > "$brief" <<'BRIEF'
+     <TASK BRIEF>
+     BRIEF
+     ```
 3. **Craft high-signal Task Briefs** using [prompt-templates.md](./references/prompt-templates.md):
    Every initial brief must include: (1) Objective, (2) Context Pointers (exact files/symbols), (3) Hard Guardrails (allowed vs forbidden paths/deps), (4) Technical Contract, and (5) Definition of Done (exact test/lint/build commands).
 4. **Dispatch commands**:
-   - New task / milestone:
+   - For a new independent task, use the following command.
      ```bash
      python3 ~/.gemini/config/plugins/codex-pair/skills/codex-pair/scripts/codex_bridge.py run \
        --cwd "<REPO_ABS_PATH>" \
        --title "<SHORT_TASK_TITLE>" \
-       --prompt-file "/tmp/codex-pair-brief.md"
+       --prompt-file "$brief"
      ```
-   - Review fix / follow-up in same session:
+   - Continue the next milestone in the same session with the following command. Change the phase to `codex_fixing` for review fixes.
      ```bash
      python3 ~/.gemini/config/plugins/codex-pair/skills/codex-pair/scripts/codex_bridge.py resume \
        --cwd "<REPO_ABS_PATH>" \
-       --last \
-       --prompt-file "/tmp/codex-pair-review-fix.md"
+       --last --phase codex_coding \
+       --prompt-file "$brief"
      ```
    - Pass `--task-id <TASK_ID>` if explicitly attaching to a specific task created via `open_codex_pair`.
    - For an explicit effort request, set `effort_override` on `open_codex_pair` and pass `--effort <level>` to `codex_bridge.py run`. For example, `/codex-pair -e xhigh ...` adds `--effort xhigh` to the new task command. Supply `antigravity_model` only when the host reports its name.
@@ -126,7 +134,7 @@ After **every** Codex run, never take Codex's self-reported pass on faith:
 
 - When review uncovers real bugs or spec gaps:
   1. Log findings with `open_codex_pair` (`phase: "reviewing"`, `event_kind: "review"`).
-  2. Write a razor-sharp Review Fix Brief (`file:line`, minimal repro, root cause & expected behavior, required regression test) and dispatch `codex_bridge.py resume --cwd "<REPO>" --last --prompt-file ...`.
+  2. Write a razor-sharp Review Fix Brief (`file:line`, minimal repro, root cause & expected behavior, required regression test) and dispatch `codex_bridge.py resume --cwd "<REPO>" --last --phase codex_fixing --prompt-file "$brief"`.
   3. Re-run full independent verification after Codex completes.
 - **Circuit Breaker**: At most **3** automated review-fix rounds per milestone/issue. Stop and escalate clearly to the user (with `open_codex_pair` `phase: "blocked"`) if two consecutive rounds fail to converge, if fixing requires an unapproved contract/architecture change, or if an external blocker occurs.
 
