@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { applyTheme, getState, host, readResult, resetLive } from "./mcp";
+import { applyTheme, getState, host, readResult } from "./mcp";
 import { dashboardSchema, type DashboardState, type Workspace } from "./types";
 import type { Notify } from "./components/Feedback";
 
@@ -10,11 +10,9 @@ interface Dashboard {
   workspaces: Workspace[];
   error: string;
   refreshing: boolean;
-  resetting: boolean;
   revision: number;
   select: (workspace: string) => void;
   refresh: () => void;
-  reset: () => Promise<void>;
 }
 
 /** 运行时跟随日志，空闲时降低桥接器的文件读取频率 */
@@ -22,14 +20,13 @@ function schedulePoll(poll: () => void, running?: boolean): number {
   return window.setTimeout(poll, running ? 1500 : 5000);
 }
 
-/** 以请求序号阻止旧轮询覆盖宿主推送、重置结果或新工作区 */
+/** 以请求序号阻止旧轮询覆盖宿主推送或新工作区 */
 export function useDashboard(notify: Notify): Dashboard {
   const [state, setState] = useState<DashboardState | null>(null);
   const [workspace, setWorkspace] = useState("");
   const [error, setError] = useState("");
   const [connected, setConnected] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const [resetting, setResetting] = useState(false);
   const [revision, setRevision] = useState(0);
   const request = useRef(0);
   const filter = useRef("");
@@ -67,7 +64,6 @@ export function useDashboard(notify: Notify): Dashboard {
     setWorkspace(key);
     setError("");
     setRefreshing(false);
-    setResetting(false);
     setState(null);
   }, []);
 
@@ -110,37 +106,12 @@ export function useDashboard(notify: Notify): Dashboard {
     };
   }, [poll, switchScope]);
 
-  /** 重置仅写当前项目，全局视图需重新拉取跨项目历史 */
-  async function reset(): Promise<void> {
-    const key = state?.active_workspace_key;
-    if (!key || !state.live.running || resetting) return;
-    const id = ++request.current;
-    window.clearTimeout(timer.current);
-    setRefreshing(false);
-    setResetting(true);
-    try {
-      const next = await resetLive(key);
-      if (id !== request.current) return;
-      const updated = filter.current ? next : { ...next, stats: state.stats, history: state.history };
-      latest.current = updated;
-      setState(updated);
-      notify("已重置运行标志，CLI 进程不受影响");
-    } catch {
-      if (id === request.current) notify("未确认重置结果，正在重新同步", true);
-    } finally {
-      if (id === request.current) {
-        setResetting(false);
-        void poll();
-      }
-    }
-  }
-
   return {
-    state, workspace, workspaces: latest.current?.workspaces ?? [], error, refreshing, resetting, revision, reset,
+    state, workspace, workspaces: latest.current?.workspaces ?? [], error, refreshing, revision,
     select: (key: string): void => { switchScope(key); void poll(); },
     refresh: (): void => {
       if (!connected) window.location.reload();
-      else if (!resetting && !refreshing) void poll(true);
+      else if (!refreshing) void poll(true);
     },
   };
 }

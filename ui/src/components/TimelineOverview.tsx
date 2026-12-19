@@ -1,6 +1,6 @@
 import { useRef, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
-import { ListTree } from "lucide-react";
+import { LayoutList } from "lucide-react";
 import type { TimelineEvent } from "../types";
 import { useHoverPanel } from "../useOverlay";
 import { fmtDuration, fmtShortTime, formatDurationInText, type Tone } from "../utils/format";
@@ -46,7 +46,7 @@ export function TimelineOverviewTrigger({ events, onSelectEvent }: OverviewProps
     <button type="button" ref={trigger} className="overview-trigger" aria-label="流程总览"
       aria-expanded={open} aria-controls={open ? id : undefined} title="悬停查看流程总览"
       onMouseEnter={reveal} onMouseLeave={leave} onFocus={reveal} onBlur={blur} onClick={reveal} onKeyDown={navigate}>
-      <ListTree strokeWidth={1.75} />
+      <LayoutList strokeWidth={1.75} />
     </button>
     {state !== "closed" && createPortal(
       <nav ref={panel} id={id} aria-label="流程总览" className="timeline-overview floating-menu" data-state={state}
@@ -58,16 +58,17 @@ export function TimelineOverviewTrigger({ events, onSelectEvent }: OverviewProps
             const title = formatDurationInText(event.title);
             const { shortName, icon: Icon, tone } = timelineActor(event.actor);
             const time = fmtShortTime(event.timestamp);
+            const duration = event.duration_sec != null ? ` · ${fmtDuration(event.duration_sec)}` : "";
             return <li key={event.event_id} data-tone={tone}>
               <button type="button" title={title} tabIndex={open ? 0 : -1} onMouseDown={e => e.preventDefault()}
                 onClick={() => { dismiss(); onSelectEvent(event.event_id); }}>
                 <span className="step-icon" data-tone={stepResult(event)} aria-hidden="true"><Icon strokeWidth={1.75} /></span>
                 <span className="step-actor">{shortName}</span>
                 <span className="step-title">{title}</span>
-                <span className="step-time" title={time}>{event.duration_sec != null
-                  ? fmtDuration(event.duration_sec) : <time dateTime={event.timestamp}>
-                    <span>{time.slice(0, -8)}</span>{time.slice(-8)}
-                  </time>}</span>
+                <span className="step-time" title={time + duration}>
+                  <time dateTime={event.timestamp}><span>{time.slice(0, -8)}</span>{time.slice(-8)}</time>
+                  {duration && <span className="step-duration">{duration}</span>}
+                </span>
               </button>
             </li>;
           })}

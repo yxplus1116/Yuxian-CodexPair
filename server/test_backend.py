@@ -17,6 +17,7 @@ sys.path.insert(0, str(SERVER))
 sys.path.insert(0, str(BRIDGE.parent))
 
 import pair_store as store
+import mcp_server
 import git_diff
 import codex_bridge
 from codex_bridge import _extract_live_hint
@@ -186,6 +187,19 @@ class LiveHintTests(unittest.TestCase):
         ):
             with self.subTest(line=line):
                 self.assertEqual(_extract_live_hint(line), expected)
+
+
+class OpenPairTests(Sandbox):
+    def test_plan_author_while_awaiting_user_approval(self):
+        """The plan belongs to its author while the next action belongs to the user"""
+        result = mcp_server.TOOL_HANDLERS["open_codex_pair"]({
+            "cwd": str(self.cwd), "phase": "awaiting_approval", "active_actor": "user",
+            "event_kind": "plan", "event_title": "方案已整理",
+        })
+        task = result["structuredContent"]["active_task"]
+        self.assertEqual(task["active_actor"], "user")
+        self.assertEqual(task["events"][-1]["kind"], "plan")
+        self.assertEqual(task["events"][-1]["actor"], "antigravity")
 
 
 class TaskTimingTests(Sandbox):

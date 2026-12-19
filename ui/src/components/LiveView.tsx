@@ -48,10 +48,10 @@ function Onboarding(): JSX.Element {
 }
 
 const panels = [
-  { id: "log", prefix: "", name: "实时日志", icon: Terminal },
-  { id: "prompt", prefix: "本轮", name: "派工单", icon: FileText },
-  { id: "files", prefix: "", name: "改动文件", icon: FileCode2 },
   { id: "timeline", prefix: "本任务", name: "时间轴", icon: GitCommitHorizontal },
+  { id: "files", prefix: "", name: "改动文件", icon: FileCode2 },
+  { id: "prompt", prefix: "本轮", name: "派工单", icon: FileText },
+  { id: "log", prefix: "", name: "实时日志", icon: Terminal },
 ] as const;
 
 /** 排序和跳转属于当前任务，切换页签后仍沿用用户选择的顺序 */
@@ -91,7 +91,7 @@ function LiveTimeline({ task, revision, jump, descending }: LiveTimelineProps): 
 
 /** 运行期间仅使用轻量快照，完整材料由时间轴按需读取 */
 function Inspector({ state, revision }: { state: DashboardState; revision: number }): JSX.Element {
-  const [active, setActive] = useState<typeof panels[number]["id"]>("log");
+  const [active, setActive] = useState<typeof panels[number]["id"]>("timeline");
   const [descending, setDescending] = useState(true);
   const [jump, setJump] = useState<TimelineJump>();
   const { active_task: task, live, live_prompt_preview: prompt } = state;

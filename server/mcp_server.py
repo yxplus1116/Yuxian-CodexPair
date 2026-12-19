@@ -257,12 +257,15 @@ def _handle_open_codex_pair(args: dict[str, Any]) -> dict[str, Any]:
     if cwd and has_update:
         event_obj = None
         if args.get("event_kind") or args.get("event_title") or args.get("event_detail"):
+            event_kind = args.get("event_kind") or "plan"
             actor = args.get("active_actor") or "antigravity"
-            if args.get("event_kind") == "approval":
+            if event_kind == "plan":
+                actor = "antigravity"
+            elif event_kind == "approval":
                 actor = "user"
             event_obj = {
                 "actor": actor,
-                "kind": args.get("event_kind") or "plan",
+                "kind": event_kind,
                 "title": args.get("event_title") or args.get("summary") or "阶段更新",
                 "detail": args.get("event_detail") or "",
             }
