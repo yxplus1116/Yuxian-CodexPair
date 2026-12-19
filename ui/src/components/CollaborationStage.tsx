@@ -1,16 +1,15 @@
 import { useEffect, useId, useState, type ReactNode } from "react";
 import {
-  Activity, AlertCircle, ArrowLeft, ArrowRight, CheckCircle2, CirclePause, ClipboardCheck,
-  Code2, Coins, Cpu, FileSearch, Gauge, MessagesSquare, Repeat, RotateCcw, Search, Shield,
+  AlertCircle, ArrowLeft, ArrowRight, CheckCircle2, CirclePause, Repeat, RotateCcw, Search,
   Timer, type LucideIcon,
 } from "lucide-react";
 import { AntigravityLogo, CodexLogo } from "./BrandLogos";
 import type { DashboardState, LiveStatus, Phase, TaskKey } from "../types";
-import { exactTokens, fmtDuration, fmtTokens, phases } from "../utils/format";
-import { ModelUsagePanel } from "./ModelUsagePanel";
+import { fmtDuration, phases } from "../utils/format";
+import { CodexSpecs } from "./ModelUsagePanel";
 import { TaskHeading } from "./TaskHeading";
 
-/** 流向与步骤由同一阶段决定，审批中不传输信号 */
+/** 交接方向与状态共用任务阶段，审批中不传输信号 */
 const signals: Record<Phase, { icon: LucideIcon; label: string }> = {
   planning: { icon: Search, label: "评估方案" },
   awaiting_approval: { icon: CirclePause, label: "等待确认" },
@@ -93,56 +92,32 @@ function Conduit({ phase, live, wall, coding, replay }: {
   </div>;
 }
 
-/** 两侧由同一阶段控制活动状态，底部各自展示任务计量与配置 */
+/** 两侧由同一阶段控制活动状态，标题旁仅补充已知的模型和计量 */
 interface AgentProps {
   codex?: boolean;
   active: boolean;
   status: string;
-  children: ReactNode;
+  children?: ReactNode;
 }
 
-/** 执行中的命令保持单行，完整内容可在下方终端查看 */
+/** 状态固定在右上角，当前工作最多展示两行，悬停可读完整摘要 */
 function Agent({ codex = false, active, status, children }: AgentProps): JSX.Element {
   const Logo = codex ? CodexLogo : AntigravityLogo;
   return <div className="agent" data-tone={codex ? "green" : "blue"} data-active={active}>
     <div className="agent-heading">
       <span className="avatar"><Logo /></span>
-      <div>
+      <div className="agent-identity">
         <h3>{codex ? "Codex CLI" : "Antigravity"}</h3>
-        <p>{codex ? "代码实施 · 自动测试" : "架构规划 · 独立审查"}</p>
+        {children}
       </div>
       <span className="badge" data-tone={active ? (codex ? "green" : "blue") : "neutral"}>
-        {active && <Activity strokeWidth={1.75} />}{active ? "工作中" : "待命"}
+        {active ? "工作中" : "待命"}
       </span>
     </div>
-    <p key={status} className={active && codex ? "agent-description ticker" : "agent-description"} title={status}>
-      {status}
-    </p>
-    <div className="agent-meta wrap">{children}</div>
+    <div className="agent-activity" title={status}>
+      <p key={status} className={active && codex ? "ticker" : undefined}>{status}</p>
+    </div>
   </div>;
-}
-
-const steps = [
-  { name: "需求摸底", icon: Search },
-  { name: "方案确认", icon: ClipboardCheck },
-  { name: "Codex 编码", icon: Code2 },
-  { name: "独立审查", icon: FileSearch },
-  { name: "验收交付", icon: CheckCircle2 },
-];
-
-/** 返工阶段回到编码节点，只有验收后才点亮交付节点 */
-function Pipeline({ phase }: { phase: Phase }): JSX.Element {
-  const { step, tone } = phases[phase];
-  return <ol className="pipeline" aria-label="协作流程">
-    {steps.map(({ name, icon: Icon }, index) => {
-      const complete = index < step || phase === "done";
-      const current = index === step && !complete;
-      return <li key={name} aria-current={current ? "step" : undefined}
-        data-tone={complete ? "green" : current ? tone : "neutral"} data-complete={complete}>
-        <span><Icon strokeWidth={1.75} /></span>{name}
-      </li>;
-    })}
-  </ol>;
 }
 
 /** 非运行状态遵循任务的审查或阻塞结果，重置和死亡进程不得继续显示编码动画 */
@@ -163,7 +138,7 @@ function agentDescriptions(phase: Phase, live: LiveStatus): [string, string] {
     case "idle": return ["等待下一步指令", "当前没有运行中的进程"];
     default: return [
       phase === "codex_fixing" ? "等待修复结果，准备复验" : "等待实施结果，准备独立审查",
-      live.last_action || (live.running ? "正在执行派工单" : "等待本机进程启动"),
+      live.running ? "正在执行派工单" : "等待本机进程启动",
     ];
   }
 }
@@ -176,24 +151,31 @@ export interface StageProps {
   onReplay: (task: TaskKey) => void;
 }
 
-/** 任务头部、代理交接、流程轨道与模型计量共用同一快照 */
+/** 按交接阶段选取最近的实际工作，空归档沿用阶段说明 */
+function activities(phase: Phase, live: LiveStatus, task: DashboardState["active_task"], report?: string | null): [string, string] {
+  const [planning, coding] = agentDescriptions(phase, live);
+  let hostAction: string | undefined;
+  if (phase === "done" || phase === "blocked") {
+    hostAction = task?.summary.trim();
+  } else if (phase === "planning" || phase === "reviewing" || phase === "awaiting_approval") {
+    hostAction = task?.events.slice().reverse().find(item => item.actor === "antigravity" && item.title.trim())?.title;
+  }
+  const headline = report?.trim().split("\n", 1)[0].replace(/^[#* ]+|[* ]+$/g, "");
+  const action = live.running ? live.last_action.trim() : phase === "done" && headline;
+  return [hostAction || planning, action || coding];
+}
+
+/** 任务头部、交接状态与当前活动共用实时快照 */
 export function CollaborationStage({ state, resetting, onReset, onReplay }: StageProps): JSX.Element {
   const { active_task: task, live, active_workspace_key: workspace } = state;
   const phase = currentPhase(state);
-  const [planning, coding] = agentDescriptions(phase, live);
   const rows = task?.model_usage ?? [];
   const codex = rows.filter(row => row.actor === "codex");
-  const host = rows.find(row => row.actor === "antigravity");
-  const measured = codex.filter(row => row.tokens_available && row.billable_tokens != null);
-  const billable = measured.reduce((total, row) => total + (row.billable_tokens ?? 0), 0);
   const duration = codex.length ? codex.reduce((sum, row) => sum + (row.duration_sec ?? 0), 0) : undefined;
   const last = task?.events.slice().reverse().find(event => event.kind === "codex_done");
   const model = live.model || task?.codex_model || last?.model;
-  const sandbox = live.sandbox || (!live.running && last?.sandbox);
-  const override = (live.effort_source ?? task?.effort_source) === "override";
   const effort = live.effort || live.effort_override || task?.effort_override || task?.codex_effort || last?.effort;
-  const outcome = !live.running && phase === "done" && last?.detail.trim()
-    ? last.detail.split("\n")[0].replace(/^[#* ]+|[* ]+$/g, "") : coding;
+  const [planning, outcome] = activities(phase, live, task, last?.detail.trim() || last?.last_message_preview);
   const planningActive = task?.active_actor === "antigravity" && (phase === "planning" || phase === "reviewing");
   const canReset = live.running && workspace;
   return (
@@ -206,23 +188,15 @@ export function CollaborationStage({ state, resetting, onReset, onReplay }: Stag
         </button>}
       </TaskHeading>
       <div className="arena">
-        <Agent active={planningActive} status={phase === "blocked" && task?.summary ? task.summary : planning}>
-          {host && <span><MessagesSquare strokeWidth={1.75} />协作 {host.runs} 轮</span>}
-          {task?.antigravity_model && <span><Cpu strokeWidth={1.75} />{task.antigravity_model}</span>}
+        <Agent active={planningActive} status={planning}>
+          {task?.antigravity_model && <span className="chip spec-model" title={task.antigravity_model}>{task.antigravity_model}</span>}
         </Agent>
         <Conduit phase={phase} live={live} wall={task?.wall_duration_sec} coding={task?.total_codex_sec ?? duration}
           replay={task ? () => onReplay(task) : undefined} />
         <Agent codex active={Boolean(live.running)} status={outcome}>
-          {model && <span title="模型"><Cpu strokeWidth={1.75} />{model}</span>}
-          {effort && <span title="推理强度"><Gauge strokeWidth={1.75} />{effort} · {override ? "本次指定" : "本机默认"}</span>}
-          {sandbox && <span title="沙箱"><Shield strokeWidth={1.75} />{sandbox}</span>}
-          {!!measured.length && <span className="agent-tokens" title={exactTokens(billable)}>
-            <Coins strokeWidth={1.75} />{fmtTokens(billable)} tok
-          </span>}
+          <CodexSpecs rows={rows} model={model} effort={effort} />
         </Agent>
       </div>
-      <Pipeline phase={phase} />
-      <ModelUsagePanel rows={rows} />
     </section>
   );
 }

@@ -1,25 +1,29 @@
-import type { Phase, TokenUsage } from "../types";
+import type { Phase, TimelineEvent, TokenUsage } from "../types";
 
 /** 同一语义色用于徽标、节点及时间轴 */
 export type Tone = "blue" | "green" | "amber" | "red" | "neutral";
 
-/** 以零为起点的步骤索引，方向只表示实际交接 */
+/** 流程总览与时间轴正文使用相同的参与者颜色 */
+export const actorTones: Record<TimelineEvent["actor"], Tone> = {
+  antigravity: "blue", codex: "green", user: "amber", system: "neutral", idle: "neutral",
+};
+
+/** 阶段名称与语义色用于任务头部，方向表示协作交接 */
 interface PhaseMeta {
   label: string;
   tone: Tone;
-  step: number;
   direction: "forward" | "reverse" | "still";
 }
 
 export const phases: Record<Phase, PhaseMeta> = {
-  planning: { label: "需求分析中", tone: "blue", step: 0, direction: "forward" },
-  awaiting_approval: { label: "待确认方案", tone: "amber", step: 1, direction: "still" },
-  codex_coding: { label: "Codex 编码中", tone: "green", step: 2, direction: "forward" },
-  reviewing: { label: "独立审查中", tone: "blue", step: 3, direction: "reverse" },
-  codex_fixing: { label: "Codex 修复中", tone: "green", step: 2, direction: "forward" },
-  done: { label: "已验收交付", tone: "green", step: 4, direction: "still" },
-  blocked: { label: "已阻塞", tone: "red", step: 3, direction: "still" },
-  idle: { label: "待命", tone: "neutral", step: -1, direction: "still" },
+  planning: { label: "需求分析中", tone: "blue", direction: "forward" },
+  awaiting_approval: { label: "待确认方案", tone: "amber", direction: "still" },
+  codex_coding: { label: "Codex 编码中", tone: "green", direction: "forward" },
+  reviewing: { label: "独立审查中", tone: "blue", direction: "reverse" },
+  codex_fixing: { label: "Codex 修复中", tone: "green", direction: "forward" },
+  done: { label: "已验收交付", tone: "green", direction: "still" },
+  blocked: { label: "已阻塞", tone: "red", direction: "still" },
+  idle: { label: "待命", tone: "neutral", direction: "still" },
 };
 
 /** 时间分量至少两位 */
