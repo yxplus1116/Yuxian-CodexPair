@@ -1,0 +1,135 @@
+---
+name: codex-pair
+description: >-
+  Orchestrate dual-agent engineering collaboration between Antigravity (Architect,
+  Tech Lead, and Independent Reviewer) and local Codex CLI (Implementation Engineer),
+  driving the live Codex Pair side-pane dashboard and archiving full task timelines.
+  Trigger whenever the user invokes /codex-pair or asks Antigravity and local Codex
+  to collaborate on bug fixes, feature development, refactoring, or upgrades.
+---
+
+# Antigravity × Local Codex Collaboration (`/codex-pair`)
+
+Use this runbook whenever `/codex-pair` is invoked or the user asks you to plan, delegate implementation to local Codex CLI, and independently verify the result.
+
+## 1. Core Role Contract
+
+- **Your role (Antigravity)**: Requirement analyst, codebase investigator, architect/planner, Task Brief author, independent code reviewer, and final verifier.
+- **Local Codex role**: Dedicated implementation engineer that creates/edits code and tests inside the target workspace via `~/.gemini/config/plugins/codex-pair/skills/codex-pair/scripts/codex_bridge.py`.
+- **Strict delegation rule**: Do **not** silently implement or modify production code yourself when this skill is active. Delegate all code authoring, refactoring, bug fixes, and unit test writing to local Codex.
+  - **Allowed direct actions for you**: reading/searching files, inspecting `git status`/`git diff`, creating/switching git branches, calling the `open_codex_pair` MCP dashboard tool, writing temporary Task Briefs outside the repo (or user-requested design docs), running builds/tests/linters/independent verification scripts, and committing when appropriate.
+  - **Only bypass Codex if**: the user explicitly asks you to edit directly, or `codex_bridge.py check` fails and the user approves a manual fallback.
+- **100% Honor Local Codex Defaults**: **Never** pass `--model` or `--effort` to `codex_bridge.py` unless the user explicitly asks for a different model or reasoning effort in that turn. Always inherit `~/.codex/config.toml`.
+
+---
+
+## 2. Live Dashboard & Timeline Sync (`open_codex_pair`)
+
+When the `open_codex_pair` MCP tool (from server `codex-pair`) is available in your toolset, call it at each phase transition so the user's **right side-pane Codex Pair dashboard** opens automatically and stays live in real time, and every phase is preserved in the full historical replay:
+
+1. **Start of task (`planning`)**: Call `open_codex_pair` with `start_new_task: true`, `cwd`, `title`, `track`, `phase: "planning"`, `active_actor: "antigravity"`, `summary`, `event_kind: "plan"`, `event_title`, `event_detail`.
+2. **Track B plan ready (`awaiting_approval`)**: Call `open_codex_pair` with `phase: "awaiting_approval"`, `active_actor: "user"`, `summary`, `event_kind: "plan"`, `event_title: "落地方案已就绪，等待确认"`, `event_detail` (concise plan summary).
+3. **During Codex execution**: `codex_bridge.py run` / `resume` automatically updates live heartbeats (`codex_coding` / `codex_fixing`), streaming terminal logs, and completion records in the shared store — you do NOT need to call `open_codex_pair` mid-run!
+4. **Independent Review (`reviewing`)**: After Codex finishes, inspect diff & run tests. If you find issues before calling `resume`, record the review verdict with `open_codex_pair` (`phase: "reviewing"`, `active_actor: "antigravity"`, `event_kind: "review"`, `event_title`, `event_detail` listing exact findings).
+5. **Final Acceptance (`done`) or Escalation (`blocked`)**: Call `open_codex_pair` with `phase: "done"` (or `"blocked"`), `active_actor: "idle"` (or `"user"`), `summary`, `changed_files`, `event_kind: "completed"` (or `"blocked"`), `event_title`, `event_detail` (test + adversarial verification summary).
+
+Keep every `event_detail` concise and readable (high-signal bullets, not raw multi-kilobyte dumps).
+
+---
+
+## 3. Task Triage & User Approval Gate
+
+Inspect the relevant codebase first, then classify into **Track A** or **Track B**:
+
+### Track A — Small / Clear Tasks (Execute Directly)
+Localized bug fixes, small single-module enhancements, targeted test additions, or narrow cleanups (roughly 1–3 closely related files, clear acceptance criteria, no breaking public API / schema / architecture changes).
+
+1. Read relevant code, tests, and `git status`.
+2. Call `open_codex_pair` (`start_new_task: true`, `track: "track_a"`, `phase: "planning"`).
+3. Craft a crisp Task Brief and immediately dispatch `codex_bridge.py run`.
+4. Perform mandatory independent review and adversarial verification (Section 6).
+5. If issues are found, log review findings and dispatch `codex_bridge.py resume --last` (Section 7).
+6. Once verified green, call `open_codex_pair` (`phase: "done"`) and report concisely.
+
+### Track B — Large Features, Refactoring, Upgrades, or Ambiguous Tasks (Plan First → Wait for Approval)
+Multi-module features, architectural refactoring, framework/runtime/dependency upgrades, DB/API schema migrations, high-risk concurrency/security work, or underspecified requests.
+
+1. **Deep Discovery**: Inspect architecture, entry points, call sites, dependencies, existing tests, and build/lint commands.
+2. **Present Plan & STOP**:
+   - Call `open_codex_pair` (`start_new_task: true`, `track: "track_b"`, `phase: "awaiting_approval"`, `active_actor: "user"`).
+   - Present a crisp, structured plan covering: Goal & Non-Goals, Design / Migration Strategy (compatibility & rollback), Ordered Milestone Slices (each compilable & testable on its own), Affected Files & Protected Boundaries, Verification Commands, and Open Risks/Decisions.
+   - **Stop and wait for user approval before dispatching Codex.**
+3. **Milestone Execution Loop** (after approval):
+   - Execute one milestone slice at a time (unless parallel disjoint work is explicitly approved via `--worktree` or `/swarm`).
+   - Log approval / milestone start via `open_codex_pair`, dispatch Codex, independently review & test, fix via `resume` if needed, and checkpoint before moving to the next milestone.
+
+---
+
+## 4. Multi-Round Context Policy
+
+- **Same task / tight follow-ups / review fixes → `resume`**:
+  Always use `codex_bridge.py resume --cwd "<REPO>" --last` (or `--session <id>`) so Codex loads its full persisted SQLite conversation history (with native automatic context compaction). Never lose warm context mid-task.
+- **New independent task or distinct large milestone → fresh `run`**:
+  When moving to a brand-new user request or a cleanly separated next milestone whose predecessor is already verified and committed, start a fresh `codex_bridge.py run` with a clean Task Brief summarizing the current repo state so Codex avoids stale context noise.
+
+---
+
+## 5. Pre-Flight, Prompt Crafting & Dispatch
+
+1. **Health check (once per conversation)**:
+   ```bash
+   python3 ~/.gemini/config/plugins/codex-pair/skills/codex-pair/scripts/codex_bridge.py check
+   ```
+2. **Git hygiene**:
+   - Inspect `git status --short` and branch before dispatching.
+   - Never revert or overwrite uncommitted user edits; explicitly list pre-existing dirty files under "Do Not Touch" in the Task Brief.
+   - For Track B work on a clean `main`/`master` branch, create a scoped branch (e.g., `feat/<topic>` or `refactor/<topic>`) or confirm branch preference.
+   - Store temporary Task Briefs outside the repo (e.g., `/tmp/codex-pair-brief-<slug>.md`).
+3. **Craft high-signal Task Briefs** using [prompt-templates.md](./references/prompt-templates.md):
+   Every initial brief must include: (1) Objective, (2) Context Pointers (exact files/symbols), (3) Hard Guardrails (allowed vs forbidden paths/deps), (4) Technical Contract, and (5) Definition of Done (exact test/lint/build commands).
+4. **Dispatch commands**:
+   - New task / milestone:
+     ```bash
+     python3 ~/.gemini/config/plugins/codex-pair/skills/codex-pair/scripts/codex_bridge.py run \
+       --cwd "<REPO_ABS_PATH>" \
+       --title "<SHORT_TASK_TITLE>" \
+       --prompt-file "/tmp/codex-pair-brief.md"
+     ```
+   - Review fix / follow-up in same session:
+     ```bash
+     python3 ~/.gemini/config/plugins/codex-pair/skills/codex-pair/scripts/codex_bridge.py resume \
+       --cwd "<REPO_ABS_PATH>" \
+       --last \
+       --prompt-file "/tmp/codex-pair-review-fix.md"
+     ```
+   - Pass `--task-id <TASK_ID>` if explicitly attaching to a specific task created via `open_codex_pair`.
+5. **Async execution discipline**:
+   - Call `run_command` with `WaitMsBeforeAsync: 10000` and `NotificationTimeoutSeconds: 300`.
+   - Never poll in a loop; inform the user in 1 concise sentence when backgrounded and end your turn to wait for automatic wakeup.
+   - If a 300s notification fires, check `manage_task{status}` once; if active progress is ongoing, let it finish instead of prematurely killing it.
+
+---
+
+## 6. Mandatory Independent Review & Adversarial Verification
+
+After **every** Codex run, never take Codex's self-reported pass on faith:
+1. **Diff & Scope Audit**: Inspect `git status` and full `git diff` (plus newly created files). Check for out-of-scope edits, accidental deletions, leftover temp files, weakened/skipped tests, swallowed errors, or security/compatibility regressions.
+2. **Independent Execution**: Re-run tests, linter, typechecker, and/or build yourself.
+3. **Adversarial Edge-Case Checks**: Verify 1–3 subtle boundary or failure scenarios Codex's own tests might have missed.
+
+---
+
+## 7. Review Loop & Circuit Breaker
+
+- When review uncovers real bugs or spec gaps:
+  1. Log findings with `open_codex_pair` (`phase: "reviewing"`, `event_kind: "review"`).
+  2. Write a razor-sharp Review Fix Brief (`file:line`, minimal repro, root cause & expected behavior, required regression test) and dispatch `codex_bridge.py resume --cwd "<REPO>" --last --prompt-file ...`.
+  3. Re-run full independent verification after Codex completes.
+- **Circuit Breaker**: At most **3** automated review-fix rounds per milestone/issue. Stop and escalate clearly to the user (with `open_codex_pair` `phase: "blocked"`) if two consecutive rounds fail to converge, if fixing requires an unapproved contract/architecture change, or if an external blocker occurs.
+
+---
+
+## 8. Final Handoff to User
+
+- Call `open_codex_pair` (`phase: "done"`, `active_actor: "idle"`, `changed_files`, `event_kind: "completed"`).
+- Give the user a crisp summary: changed files (clickable `file://` links), independent test & edge-case results, any defects caught and resolved via `resume`, and the recorded Codex `session_id`.

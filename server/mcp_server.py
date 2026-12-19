@@ -1,0 +1,552 @@
+#!/usr/bin/env python3
+"""Zero-dependency MCP App stdio server for Codex Pair.
+
+Exposes:
+- Resource `ui://codex-pair/dashboard.html` (MIME `text/html;profile=mcp-app`)
+- Tool `open_codex_pair` (model + app; aux_pane & global entrypoints)
+  Antigravity calls this to auto-open/update the right side-pane live dashboard
+  and log planning/approval/review/completion milestones into the timeline.
+- App-only tools (`visibility: ["app"]`) for live polling, full historical
+  task timeline replay, and safe reading of archived prompt/log/report files.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+SERVER_DIR = Path(__file__).resolve().parent
+PLUGIN_ROOT = SERVER_DIR.parent
+sys.path.insert(0, str(SERVER_DIR))
+
+import pair_store  # noqa: E402
+
+
+APP_URI = "ui://codex-pair/dashboard.html"
+APP_MIME = "text/html;profile=mcp-app"
+DEFAULT_HTML_PATH = PLUGIN_ROOT / "assets" / "dashboard.html"
+
+
+def _load_app_html() -> str:
+    override = os.environ.get("CODEX_PAIR_APP_HTML")
+    path = Path(override) if override else DEFAULT_HTML_PATH
+    if not path.is_file():
+        return (
+            "<!doctype html><html><body style='font-family:system-ui;padding:24px'>"
+            "<h3>Codex Pair UI asset missing</h3>"
+            f"<p>Expected HTML file at: <code>{path}</code></p>"
+            "</body></html>"
+        )
+    return path.read_text(encoding="utf-8")
+
+
+TOOLS_SPEC: list[dict[str, Any]] = [
+    {
+        "name": "open_codex_pair",
+        "title": "Codex Pair",
+        "description": (
+            "Open or update the Codex Pair live collaboration dashboard in the side pane "
+            "and record the current Antigravity <-> Codex phase/milestone into the task timeline. "
+            "All parameters are optional; calling with {} opens the latest live & history view."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "cwd": {
+                    "type": "string",
+                    "description": "Absolute path to the target project workspace.",
+                },
+                "task_id": {
+                    "type": "string",
+                    "description": "Optional explicit task ID to update.",
+                },
+                "start_new_task": {
+                    "type": "boolean",
+                    "description": "Set true when beginning a brand-new user request in the same workspace.",
+                },
+                "title": {
+                    "type": "string",
+                    "description": "Short task title shown on the dashboard and history timeline.",
+                },
+                "track": {
+                    "type": "string",
+                    "enum": ["track_a", "track_b"],
+                    "description": "track_a (small direct execution) or track_b (large plan-then-approve).",
+                },
+                "phase": {
+                    "type": "string",
+                    "enum": [
+                        "planning",
+                        "awaiting_approval",
+                        "codex_coding",
+                        "reviewing",
+                        "codex_fixing",
+                        "done",
+                        "blocked",
+                    ],
+                    "description": "Current pipeline stage.",
+                },
+                "active_actor": {
+                    "type": "string",
+                    "enum": ["antigravity", "codex", "user", "idle"],
+                    "description": "Who currently holds the baton.",
+                },
+                "milestone": {
+                    "type": "string",
+                    "description": "Current milestone label (e.g., 'Milestone 1/3: Extract auth interface').",
+                },
+                "summary": {
+                    "type": "string",
+                    "description": "Concise current status summary shown in the live stage card.",
+                },
+                "event_kind": {
+                    "type": "string",
+                    "enum": [
+                        "plan",
+                        "approval",
+                        "dispatch",
+                        "review",
+                        "review_fix",
+                        "completed",
+                        "blocked",
+                    ],
+                    "description": "Optional timeline event kind to record.",
+                },
+                "event_title": {
+                    "type": "string",
+                    "description": "Optional timeline event heading.",
+                },
+                "event_detail": {
+                    "type": "string",
+                    "description": "Optional timeline event detail (plan highlights, review findings, test verdict).",
+                },
+                "round_num": {
+                    "type": "integer",
+                    "description": "Current implementation/review round number.",
+                },
+                "max_rounds": {
+                    "type": "integer",
+                    "description": "Circuit-breaker max rounds (default 3).",
+                },
+                "git_branch": {
+                    "type": "string",
+                    "description": "Active git branch name.",
+                },
+                "changed_files": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "List of created or modified relative file paths.",
+                },
+            },
+        },
+        "_meta": {
+            "ui": {"resourceUri": APP_URI},
+            "ui/resourceUri": APP_URI,
+            "com.google.antigravity/ui": {
+                "entrypoints": [
+                    {"type": "aux_pane", "title": "Codex Pair"},
+                    {"type": "global", "title": "Codex Pair"},
+                ]
+            },
+        },
+    },
+    {
+        "name": "codex_pair_get_state",
+        "title": "Get Codex Pair Live State",
+        "description": "App-only polling endpoint returning active stage, live log tail, and history cards.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "workspace_key": {"type": "string"},
+            },
+        },
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
+    {
+        "name": "codex_pair_get_task_detail",
+        "title": "Get Full Task Timeline Detail",
+        "description": "App-only endpoint returning full multi-round timeline for a specific historical task.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "workspace_key": {"type": "string"},
+                "task_id": {"type": "string"},
+            },
+            "required": ["workspace_key", "task_id"],
+        },
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
+    {
+        "name": "codex_pair_get_artifact",
+        "title": "Read Archived Prompt, Log, or Report",
+        "description": "App-only endpoint to safely read an archived prompt, run log, or Codex final report.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string"},
+                "max_chars": {"type": "integer"},
+            },
+            "required": ["path"],
+        },
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
+    {
+        "name": "codex_pair_reset_live",
+        "title": "Reset Stale Live Status",
+        "description": "App-only endpoint to clear a stuck live running indicator for a workspace.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "workspace_key": {"type": "string"},
+            },
+            "required": ["workspace_key"],
+        },
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
+]
+
+
+def _handle_open_codex_pair(args: dict[str, Any]) -> dict[str, Any]:
+    cwd = args.get("cwd")
+    has_update = any(
+        args.get(k) is not None
+        for k in (
+            "title",
+            "phase",
+            "active_actor",
+            "summary",
+            "event_kind",
+            "event_title",
+            "event_detail",
+            "start_new_task",
+        )
+    )
+    wkey: str | None = None
+    updated_task: dict[str, Any] | None = None
+
+    if cwd and has_update:
+        event_obj = None
+        if args.get("event_kind") or args.get("event_title") or args.get("event_detail"):
+            actor = args.get("active_actor") or "antigravity"
+            if args.get("event_kind") == "approval":
+                actor = "user"
+            event_obj = {
+                "actor": actor,
+                "kind": args.get("event_kind") or "plan",
+                "title": args.get("event_title") or args.get("summary") or "阶段更新",
+                "detail": args.get("event_detail") or "",
+            }
+        updated_task = pair_store.upsert_task_event(
+            cwd=cwd,
+            task_id=args.get("task_id"),
+            title=args.get("title"),
+            track=args.get("track"),
+            phase=args.get("phase"),
+            active_actor=args.get("active_actor"),
+            milestone=args.get("milestone"),
+            summary=args.get("summary"),
+            round_num=args.get("round_num"),
+            max_rounds=args.get("max_rounds"),
+            git_branch=args.get("git_branch"),
+            changed_files=args.get("changed_files"),
+            event=event_obj,
+            start_new_task=bool(args.get("start_new_task")),
+        )
+        wkey = updated_task["workspace_key"]
+        # Sync non-running live status when Antigravity updates phases
+        live = pair_store.read_live_status(wkey)
+        if not live.get("running"):
+            pair_store.write_live_status(
+                wkey,
+                {
+                    "running": False,
+                    "task_id": updated_task["task_id"],
+                    "phase": updated_task.get("phase"),
+                    "active_actor": updated_task.get("active_actor"),
+                    "last_action": updated_task.get("summary") or "",
+                },
+            )
+    elif cwd:
+        wkey, _, _ = pair_store.ensure_workspace(cwd)
+
+    state = pair_store.build_dashboard_state(filter_workspace_key=wkey)
+    if updated_task:
+        text = (
+            f"Codex Pair dashboard updated: task={updated_task['task_id']} "
+            f"phase={updated_task.get('phase')} actor={updated_task.get('active_actor')} "
+            f"title={updated_task.get('title')}"
+        )
+    else:
+        act = state.get("active_task")
+        text = (
+            f"Codex Pair dashboard opened ({state['stats']['total_tasks']} archived tasks"
+            + (f", active={act.get('title')} [{act.get('phase')}]" if act else "")
+            + ")."
+        )
+
+    return {
+        "content": [{"type": "text", "text": text}],
+        "structuredContent": state,
+        "isError": False,
+    }
+
+
+def _handle_get_state(args: dict[str, Any]) -> dict[str, Any]:
+    wkey = args.get("workspace_key") or None
+    state = pair_store.build_dashboard_state(filter_workspace_key=wkey)
+    return {
+        "content": [{"type": "text", "text": "ok"}],
+        "structuredContent": state,
+        "isError": False,
+    }
+
+
+def _handle_get_task_detail(args: dict[str, Any]) -> dict[str, Any]:
+    wkey = str(args.get("workspace_key") or "")
+    tid = str(args.get("task_id") or "")
+    tasks = pair_store.load_tasks(wkey)
+    found = next((t for t in tasks if t.get("task_id") == tid), None)
+    if not found:
+        return {
+            "content": [{"type": "text", "text": f"Task not found: {tid}"}],
+            "structuredContent": {"error": f"Task not found: {tid}"},
+            "isError": True,
+        }
+
+    # Enrich each run event with compact previews (full log still loadable on demand)
+    enriched = dict(found)
+    events_out: list[dict[str, Any]] = []
+    for ev in found.get("events") or []:
+        e = dict(ev)
+        if e.get("prompt_file"):
+            ok, txt, trunc = pair_store.safe_read_artifact(e["prompt_file"], max_chars=16000)
+            if ok:
+                e["prompt_preview"] = txt
+                e["prompt_truncated"] = trunc
+        if e.get("last_message_file"):
+            ok, txt, trunc = pair_store.safe_read_artifact(e["last_message_file"], max_chars=16000)
+            if ok:
+                e["last_message_preview"] = txt
+                e["last_message_truncated"] = trunc
+        events_out.append(e)
+    enriched["events"] = events_out
+
+    return {
+        "content": [{"type": "text", "text": f"Loaded task {tid}"}],
+        "structuredContent": {"task": enriched},
+        "isError": False,
+    }
+
+
+def _handle_get_artifact(args: dict[str, Any]) -> dict[str, Any]:
+    path = str(args.get("path") or "")
+    max_chars = int(args.get("max_chars") or 120000)
+    max_chars = max(1000, min(max_chars, 300000))
+    ok, text, truncated = pair_store.safe_read_artifact(path, max_chars=max_chars)
+    if not ok:
+        return {
+            "content": [{"type": "text", "text": text}],
+            "structuredContent": {"error": text},
+            "isError": True,
+        }
+    return {
+        "content": [{"type": "text", "text": "loaded"}],
+        "structuredContent": {
+            "path": path,
+            "content": text,
+            "truncated": truncated,
+        },
+        "isError": False,
+    }
+
+
+def _handle_reset_live(args: dict[str, Any]) -> dict[str, Any]:
+    wkey = str(args.get("workspace_key") or "")
+    if wkey:
+        pair_store.write_live_status(
+            wkey,
+            {
+                "running": False,
+                "active_actor": "idle",
+                "phase": "done",
+                "last_action": "已手动重置实时状态",
+            },
+        )
+    state = pair_store.build_dashboard_state(filter_workspace_key=wkey or None)
+    return {
+        "content": [{"type": "text", "text": "reset"}],
+        "structuredContent": state,
+        "isError": False,
+    }
+
+
+TOOL_HANDLERS = {
+    "open_codex_pair": _handle_open_codex_pair,
+    "codex_pair_get_state": _handle_get_state,
+    "codex_pair_get_task_detail": _handle_get_task_detail,
+    "codex_pair_get_artifact": _handle_get_artifact,
+    "codex_pair_reset_live": _handle_reset_live,
+}
+
+
+def send_response(msg: dict[str, Any]) -> None:
+    line = json.dumps(msg, ensure_ascii=False, separators=(",", ":"))
+    sys.stdout.write(line + "\n")
+    sys.stdout.flush()
+
+
+def handle_message(req: dict[str, Any]) -> None:
+    method = req.get("method")
+    req_id = req.get("id")
+    params = req.get("params") or {}
+
+    # Notifications have no id -> never reply
+    if req_id is None:
+        return
+
+    try:
+        if method == "initialize":
+            client_proto = params.get("protocolVersion") or "2025-03-26"
+            send_response(
+                {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "protocolVersion": client_proto,
+                        "capabilities": {
+                            "tools": {"listChanged": False},
+                            "resources": {"subscribe": False, "listChanged": False},
+                        },
+                        "serverInfo": {
+                            "name": "codex-pair",
+                            "version": "1.0.0",
+                        },
+                    },
+                }
+            )
+            return
+
+        if method == "ping":
+            send_response({"jsonrpc": "2.0", "id": req_id, "result": {}})
+            return
+
+        if method == "tools/list":
+            send_response({"jsonrpc": "2.0", "id": req_id, "result": {"tools": TOOLS_SPEC}})
+            return
+
+        if method == "tools/call":
+            name = params.get("name")
+            arguments = params.get("arguments") or {}
+            handler = TOOL_HANDLERS.get(name)
+            if handler is None:
+                send_response(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "error": {"code": -32601, "message": f"Unknown tool: {name}"},
+                    }
+                )
+                return
+            result = handler(arguments)
+            send_response({"jsonrpc": "2.0", "id": req_id, "result": result})
+            return
+
+        if method == "resources/list":
+            send_response(
+                {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "resources": [
+                            {
+                                "uri": APP_URI,
+                                "name": "Codex Pair Dashboard",
+                                "description": (
+                                    "Live Antigravity <-> Codex collaboration stage and "
+                                    "full historical task timeline viewer."
+                                ),
+                                "mimeType": APP_MIME,
+                                "_meta": {"ui": {"prefersBorder": False}},
+                            }
+                        ]
+                    },
+                }
+            )
+            return
+
+        if method == "resources/templates/list":
+            send_response({"jsonrpc": "2.0", "id": req_id, "result": {"resourceTemplates": []}})
+            return
+
+        if method == "prompts/list":
+            send_response({"jsonrpc": "2.0", "id": req_id, "result": {"prompts": []}})
+            return
+
+        if method == "resources/read":
+            uri = params.get("uri")
+            if uri != APP_URI:
+                send_response(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "error": {"code": -32602, "message": f"Unknown resource URI: {uri}"},
+                    }
+                )
+                return
+            html = _load_app_html()
+            send_response(
+                {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "contents": [
+                            {
+                                "uri": APP_URI,
+                                "mimeType": APP_MIME,
+                                "text": html,
+                                "_meta": {"ui": {"prefersBorder": False}},
+                            }
+                        ]
+                    },
+                }
+            )
+            return
+
+        send_response(
+            {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32601, "message": f"Method not found: {method}"},
+            }
+        )
+    except Exception as exc:
+        print(f"[codex-pair mcp_server error] {exc}", file=sys.stderr, flush=True)
+        send_response(
+            {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32603, "message": str(exc)},
+            }
+        )
+
+
+def main() -> int:
+    for raw_line in sys.stdin:
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError as exc:
+            print(f"[codex-pair mcp_server] invalid JSON: {exc}", file=sys.stderr, flush=True)
+            continue
+        if isinstance(msg, dict):
+            handle_message(msg)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
