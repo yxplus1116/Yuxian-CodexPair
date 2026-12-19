@@ -18,6 +18,7 @@ sys.path.insert(0, str(BRIDGE.parent))
 
 import pair_store as store
 import git_diff
+import codex_bridge
 from codex_bridge import _extract_live_hint
 
 
@@ -353,10 +354,15 @@ class UsageTests(Sandbox):
 
 
 class EffortTests(Sandbox):
-    def assert_dispatch(self, task, expected):
+    def assert_dispatch(self, task, expected, *, local_default=None, node_repl=False):
+        """Validate child-only config separately from the task's persisted effort preference."""
         argv = json.loads((self.root / "args.json").read_text())
-        options = [arg for arg in argv if arg.startswith("model_reasoning_effort=")]
-        self.assertEqual(options, [f'model_reasoning_effort="{expected}"'] if expected else [])
+        configs = [value for flag, value in zip(argv, argv[1:]) if flag == "--config"]
+        level = expected or local_default
+        options = [arg for arg in configs if arg.startswith("model_reasoning_effort=")]
+        self.assertEqual(options, [f'model_reasoning_effort="{level}"'] if level else [])
+        self.assertEqual([arg for arg in configs if arg.startswith("mcp_servers.")],
+                         ["mcp_servers.node_repl.enabled=false"] if node_repl else [])
         for item in (task, task["events"][-1], store.read_live_status(self.key), store.summarize_task_card(task)):
             self.assertEqual(item["effort_override"], expected)
             self.assertEqual(item["effort_source"], "override" if expected else "default")
@@ -370,10 +376,29 @@ class EffortTests(Sandbox):
         self.assert_dispatch(self.bridge("resume", "-e", "persistent"), "persistent")
         self.assert_dispatch(self.bridge("resume", "--last"), "persistent")
         self.assert_dispatch(self.bridge("resume", "--effort", "none"), "none")
-        self.assert_dispatch(self.bridge("resume", "--effort", "default"), None)
+        self.assert_dispatch(self.bridge("resume", "--effort", "default"), None, local_default="low")
         task = self.bridge("resume", banner="")
-        self.assert_dispatch(task, None)
+        self.assert_dispatch(task, None, local_default="low")
         self.assertEqual(task["codex_effort"], "low")
+        self.assertEqual(config.read_text(), original)
+
+    def test_resume_resets_cli_effort_and_scopes_node_repl_to_child(self):
+        """Clearing max must reset the actual CLI command and later resumes without leaking MCP data."""
+        config = self.root / ".codex" / "config.toml"
+        config.parent.mkdir()
+        original = ('model_reasoning_effort = "high"\n[mcp_servers.node_repl]\nenabled = true\n'
+                    '[mcp_servers.node_repl.env]\nPRIVATE_FIXTURE = "redacted"\n[mcp_servers.other]\nenabled = true\n')
+        config.write_text(original)
+        with patch.object(codex_bridge, "CODEX_CONFIG_PATH", config):
+            self.assertEqual(codex_bridge.read_codex_config_summary(), {
+                "exists": True, "has_node_repl_mcp": True, "model_reasoning_effort": "high",
+            })
+        self.assert_dispatch(self.bridge("run", "--effort", "max"), "max", node_repl=True)
+        self.assert_dispatch(self.bridge("resume", "--last"), "max", node_repl=True)
+        for args in (("--effort", "default"), ()):
+            task = self.bridge("resume", "--last", *args, banner="")
+            self.assert_dispatch(task, None, local_default="high", node_repl=True)
+            self.assertEqual(task["codex_effort"], "high")
         self.assertEqual(config.read_text(), original)
 
     def test_explicit_session_uses_own_task(self):
@@ -451,6 +476,83 @@ class GitTests(Sandbox):
         self.assertEqual(view["file_changes"][0]["status"], "R")
         self.assertIn("rename to 新 文件", self.diff.read_text())
         self.assertNotIn("outside", self.diff.read_text())
+
+    def test_running_task_files_and_live_diff_override_archive(self):
+        """Only the live view overlays current edits. Explicit rounds still replay the original patch."""
+        self.file.write_text("archived\n")
+        saved = git_diff.snapshot(self.cwd, self.diff)
+        task = store.upsert_task_event(
+            cwd=self.cwd, changed_files=saved["changed_files"], file_changes=saved["file_changes"],
+            event=dict(saved, kind="codex_done", run_id="one"),
+        )
+        tid = task["task_id"]
+        store.write_live_status(self.key, {"running": True, "task_id": tid})
+        self.file.write_text("live\nsecond\n")
+        (self.cwd / "other.txt").write_text("modified\n")
+        (self.cwd / "新增 文件").write_text("first\nlast")
+        state = store.build_dashboard_state(self.key)
+        active = state["active_task"]
+        self.assertEqual(active["changed_files"], ["a.txt", "other.txt", "新增 文件"])
+        self.assertEqual(active["file_changes"], [
+            {"path": "a.txt", "status": "M", "added": 2, "deleted": 3, "is_binary": False},
+            {"path": "other.txt", "status": "M", "added": 1, "deleted": 1, "is_binary": False},
+            {"path": "新增 文件", "status": "??", "added": 2, "deleted": 0, "is_binary": False},
+        ])
+        self.assertEqual(state["history"][0]["file_changes"], saved["file_changes"])
+        self.assertEqual(store.load_tasks(self.key), [task])
+        self.assertEqual(list(self.diff.parent.glob("*.diff")), [self.diff])
+        self.file.write_text("even newer\n")
+        for task_id in (tid, None):
+            diff = store.extract_file_diff(self.key, "a.txt", task_id)
+            self.assertEqual(diff["source"], "working_tree")
+            self.assertIn("+even newer", diff["raw_diff"])
+        self.assertEqual(store.extract_file_diff(self.key, "新增 文件", tid)["source"], "untracked")
+        self.assertIn("+archived", store.extract_file_diff(self.key, "a.txt", tid, "one")["raw_diff"])
+        store.write_live_status(self.key, {"running": True, "task_id": "another"})
+        with patch.object(git_diff, "live_changes") as scan:
+            self.assertEqual(store.build_dashboard_state()["active_task"]["changed_files"], ["a.txt"])
+            scan.assert_not_called()
+        self.assertEqual(store.extract_file_diff(self.key, "a.txt", tid)["source"], "archive")
+        store.write_live_status(self.key, {"running": False, "task_id": tid})
+        self.assertEqual(store.extract_file_diff(self.key, "a.txt", tid)["source"], "archive")
+
+    def test_live_scan_cache_bounds_and_paths(self):
+        """Repeated polls share counts but never mutable results, private content or symlink targets."""
+        (self.cwd / "new").write_text("one\n")
+        (self.cwd / "link").symlink_to(self.file)
+        (self.cwd / ".env").write_text("private\n")
+        (self.cwd / "binary").write_bytes(b"data\0")
+        (self.cwd / "large").write_bytes(b"x\n" * (git_diff.COUNT_LIMIT // 2 + 1))
+        with patch.object(git_diff, "time") as clock, patch.object(git_diff, "_status", wraps=git_diff._status) as scan:
+            clock.monotonic.return_value = 8.1
+            rows = {c["path"]: c for c in git_diff.live_changes(self.cwd)}
+            self.assertEqual(rows["new"]["added"], 1)
+            self.assertTrue(rows["binary"]["is_binary"])
+            self.assertEqual(rows["large"]["added"], 0)
+            self.assertEqual(rows["link"]["added"], 0)
+            self.assertNotIn(".env", rows)
+            rows["new"]["added"] = 99
+            (self.cwd / "new").write_text("one\ntwo")
+            clock.monotonic.return_value = 9.9
+            self.assertEqual({c["path"]: c["added"] for c in git_diff.live_changes(self.cwd)}["new"], 1)
+            self.assertEqual(scan.call_count, 1)
+            clock.monotonic.return_value = 10
+            self.assertEqual({c["path"]: c["added"] for c in git_diff.live_changes(self.cwd)}["new"], 2)
+            self.assertEqual(scan.call_count, 2)
+        self.assertEqual(git_diff.live_changes(self.root), [])
+        self.assertFalse(self.diff.exists())
+
+    def test_live_unborn_and_missing_workspace(self):
+        """The index supplies initial staged changes. A failed live lookup leaves the view usable."""
+        self.git("checkout", "--orphan", "fresh", "-q")
+        self.assertEqual({c["path"]: c["added"] for c in git_diff.live_changes(self.cwd)},
+                         {"a.txt": 3, "other.txt": 1})
+        store.upsert_task_event(cwd=self.cwd, phase="codex_coding")
+        store.write_live_status(self.key, {"running": True})
+        self.assertEqual(store.build_dashboard_state()["active_task"]["changed_files"], ["a.txt", "other.txt"])
+        self.assertIn("+alpha", store.extract_file_diff(self.key, "a.txt")["raw_diff"])
+        with patch.object(git_diff, "live_changes", side_effect=OSError):
+            self.assertEqual(store.build_dashboard_state()["active_task"]["changed_files"], [])
 
     def test_archive_wins_and_run_scope(self):
         self.file.write_text("archived\n")

@@ -116,7 +116,7 @@ def _quoted(name: str) -> str:
 
 
 def _new_file(cwd: Path, name: str, limit: int) -> tuple[dict[str, Any], bytes]:
-    """Count bounded text and synthesize a new-file patch without following symbolic links."""
+    """Count bounded text without following symlinks. A zero preview limit skips patch generation."""
     path = checked_path(cwd, name)
     stats = {"added": 0, "deleted": 0, "is_binary": False}
     if path.is_symlink() or not path.is_file():
@@ -134,16 +134,18 @@ def _new_file(cwd: Path, name: str, limit: int) -> tuple[dict[str, Any], bytes]:
         if not stat.S_ISREG(info.st_mode):
             return stats, b""
         size = info.st_size
-        raw = stream.read(COUNT_LIMIT + 1 if size <= COUNT_LIMIT else limit + 1)
+        raw = stream.read(COUNT_LIMIT + 1 if size <= COUNT_LIMIT else max(BINARY_PROBE, limit + 1))
+    stats["is_binary"] = b"\0" in raw[:BINARY_PROBE]
+    count = raw.count(b"\n") + int(bool(raw) and not raw.endswith(b"\n"))
+    if not stats["is_binary"] and size <= COUNT_LIMIT:
+        stats["added"] = count
+    if not limit:
+        return stats, b""
     a, b = _quoted("a/" + name), _quoted("b/" + name)
     mode = "100755" if info.st_mode & stat.S_IXUSR else "100644"
     header = f"diff --git {a} {b}\nnew file mode {mode}\n".encode()
-    if b"\0" in raw[:BINARY_PROBE]:
-        stats["is_binary"] = True
+    if stats["is_binary"]:
         return stats, header + f"Binary files /dev/null and {b} differ\n".encode()
-    count = raw.count(b"\n") + int(bool(raw) and not raw.endswith(b"\n"))
-    if size <= COUNT_LIMIT:
-        stats["added"] = count
     if size > limit and limit == NEW_FILE_LIMIT:
         return stats, header + b"# diff omitted (>150 KiB)\n"
     if not count:
@@ -203,6 +205,31 @@ def _archive_tracked(cwd: Path, revision: list[str], files: list[tuple[str, str]
                     proc.terminate()
                     return
                 archive.write(section)
+
+
+@lru_cache(maxsize=16)
+def _live_changes(cwd: Path, interval: int) -> list[dict[str, Any]]:
+    """Scan once per workspace and time bucket, without opening an archive or refreshing the index."""
+    entries = list(_status(cwd))
+    if not entries:  # Includes clean workspaces and non-Git directories.
+        return []
+    revision = "HEAD" if git_head(cwd) else "--cached"
+    stats = _numstat(git(cwd, "diff", *DIFF_OPTIONS, "--numstat", "-z", revision, "--", "."))
+    changes = []
+    for status, path, _ in entries:
+        info = stats.get(path, {"added": 0, "deleted": 0, "is_binary": False})
+        if status == "??":
+            try:
+                info, _ = _new_file(cwd, path, limit=0)
+            except (OSError, ValueError):
+                continue  # Private, outside the workspace or replaced during the scan.
+        changes.append({"path": path, "status": status.strip(), **info})
+    return changes
+
+
+def live_changes(cwd: Path) -> list[dict[str, Any]]:
+    """Return independent dashboard rows from the current two-second Git snapshot."""
+    return [dict(row) for row in _live_changes(cwd, int(time.monotonic() // 2))]
 
 
 def snapshot(cwd: Path, diff_file: Path) -> dict[str, Any]:
@@ -407,6 +434,8 @@ def _git_view(cwd: Path, name: str, *args: str, commit: str | None = None) -> di
 def current_or_committed(cwd: Path, name: str, run: dict[str, Any]) -> dict[str, Any]:
     """Prefer working changes, then the run's revision range or the last commit touching this file."""
     if view := _git_view(cwd, name, "diff", "HEAD"):
+        return view
+    if not git_head(cwd) and (view := _git_view(cwd, name, "diff", "--cached")):
         return view
     if git(cwd, "ls-files", "--others", "--exclude-standard", "-z", "--", name) == name + "\0":
         change, raw = _new_file(cwd, name, VIEW_LIMIT)

@@ -73,6 +73,7 @@ def find_codex_binary() -> str | None:
 
 
 def read_codex_config_summary() -> dict[str, Any]:
+    """Expose only CLI defaults and the presence of node_repl, never MCP settings or credentials."""
     if not CODEX_CONFIG_PATH.is_file():
         return {"exists": False}
     try:
@@ -87,9 +88,13 @@ def read_codex_config_summary() -> dict[str, Any]:
         "approval_policy",
         "sandbox_mode",
     )
-    summary: dict[str, Any] = {"exists": True}
+    servers = cfg.get("mcp_servers")
+    summary: dict[str, Any] = {
+        "exists": True,
+        "has_node_repl_mcp": isinstance(servers, dict) and "node_repl" in servers,
+    }
     for k in keys:
-        if k in cfg:
+        if isinstance(cfg.get(k), str):
             summary[k] = cfg[k]
     return summary
 
@@ -293,12 +298,16 @@ def _resume_target(
     return {}, session_id
 
 
-def _add_model_options(cmd: list[str], model: str | None, effort: str | None) -> None:
-    """Let the installed CLI validate levels; omit config entirely when inheriting its defaults."""
+def _add_dispatch_options(
+    cmd: list[str], model: str | None, effort: str | None, cfg: dict[str, Any],
+) -> None:
+    """Apply model options and disable the interactive REPL only for the headless child."""
     if model:
         cmd.extend(["-m", model])
     if effort and effort != "default":
         cmd.extend(["--config", f"model_reasoning_effort={json.dumps(effort)}"])
+    if cfg.get("has_node_repl_mcp"):
+        cmd.extend(["--config", "mcp_servers.node_repl.enabled=false"])
 
 
 def _run_codex_process(
@@ -307,6 +316,7 @@ def _run_codex_process(
     phase: str,
     cwd: Path,
     cmd: list[str],
+    cfg: dict[str, Any],
     prompt: str,
     sandbox: str,
     task_id: str | None,
@@ -319,7 +329,6 @@ def _run_codex_process(
     summary_json_path: str | None = None,
 ) -> int:
     wkey, wdir, _meta = pair_store.ensure_workspace(cwd)
-    cfg = read_codex_config_summary()
     settings = pair_store.effort_settings(effort)
     detected_effort = settings["effort_override"] or cfg.get("model_reasoning_effort")
     detected_model = model or cfg.get("model")
@@ -627,7 +636,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         "--color",
         "never",
     ]
-    _add_model_options(cmd, args.model, args.effort)
+    cfg = read_codex_config_summary()
+    _add_dispatch_options(cmd, args.model, args.effort, cfg)
     if args.worktree:
         cmd.append("--worktree")
     if args.ephemeral:
@@ -642,6 +652,7 @@ def cmd_run(args: argparse.Namespace) -> int:
 
     return _run_codex_process(
         mode="exec",
+        cfg=cfg,
         phase="codex_coding",
         model=args.model,
         effort=args.effort,
@@ -674,6 +685,13 @@ def cmd_resume(args: argparse.Namespace) -> int:
     wkey, _, _ = pair_store.ensure_workspace(cwd)
     task, target_session = _resume_target(wkey, args.task_id, args.session)
     effort = args.effort if args.effort is not None else task.get("effort_override")
+    cfg = read_codex_config_summary()
+    # A resumed CLI can retain the previous turn's level. Reset the child without creating a task override.
+    cli_effort = effort
+    if effort in (None, "default"):
+        default_effort = cfg.get("model_reasoning_effort")
+        if isinstance(default_effort, str) and default_effort.strip():
+            cli_effort = default_effort
 
     cmd = [
         codex_bin,
@@ -684,7 +702,7 @@ def cmd_resume(args: argparse.Namespace) -> int:
         "--config",
         f'sandbox_mode="{args.sandbox}"',
     ]
-    _add_model_options(cmd, args.model, effort)
+    _add_dispatch_options(cmd, args.model, cli_effort, cfg)
     if args.skip_git_repo_check or not is_git_repo(cwd):
         cmd.append("--skip-git-repo-check")
     for img in args.image or []:
@@ -697,6 +715,7 @@ def cmd_resume(args: argparse.Namespace) -> int:
 
     return _run_codex_process(
         mode="resume",
+        cfg=cfg,
         phase=args.phase,
         model=args.model,
         effort=effort,

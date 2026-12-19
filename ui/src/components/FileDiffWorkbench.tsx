@@ -19,6 +19,7 @@ interface WorkbenchProps {
   task: TaskRecord;
   files: ChangedFile[];
   runId?: string;
+  live?: boolean;
   revision?: string | number;
 }
 
@@ -83,12 +84,13 @@ function Viewer({ task, path, runId, split }: Omit<WorkbenchProps, "files"> & {
 }
 
 /** 以实际可用宽度判断列表布局和对比模式，适配嵌入的时间轴与历史面板 */
-export function FileDiffWorkbench({ task, files, runId, revision }: WorkbenchProps): JSX.Element {
+export function FileDiffWorkbench({ task, files, runId, revision, live = false }: WorkbenchProps): JSX.Element {
   const root = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const pendingFocus = useRef<string>();
   const [width, setWidth] = useState(0);
   const [selected, setSelected] = useState<string>();
+  const [reload, setReload] = useState(0);
   const [filter, setFilter] = useState<Filter>("all");
   const [query, setQuery] = useState("");
   const [manualSplit, setManualSplit] = useState<boolean>();
@@ -170,9 +172,11 @@ export function FileDiffWorkbench({ task, files, runId, revision }: WorkbenchPro
       </div> : <div className="diff-layout" data-dual={!narrow}>
         {showList && <FileListView files={matches} selected={path} onSelect={name => {
           if (narrow) pendingFocus.current = name;
+          // 宽屏默认选中首项，运行时再次点击同一文件也要读取磁盘上的最新内容
+          if (live && name === path) setReload(value => value + 1);
           setSelected(name);
         }} />}
-        {path && <div className="viewer" key={JSON.stringify([task.workspace_key, task.task_id, runId, path, revision, task.updated_at])}>
+        {path && <div className="viewer" key={JSON.stringify([task.workspace_key, task.task_id, runId, path, revision, task.updated_at, live, reload])}>
           <Viewer task={task} path={path} runId={runId} split={split} />
         </div>}
       </div>}
