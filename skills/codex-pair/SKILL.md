@@ -47,7 +47,7 @@ Localized bug fixes, small single-module enhancements, targeted test additions, 
 
 1. Read relevant code, tests, and `git status`.
 2. Call `open_codex_pair` (`start_new_task: true`, `track: "track_a"`, `phase: "planning"`).
-3. Craft a crisp Task Brief. Dispatch `codex_bridge.py run` for an independent task or `resume --phase codex_coding` for a follow-up (Section 4).
+3. Craft a crisp Task Brief. Use `codex_bridge.py run` for a new request. Follow Section 4 for further rounds within this task.
 4. Perform mandatory independent review and adversarial verification (Section 6).
 5. If issues are found, log review findings and dispatch `codex_bridge.py resume --last --phase codex_fixing` (Section 7).
 6. Once verified green, call `open_codex_pair` (`phase: "done"`) and report concisely.
@@ -68,9 +68,10 @@ Multi-module features, architectural refactoring, framework/runtime/dependency u
 
 ## 4. Multi-Round Context Policy
 
-- **Continue the same feature or project.** Default to `codex_bridge.py resume --cwd "<REPO>" --last --phase codex_coding` for subsequent iterations and milestones. This preserves warm context and records a normal dispatch, even after a checkpoint. Use `--session <id>` instead of `--last` when targeting an earlier conversation.
-- **Correct review findings.** Use `resume --phase codex_fixing` only for review fixes. Omitting `--phase` still means a fix for compatibility with older callers. Always make the choice explicit in this workflow.
-- **Start an independent task.** Use a fresh `run` when prior context is unrelated or the user requests a fresh session.
+- **New request or post-merge iteration.** Start a fresh `run` for each new user request, next version after a merge, or explicit request for a clean session, even in the same repository. Carry over only relevant decisions and file pointers. Aim for roughly 20K–40K tokens of context and avoid accumulating 200K+ across tasks.
+- **Next milestone within the same task.** Use `resume --last --phase codex_coding` for an approved continuation. Send the next objective, relevant changes since the checkpoint and acceptance checks.
+- **Review fixes within the same task.** Use `resume --last --phase codex_fixing` with the specific findings and regression checks. Always specify the phase. Older callers that omit it still default to a fix.
+- Check that the latest workspace session belongs to this task before using `--last`. If another task ran in between, replace `--last` with `--session <id>` for the intended conversation.
 
 ---
 
@@ -96,15 +97,16 @@ Multi-module features, architectural refactoring, framework/runtime/dependency u
      ```
 3. **Craft high-signal Task Briefs** using [prompt-templates.md](./references/prompt-templates.md):
    Every initial brief must include: (1) Objective, (2) Context Pointers (exact files/symbols), (3) Hard Guardrails (allowed vs forbidden paths/deps), (4) Technical Contract, and (5) Definition of Done (exact test/lint/build commands).
+   - For routine UI changes, include this instruction in the brief. “Run the targeted typecheck, build, unit tests and static checks available in this project. Do not write or compile ad-hoc `swiftc`, WKWebView or headless browser screenshot harnesses or run screenshot loops.”
 4. **Dispatch commands**:
-   - For a new independent task, use the following command.
+   - Start a new request or post-merge iteration with a fresh session.
      ```bash
      python3 ~/.gemini/config/plugins/codex-pair/skills/codex-pair/scripts/codex_bridge.py run \
        --cwd "<REPO_ABS_PATH>" \
        --title "<SHORT_TASK_TITLE>" \
        --prompt-file "$brief"
      ```
-   - Continue the next milestone in the same session with the following command. Change the phase to `codex_fixing` for review fixes.
+   - Continue the next milestone of this same task in its existing session. Change the phase to `codex_fixing` for review fixes.
      ```bash
      python3 ~/.gemini/config/plugins/codex-pair/skills/codex-pair/scripts/codex_bridge.py resume \
        --cwd "<REPO_ABS_PATH>" \
@@ -114,6 +116,7 @@ Multi-module features, architectural refactoring, framework/runtime/dependency u
    - Pass `--task-id <TASK_ID>` if explicitly attaching to a specific task created via `open_codex_pair`.
    - For an explicit effort request, set `effort_override` on `open_codex_pair` and pass `--effort <level>` to `codex_bridge.py run`. For example, `/codex-pair -e xhigh ...` adds `--effort xhigh` to the new task command. Supply `antigravity_model` only when the host reports its name.
    - On `resume`, omit `--effort` to inherit the same task's override. Pass `--effort <level>` to change it or `--effort default` to return this task and later resumes to local config. A fresh task starts with local defaults. Never write overrides to `~/.codex/config.toml`.
+   - On default resumes the bridge explicitly passes the configured local effort, if available, to clear any previous session level. When `mcp_servers.node_repl` is configured, the bridge disables it only in the headless CLI child.
 5. **Async execution discipline**:
    - Call `run_command` with `WaitMsBeforeAsync: 10000` and `NotificationTimeoutSeconds: 300`.
    - Never poll in a loop; inform the user in 1 concise sentence when backgrounded and end your turn to wait for automatic wakeup.

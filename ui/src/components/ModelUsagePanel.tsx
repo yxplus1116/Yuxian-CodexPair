@@ -1,3 +1,6 @@
+import { createPortal } from "react-dom";
+import { Info } from "lucide-react";
+import { useHoverPanel } from "../useOverlay";
 import { AntigravityLogo, CodexLogo } from "./BrandLogos";
 import type { ModelUsage } from "../types";
 import { exactTokens, fmtDuration, fmtTokens, usageTitle } from "../utils/format";
@@ -7,24 +10,72 @@ interface CodexSpecsProps {
   rows: ModelUsage[];
   model?: string | null;
   effort?: string | null;
+  override?: boolean;
   withLogo?: boolean;
 }
 
+/** 仅终端计费的旧轮次由服务端补零，不将其误报为完整的输入输出明细 */
+function TokenBreakdown({ rows }: { rows: ModelUsage[] }): JSX.Element | null {
+  const detailed = rows.filter(row => (row.input_tokens ?? 0) > 0);
+  if (!detailed.length) return null;
+  const input = detailed.reduce((sum, row) => sum + (row.input_tokens ?? 0), 0);
+  const cached = detailed.reduce((sum, row) =>
+    sum + (row.cached_input_tokens ?? (row.cache_hit_rate ?? 0) * (row.input_tokens ?? 0)), 0);
+  const output = detailed.reduce((sum, row) => sum + (row.output_tokens ?? 0), 0);
+  const reasoning = detailed.reduce((sum, row) => sum + (row.reasoning_output_tokens ?? 0), 0);
+  return <dl className="model-breakdown">
+    <dt>总输入</dt><dd>{exactTokens(input)}</dd>
+    {detailed.every(row => row.cached_input_tokens != null || row.cache_hit_rate != null) &&
+      <><dt>缓存命中</dt><dd>{(cached / input * 100).toFixed(1)}%</dd></>}
+    {detailed.every(row => row.output_tokens != null) && <><dt>输出</dt><dd>{exactTokens(output)}</dd></>}
+    {detailed.every(row => row.reasoning_output_tokens != null) && <><dt>推理</dt><dd>{exactTokens(reasoning)}</dd></>}
+  </dl>;
+}
+
+/** 实时标题只保留入口，浮层展示当前配置及任务内所有 Codex 模型的实测用量 */
+function CodexModelInfo({ rows, model, effort, override, billable }: Omit<CodexSpecsProps, "withLogo"> & {
+  billable: number;
+}): JSX.Element {
+  const { id, trigger, panel, open, state, reveal, leave, cancelLeave, blur, onAnimationEnd } = useHoverPanel(rows);
+  return <>
+    <button ref={trigger} type="button" className="model-info" aria-label="模型与 Token 详情"
+      aria-expanded={open} aria-describedby={open ? id : undefined}
+      onMouseEnter={reveal} onMouseLeave={leave} onFocus={reveal} onBlur={blur} onClick={reveal}>
+      <Info size={14} aria-hidden="true" />
+    </button>
+    {state !== "closed" && createPortal(
+      <section ref={panel} id={id} className="model-tooltip floating-menu" role="tooltip" data-state={state}
+        onMouseEnter={cancelLeave} onMouseLeave={leave} onAnimationEnd={onAnimationEnd}>
+        <dl>
+          {model && <><dt>模型</dt><dd>{model}</dd></>}
+          {effort && <><dt>推理强度</dt><dd>{effort} <span>{override ? "本次指定" : "本机默认"}</span></dd></>}
+          {rows.length > 0 && <><dt>计费 Token</dt>
+            <dd><strong>{fmtTokens(billable)}</strong> <span>{exactTokens(billable)}</span></dd></>}
+        </dl>
+        <TokenBreakdown rows={rows} />
+      </section>, document.body)}
+  </>;
+}
+
 /** 只合计本任务实测的 Codex 行，避免混入宿主用量或把缺测显示为零 */
-export function CodexSpecs({ rows, model, effort, withLogo }: CodexSpecsProps): JSX.Element | null {
+export function CodexSpecs({ rows, model, effort, override, withLogo }: CodexSpecsProps): JSX.Element | null {
   const codex = rows.filter(row => row.actor === "codex");
   const measured = codex.filter(row => row.tokens_available && row.billable_tokens != null);
   const name = model?.trim() || (codex.length === 1 ? codex[0].model : undefined);
   const level = effort?.trim() || codex.find(row => row.model === name)?.effort;
   if (!name && !level && !measured.length) return null;
   const billable = measured.reduce((total, row) => total + (row.billable_tokens ?? 0), 0);
-  const breakdown = measured.map(row => row.model + "\n" + usageTitle(row));
-  const title = ["Codex 计费合计 " + exactTokens(billable), ...breakdown].join("\n\n");
+  const title = withLogo && measured.length
+    ? ["Codex 计费合计 " + exactTokens(billable), ...measured.map(row => row.model + "\n" + usageTitle(row))].join("\n\n")
+    : undefined;
   return <div className="codex-specs">
     {withLogo && <CodexLogo />}
     {name && <span className="spec-model" title={name}>{name}</span>}
-    {level && <span className={withLogo ? "chip" : "spec-effort"} title={level}>{level}</span>}
-    {measured.length > 0 && <span className="spec-tokens" title={title}>Token <strong>{fmtTokens(billable)}</strong></span>}
+    {withLogo ? <>
+      {level && <span className="chip" title={level}>{level}</span>}
+      {title && <span className="spec-tokens" title={title}>Token <strong>{fmtTokens(billable)}</strong></span>}
+    </> : (level || measured.length > 0) &&
+      <CodexModelInfo rows={measured} model={name} effort={level} override={override} billable={billable} />}
   </div>;
 }
 

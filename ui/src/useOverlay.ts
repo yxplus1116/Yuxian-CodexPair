@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type AnimationEvent } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type AnimationEvent, type FocusEvent, type RefObject } from "react";
 
 /** 浮层在退场期间保留选中内容，动画结束后才释放 */
 export interface Overlay<T> {
@@ -45,4 +45,118 @@ export function useOverlay<T>(exit: "menu-out" | "dialog-out" = "menu-out"): Ove
       if (event.target === event.currentTarget && event.animationName === exit) finish();
     },
   };
+}
+
+/** 保持浮层与触发器相邻，空间不足时优先向上展开，限定可滚动内容的高度 */
+function positionPanel(rect: DOMRect, panel: HTMLElement, list: HTMLElement): void {
+  const margin = 12;
+  const gap = 6;
+  const heightLimit = 420;
+  const top = Math.max(margin, rect.bottom + gap);
+  const bottom = Math.max(margin, window.innerHeight - rect.top + gap);
+  const below = window.innerHeight - top - margin;
+  const above = window.innerHeight - bottom - margin;
+  const natural = panel.offsetHeight - list.clientHeight + list.scrollHeight;
+  const flip = below < Math.min(heightLimit, natural) && above > below;
+  const center = rect.left + (rect.width - panel.offsetWidth) / 2;
+  const rightLimit = window.innerWidth - panel.offsetWidth - margin;
+  panel.dataset.side = flip ? "above" : "below";
+  panel.style.left = Math.max(margin, Math.min(center, rightLimit)) + "px";
+  panel.style.maxHeight = Math.min(heightLimit, flip ? above : below) + "px";
+  panel.style.top = flip ? "auto" : top + "px";
+  panel.style.bottom = flip ? bottom + "px" : "auto";
+}
+
+/** 流程总览和模型详情共用的触发器与 Portal 交互 */
+interface HoverPanel extends Overlay<boolean> {
+  id: string;
+  trigger: RefObject<HTMLButtonElement>;
+  panel: RefObject<HTMLElement>;
+  reveal: () => void;
+  dismiss: () => void;
+  cancelLeave: () => void;
+  leave: () => void;
+  blur: (event: FocusEvent) => void;
+}
+
+/** 轮询内容变化时重新定位，含固定标题的面板可指定内部滚动列表 */
+export function useHoverPanel(content: readonly unknown[], list?: RefObject<HTMLElement>): HoverPanel {
+  const id = useId();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLElement>(null);
+  const timer = useRef<number>();
+  const overlay = useOverlay<boolean>();
+  const { open, show, close } = overlay;
+
+  const cancelLeave = useCallback((): void => window.clearTimeout(timer.current), []);
+  const dismiss = useCallback((): void => {
+    cancelLeave();
+    close();
+  }, [cancelLeave, close]);
+  useEffect(() => cancelLeave, [cancelLeave]);
+
+  /** 点击和焦点都能独立打开浮层，鼠标移入则取消待执行的关闭 */
+  function reveal(): void {
+    cancelLeave();
+    show(true);
+  }
+
+  /** 键盘在列表内导航时，鼠标离开不打断当前焦点 */
+  function leave(): void {
+    cancelLeave();
+    if (!panel.current?.contains(document.activeElement) && !trigger.current?.matches(":focus-visible")) {
+      timer.current = window.setTimeout(dismiss, 120);
+    }
+  }
+
+  /** Portal 与触发器不共享 DOM 祖先，失焦和外部点击需同时检查两处 */
+  const outside = useCallback((target: EventTarget | null): boolean =>
+    !(target instanceof Node) || (!trigger.current?.contains(target) && !panel.current?.contains(target)), []);
+
+  /** 从入口切换到列表项时保留浮层 */
+  function blur(event: FocusEvent): void {
+    if (outside(event.relatedTarget)) dismiss();
+  }
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    function position(event?: Event): void {
+      const anchor = trigger.current;
+      const menu = panel.current;
+      if (!anchor || !menu) return;
+      if (event?.type === "scroll" && event.target instanceof Element && !event.target.contains(anchor)) return;
+      const rect = anchor.getBoundingClientRect();
+      // WebKit 可能先派发焦点事件，再把入口滚入视口。仅在实际滚出时关闭
+      if (event?.type === "scroll" && (rect.bottom <= 0 || rect.top >= window.innerHeight)) return dismiss();
+      positionPanel(rect, menu, list?.current ?? menu);
+    }
+    position();
+    window.addEventListener("resize", position);
+    window.addEventListener("scroll", position, true);
+    return () => {
+      window.removeEventListener("resize", position);
+      window.removeEventListener("scroll", position, true);
+    };
+  }, [open, content, list, dismiss]);
+
+  useEffect(() => {
+    if (!open) return;
+    const pointer = (event: PointerEvent): void => {
+      if (outside(event.target)) dismiss();
+    };
+    const escape = (event: globalThis.KeyboardEvent): void => {
+      if (event.key !== "Escape" || event.isComposing) return;
+      event.preventDefault();
+      if (panel.current?.contains(document.activeElement)) trigger.current?.focus({ preventScroll: true });
+      dismiss();
+    };
+    document.addEventListener("pointerdown", pointer, true);
+    window.addEventListener("keydown", escape, true);
+    return () => {
+      document.removeEventListener("pointerdown", pointer, true);
+      window.removeEventListener("keydown", escape, true);
+    };
+  }, [open, outside, dismiss]);
+
+  return { ...overlay, id, trigger, panel, reveal, dismiss, cancelLeave, leave, blur };
 }

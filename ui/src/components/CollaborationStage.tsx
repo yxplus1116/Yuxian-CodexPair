@@ -1,11 +1,11 @@
 import { useEffect, useId, useState, type ReactNode } from "react";
 import {
-  AlertCircle, ArrowLeft, ArrowRight, CheckCircle2, CirclePause, Repeat, RotateCcw, Search,
+  AlertCircle, ArrowLeft, ArrowRight, CheckCircle2, CirclePause, Loader2, Repeat, RotateCcw, Search,
   Timer, type LucideIcon,
 } from "lucide-react";
 import { AntigravityLogo, CodexLogo } from "./BrandLogos";
 import type { DashboardState, LiveStatus, Phase, TaskKey } from "../types";
-import { fmtDuration, phases, readableSummary } from "../utils/format";
+import { fmtDuration, phases, readableSummary, type Tone } from "../utils/format";
 import { CodexSpecs } from "./ModelUsagePanel";
 import { TaskHeading } from "./TaskHeading";
 
@@ -96,24 +96,48 @@ function Conduit({ phase, live, wall, coding, replay }: {
 interface AgentProps {
   codex?: boolean;
   active: boolean;
-  status: string;
+  phase: Phase;
+  label: string;
+  description: string;
   children?: ReactNode;
 }
 
+/** 交接文案跟随阶段，宿主活动标记只控制动画，避免审查间隙误报就绪 */
+function agentStatuses(phase: Phase, live: LiveStatus, _planningActive: boolean): [string, string] {
+  switch (phase) {
+    case "planning": return ["规划中", "就绪"];
+    case "awaiting_approval": return ["待确认", "就绪"];
+    case "codex_coding": return ["等待回传", live.running ? "编码中" : "准备中"];
+    case "codex_fixing": return ["等待回传", live.running ? "修复中" : "准备中"];
+    case "reviewing": return ["审查中", "已回传"];
+    case "done": return ["已完成", "已完成"];
+    case "blocked": return ["需介入", "已暂停"];
+    case "idle": return ["就绪", "就绪"];
+  }
+}
+
+/** 仅工作中的徽标使用参与者色，审批和任务结果沿用阶段语义色 */
+function badgeTone(phase: Phase, active: boolean, codex: boolean): Tone {
+  if (active) return codex ? "green" : "blue";
+  if (phase === "done" || phase === "blocked" || (phase === "awaiting_approval" && !codex)) return phases[phase].tone;
+  return "neutral";
+}
+
 /** 状态固定在右上角，卡片正文在窄栏折行，悬停可读完整摘要 */
-function Agent({ codex = false, active, status, children }: AgentProps): JSX.Element {
+function Agent({ codex = false, active, phase, label, description, children }: AgentProps): JSX.Element {
   const Logo = codex ? CodexLogo : AntigravityLogo;
   return <div className="agent" data-tone={codex ? "green" : "blue"} data-active={active}>
     <div className="agent-heading">
-      <Logo />
+      <span className="avatar"><Logo /></span>
       <h3>{codex ? "Codex CLI" : "Antigravity"}</h3>
       {children}
-      <span className="badge" data-tone={active ? (codex ? "green" : "blue") : "neutral"}>
-        {active ? "工作中" : "待命"}
+      <span className="badge" data-tone={badgeTone(phase, active, codex)}>
+        {active && <Loader2 className="spin" strokeWidth={2} aria-hidden="true" />}
+        {label}
       </span>
     </div>
-    <div className="agent-activity" title={status}>
-      <p>{status}</p>
+    <div className="agent-activity" title={description}>
+      <p>{description}</p>
     </div>
   </div>;
 }
@@ -173,8 +197,11 @@ export function CollaborationStage({ state, resetting, onReset, onReplay }: Stag
   const last = task?.events.slice().reverse().find(event => event.kind === "codex_done");
   const model = live.model || task?.codex_model || last?.model;
   const effort = live.effort || live.effort_override || task?.effort_override || task?.codex_effort || last?.effort;
+  const source = live.effort_source ?? (live.effort_override ? "override" : task?.effort_source);
+  const override = source ? source === "override" : Boolean(task?.effort_override);
   const [planning, outcome] = activities(phase, live, task, last?.detail.trim() || last?.last_message_preview);
   const planningActive = task?.active_actor === "antigravity" && (phase === "planning" || phase === "reviewing");
+  const [hostLabel, codexLabel] = agentStatuses(phase, live, planningActive);
   const canReset = live.running && workspace;
   return (
     <section className="card stage" aria-label="协作任务">
@@ -186,13 +213,13 @@ export function CollaborationStage({ state, resetting, onReset, onReplay }: Stag
         </button>}
       </TaskHeading>
       <div className="arena">
-        <Agent active={planningActive} status={planning}>
+        <Agent active={planningActive} phase={phase} label={hostLabel} description={planning}>
           {task?.antigravity_model && <span className="spec-model" title={task.antigravity_model}>{task.antigravity_model}</span>}
         </Agent>
         <Conduit phase={phase} live={live} wall={task?.wall_duration_sec} coding={task?.total_codex_sec ?? duration}
           replay={task ? () => onReplay(task) : undefined} />
-        <Agent codex active={Boolean(live.running)} status={outcome}>
-          <CodexSpecs rows={rows} model={model} effort={effort} />
+        <Agent codex active={Boolean(live.running)} phase={phase} label={codexLabel} description={outcome}>
+          <CodexSpecs rows={rows} model={model} effort={effort} override={override} />
         </Agent>
       </div>
     </section>

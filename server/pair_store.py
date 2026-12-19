@@ -346,9 +346,13 @@ def load_tasks(workspace_key: str) -> list[dict[str, Any]]:
 def extract_file_diff(
     workspace_key: str, file_path: str, task_id: str | None = None, run_id: str | None = None,
 ) -> dict[str, Any]:
-    """Read one validated path, preferring its newest matching archived run over live Git."""
+    """Use fresh Git for a running task, keeping explicit round requests archive-first."""
     cwd = _workspace_cwd(workspace_key)
     git_diff.checked_path(cwd, file_path)
+    if run_id is None:
+        live = read_live_status(workspace_key)
+        if live.get("running") and (task_id is None or task_id == live.get("task_id")):
+            return git_diff.current_or_committed(cwd, file_path, {})
     runs_dir = (_workspace_location(workspace_key) / "runs").resolve()
     fallback = None
     committed = None
@@ -444,6 +448,18 @@ def effort_settings(level: str | None) -> dict[str, str | None]:
     return {"effort_override": override, "effort_source": "override" if override else "default"}
 
 
+def _merge_file_changes(
+    task: dict[str, Any], paths: list[str] | None, changes: list[dict[str, Any]] | None,
+) -> None:
+    """Keep first-seen path order and replace HEAD-relative totals without summing rounds."""
+    if paths is not None:
+        task["changed_files"] = list(dict.fromkeys([*(task.get("changed_files") or []), *paths]))
+    if changes is not None:
+        by_path = {c["path"]: c for c in task.get("file_changes") or []}
+        by_path.update((c["path"], c) for c in changes)
+        task["file_changes"] = list(by_path.values())
+
+
 def upsert_task_event(
     *,
     cwd: str | Path,
@@ -511,7 +527,7 @@ def upsert_task_event(
             "codex_model": codex_model,
             "codex_effort": codex_effort,
             "git_branch": git_branch,
-            "changed_files": changed_files or [],
+            "changed_files": [],
             "summary": summary or "",
             "events": [],
         }
@@ -542,10 +558,6 @@ def upsert_task_event(
             target["codex_effort"] = codex_effort
         if git_branch:
             target["git_branch"] = git_branch
-        if changed_files is not None:
-            # Merge preserving order
-            merged = list(dict.fromkeys(list(target.get("changed_files") or []) + list(changed_files)))
-            target["changed_files"] = merged
         target["updated_at"] = now
         if phase == "done":
             target["finished_at"] = now
@@ -561,11 +573,7 @@ def upsert_task_event(
     # Omitted dashboard updates preserve an existing preference; "default" clears it.
     level = target.get("effort_override") if effort_override is None else effort_override
     target.update(effort_settings(level))
-    if file_changes is not None:
-        # Every run snapshots HEAD, so keep the latest stats for each path without summing repeats.
-        by_path = {c["path"]: c for c in target.get("file_changes") or []}
-        by_path.update((c["path"], c) for c in file_changes)
-        target["file_changes"] = list(by_path.values())
+    _merge_file_changes(target, changed_files, file_changes)
     if event:
         ev = dict(event)
         ev.setdefault("event_id", f"ev-{uuid.uuid4().hex[:8]}")
@@ -897,6 +905,14 @@ def build_dashboard_state(filter_workspace_key: str | None = None) -> dict[str, 
     active_task_view = None
     if active_view:
         active_task_view = dict(active_view)
+        if (active_wkey and live.get("running")
+                and (not live.get("task_id") or live["task_id"] == active_view.get("task_id"))):
+            try:
+                changes = git_diff.live_changes(_workspace_cwd(active_wkey))
+            except (OSError, ValueError):
+                changes = []  # Keep the archived view if the workspace is temporarily unavailable.
+            if changes:
+                _merge_file_changes(active_task_view, [c["path"] for c in changes], changes)
         if not live.get("running") and live.get("task_id") == active_view.get("task_id"):
             for key in ("model", "effort", "session_id"):
                 if key in live and active_view.get("codex_" + key):

@@ -2,6 +2,12 @@
 
 Use these templates when writing briefs via shell in `~/.cache/antigravity-codex-bridge/tmp/` for `scripts/codex_bridge.py`. Adapt sections to the repository's actual stack, conventions, and verification commands.
 
+Start a fresh `run` for a new request or post-merge iteration, even for the same feature. Within the same task, use `resume --last --phase codex_coding` for later milestones and `resume --last --phase codex_fixing` for review fixes. Keep continuations short by sending the current scope, new evidence and checks.
+
+For routine UI work, copy this guardrail into the selected brief and fill in the project's exact verification commands.
+
+> Run targeted typecheck, build, unit tests and static checks. Do not write or compile ad-hoc `swiftc`, WKWebView or headless browser screenshot harnesses or run screenshot loops.
+
 ---
 
 ## Template 1: Small Bug Fix (`run`)
@@ -77,7 +83,7 @@ Return a concise summary of created/modified files and test verification output.
 
 ---
 
-## Template 3: Large Refactoring Milestone Slice (`run`)
+## Template 3: Large Refactoring Milestone Slice (first `run`, then `resume --last --phase codex_coding`)
 
 ```markdown
 # Milestone <N>/<Total>: <slice title>
@@ -114,7 +120,7 @@ This slice ONLY covers Milestone <N>: <exact incremental deliverable>.
 
 ---
 
-## Template 4: Dependency / Framework Upgrade Slice (`run`)
+## Template 4: Dependency / Framework Upgrade Slice (first `run`, then `resume --last --phase codex_coding`)
 
 ```markdown
 # Upgrade Slice <N>/<Total>: <package/framework> <old_ver> -> <new_ver>
@@ -148,7 +154,7 @@ Return a concise summary of upgraded versions, migrated call sites, and verifica
 
 ---
 
-## Template 5: Independent Review Fix (`resume`)
+## Template 5: Independent Review Fix (`resume --last --phase codex_fixing`)
 
 ```markdown
 # Code Review Findings — Fix Required

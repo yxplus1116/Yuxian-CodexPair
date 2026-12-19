@@ -18,7 +18,7 @@ export const phases: Record<Phase, PhaseMeta> = {
   codex_fixing: { label: "Codex 修复中", tone: "green", direction: "forward" },
   done: { label: "已验收交付", tone: "green", direction: "still" },
   blocked: { label: "已阻塞", tone: "red", direction: "still" },
-  idle: { label: "待命", tone: "neutral", direction: "still" },
+  idle: { label: "就绪", tone: "neutral", direction: "still" },
 };
 
 /** 时间分量至少两位 */
