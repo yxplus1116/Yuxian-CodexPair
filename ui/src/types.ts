@@ -206,6 +206,8 @@ export const dashboardSchema = z.object({
   workspaces: z.array(workspaceSchema),
   live: liveSchema,
   live_log_tail: z.string(),
+  live_log_file: optionalText,
+  live_log_truncated: z.boolean().optional().default(false),
   live_prompt_preview: z.string(),
   active_task: taskSchema.nullable(),
   history: z.array(cardSchema),

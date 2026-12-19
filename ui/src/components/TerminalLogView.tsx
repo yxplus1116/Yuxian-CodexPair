@@ -1,5 +1,7 @@
 import { memo, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowDownToLine, RefreshCw, Terminal } from "lucide-react";
+import { ArrowDownToLine, LoaderCircle, RefreshCw, Terminal } from "lucide-react";
+import { getArtifact } from "../mcp";
+import type { Artifact } from "../types";
 import type { Tone } from "../utils/format";
 import { CopyButton } from "./Feedback";
 
@@ -7,6 +9,9 @@ import { CopyButton } from "./Feedback";
 interface TerminalProps {
   text: string;
   live?: boolean;
+  /** 实时页按需加载的归档路径，历史弹窗继续由调用方读取 */
+  fullLog?: string;
+  truncated?: boolean;
   onReload?: () => void;
 }
 
@@ -25,10 +30,16 @@ function lineTone(line: string): Tone | "result" {
 const pageSize = 500;
 
 /** 日志跟随仅滚动内部视口，不改变页面、抽屉或选区的位置 */
-export const TerminalLogView = memo(function TerminalLogView({ text, live = false, onReload }: TerminalProps): JSX.Element {
+export const TerminalLogView = memo(function TerminalLogView({
+  text: tail, live = false, fullLog, truncated, onReload,
+}: TerminalProps): JSX.Element {
+  const [archive, setArchive] = useState<Artifact>();
+  const [request, setRequest] = useState<"idle" | "loading" | "failed">("idle");
   const [follow, setFollow] = useState(live);
   const [page, setPage] = useState(0);
   const viewport = useRef<HTMLDivElement>(null);
+  const loading = request === "loading";
+  const text = archive?.content ?? tail;
   const lines = useMemo(() => text ? text.replace(/\r?\n$/, "").split(/\r?\n/) : [], [text]);
   const lastPage = Math.max(0, Math.ceil(lines.length / pageSize) - 1);
   const current = follow ? lastPage : Math.min(page, lastPage);
@@ -39,31 +50,62 @@ export const TerminalLogView = memo(function TerminalLogView({ text, live = fals
     if (pane && follow) pane.scrollTop = pane.scrollHeight;
   }, [text, follow]);
 
-  function goToPage(next: number): void {
-    setFollow(false);
+  /** 手动翻页时从页首阅读，切回正在运行的尾部时恢复跟随 */
+  function goToPage(next: number, autoFollow = false): void {
+    setFollow(autoFollow);
     setPage(next);
     if (viewport.current) viewport.current.scrollTop = 0;
   }
 
+  /** 首次加载从头阅读，刷新保留页码和已读内容，轮询不覆盖手动加载的快照 */
+  async function loadArchive(): Promise<void> {
+    if (!fullLog || loading) return;
+    setRequest("loading");
+    try {
+      const result = await getArtifact(fullLog);
+      if (!archive) goToPage(0);
+      setArchive(result);
+      setRequest("idle");
+    } catch {
+      setRequest("failed");
+    }
+  }
+
+  /** 直接使用最近一次轮询的尾部，运行中恢复自动跟随 */
+  function showTail(): void {
+    setArchive(undefined);
+    setRequest("idle");
+    goToPage(0, live);
+  }
+
+  const reload = archive ? loadArchive : onReload;
+  const isTail = archive ? archive.truncated : truncated;
   return (
     <section className="terminal" aria-label="终端日志">
       <div className="group log-toolbar">
         <div className="row">
-          <Terminal strokeWidth={1.75} /><strong>{live ? "实时终端" : "终端日志"}</strong>
-          <span className="count">{lines.length} 行</span>
+          <Terminal strokeWidth={1.75} /><strong>{archive ? "日志快照" : live ? "实时终端" : "终端日志"}</strong>
+          <span className="count">{isTail && "末尾 "}{lines.length} 行</span>
         </div>
         <div className="row">
+          {fullLog && (truncated || archive) && <button type="button" className="action" disabled={loading}
+            aria-busy={loading} onClick={archive ? showTail : loadArchive}>
+            {loading && !archive && <LoaderCircle className="spin" aria-hidden="true" />}
+            {archive ? "切回尾部" : loading ? "加载中" : "加载完整日志"}
+          </button>}
           <button className="icon" title="自动滚动到底部" aria-label="自动滚动" aria-pressed={follow}
             onClick={() => { setPage(current); setFollow(!follow); }}>
             <ArrowDownToLine strokeWidth={1.75} />
           </button>
           <CopyButton label="日志" text={text} />
-          {onReload && <button className="icon" title="重新读取日志" aria-label="重新读取日志" onClick={onReload}>
-            <RefreshCw strokeWidth={1.75} />
+          {reload && <button className="icon" title="刷新日志" aria-label="刷新日志" disabled={loading} onClick={reload}>
+            <RefreshCw strokeWidth={1.75} className={loading ? "spin" : undefined} />
           </button>}
         </div>
       </div>
-      {!lines.length ? <div className="empty"><Terminal strokeWidth={1.75} />{live ? "等待本轮终端输出" : "日志文件为空"}</div> : (
+      {request === "failed" && <p role="alert" className="archive-hint">日志读取失败，请检查归档文件后重试</p>}
+      {archive?.truncated && <p role="status" className="archive-hint">日志超过归档读取上限，仅显示末尾内容</p>}
+      {!lines.length ? <div className="empty"><Terminal strokeWidth={1.75} />{live && !archive ? "等待本轮终端输出" : "日志文件为空"}</div> : (
         <div ref={viewport} className="log-body" tabIndex={0} aria-label="日志内容">
           {lines.slice(start, start + pageSize).map((line, i) => (
             <div key={start + i} className="log-line" data-tone={lineTone(line)}>

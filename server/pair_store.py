@@ -615,23 +615,33 @@ def list_workspaces() -> list[dict[str, Any]]:
     return result
 
 
-def read_tail_text(path_str: str | None, max_lines: int = 45, max_chars: int = 12000) -> str:
+def read_tail_with_meta(path_str: str | None, max_lines: int, max_chars: int) -> tuple[str, bool]:
+    """Read a bounded archive suffix and report omitted content, ignoring a final line ending"""
     if not path_str:
-        return ""
+        return "", False
     try:
         p = Path(path_str).resolve()
         if not p.is_relative_to(get_data_root().resolve()) or not p.is_file():
-            return ""
+            return "", False
         with p.open("rb") as stream:
-            stream.seek(max(0, p.stat().st_size - 4 * max_chars))
-            raw = stream.read(4 * max_chars).decode("utf-8", "replace")
-    except (OSError, RuntimeError, ValueError):
-        return ""
+            size = stream.seek(0, os.SEEK_END)
+            if max_lines <= 0 or max_chars <= 0:
+                return "", size > 0
+            # Allow four bytes per UTF-8 character plus an optional trailing CRLF
+            offset = max(0, size - (4 * max_chars + 2))
+            stream.seek(offset)
+            raw = stream.read(size - offset).decode("utf-8", "replace")
+    except (OSError, RuntimeError, TypeError, ValueError):
+        return "", False
     lines = raw.splitlines()
     tail = "\n".join(lines[-max_lines:])
-    if len(tail) > max_chars:
-        tail = tail[-max_chars:]
-    return tail
+    truncated = offset > 0 or len(lines) > max_lines or len(tail) > max_chars
+    return tail[-max_chars:], truncated
+
+
+def read_tail_text(path_str: str | None, max_lines: int = 45, max_chars: int = 12000) -> str:
+    """Keep text-only previews compatible with existing prompt readers"""
+    return read_tail_with_meta(path_str, max_lines, max_chars)[0]
 
 
 def safe_read_artifact(file_path: str, max_chars: int = 120000) -> tuple[bool, str, bool]:
@@ -850,6 +860,8 @@ def build_dashboard_state(filter_workspace_key: str | None = None) -> dict[str, 
     ws_tasks: list[dict[str, Any]] = []
     active_task: dict[str, Any] | None = None
     live_log_tail = ""
+    live_log_file = ""
+    live_log_truncated = False
     live_prompt_preview = ""
 
     if active_wkey:
@@ -865,13 +877,15 @@ def build_dashboard_state(filter_workspace_key: str | None = None) -> dict[str, 
 
         if live.get("running"):
             live["elapsed_sec"] = round(max(0.0, time.time() - float(live.get("started_epoch") or time.time())), 1)
-            live_log_tail = read_tail_text(live.get("log_file"), max_lines=50, max_chars=9000)
+            live_log_file = live.get("log_file") or ""
+            live_log_tail, live_log_truncated = read_tail_with_meta(live_log_file, max_lines=200, max_chars=32000)
             live_prompt_preview = read_tail_text(live.get("prompt_file"), max_lines=80, max_chars=4000)
         elif active_task:
             # Show latest run preview if available
             for ev in reversed(active_task.get("events") or []):
                 if ev.get("log_file"):
-                    live_log_tail = read_tail_text(ev.get("log_file"), max_lines=40, max_chars=6000)
+                    live_log_file = ev["log_file"]
+                    live_log_tail, live_log_truncated = read_tail_with_meta(live_log_file, max_lines=300, max_chars=48000)
                     live_prompt_preview = read_tail_text(ev.get("prompt_file"), max_lines=80, max_chars=4000)
                     break
 
@@ -932,6 +946,8 @@ def build_dashboard_state(filter_workspace_key: str | None = None) -> dict[str, 
         "workspaces": workspaces,
         "live": live,
         "live_log_tail": live_log_tail,
+        "live_log_file": live_log_file,
+        "live_log_truncated": live_log_truncated,
         "live_prompt_preview": live_prompt_preview,
         "active_task": active_task_view,
         "history": history_cards,

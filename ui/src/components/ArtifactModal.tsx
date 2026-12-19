@@ -105,11 +105,12 @@ function ArtifactModal({
     };
   }, []);
 
-  /** 先于窄屏文件列表和历史回放处理 Escape，Tab 只在弹窗内循环 */
+  /** 展开的组合框先处理 Escape，其余情况由弹窗先于历史回放处理，Tab 只在弹窗内循环 */
   useEffect(() => {
     function navigate(e: globalThis.KeyboardEvent): void {
       if (e.isComposing || !panel.current) return;
       if (e.key === "Escape") {
+        if (e.target instanceof Element && e.target.closest('[role="combobox"][aria-expanded="true"]')) return;
         e.preventDefault();
         close();
       } else if (e.key === "Tab") {

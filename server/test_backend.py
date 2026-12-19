@@ -202,6 +202,60 @@ class OpenPairTests(Sandbox):
         self.assertEqual(task["events"][-1]["actor"], "antigravity")
 
 
+class DashboardLogTests(Sandbox):
+    """Keep dashboard previews and the full-log action tied to the same run"""
+
+    def test_running_and_finished_log_windows(self):
+        empty = store.build_dashboard_state(self.key)
+        self.assertEqual((empty["live_log_file"], empty["live_log_tail"], empty["live_log_truncated"]), ("", "", False))
+
+        lines = [f"line {n}" for n in range(350)]
+        self.log.write_text("\n".join(lines) + "\n")
+        current = self.log.with_name("running.log")
+        current.write_text("\n".join(lines[:250]))
+        task = store.upsert_task_event(cwd=self.cwd, event={"kind": "codex_done", "log_file": str(self.log)})
+        task["events"].insert(0, {"kind": "codex_done", "log_file": str(current)})
+        task["events"].append({"kind": "review"})
+        store.save_tasks(self.key, [task])
+
+        store.write_live_status(self.key, {"running": True, "log_file": str(current)})
+        running = store.build_dashboard_state(self.key)
+        self.assertEqual(running["live_log_file"], str(current))
+        self.assertEqual(running["live_log_tail"].splitlines(), lines[50:250])
+        self.assertIs(running["live_log_truncated"], True)
+
+        store.write_live_status(self.key, {"running": False, "log_file": str(current)})
+        finished = store.build_dashboard_state(self.key)
+        self.assertEqual(finished["live_log_file"], str(self.log))
+        self.assertEqual(finished["live_log_tail"].splitlines(), lines[-300:])
+        self.assertIs(finished["live_log_truncated"], True)
+
+        self.log.write_text("\n".join(lines[:300]) + "\n")
+        exact = store.build_dashboard_state(self.key)
+        self.assertEqual(exact["live_log_tail"].splitlines(), lines[:300])
+        self.assertIs(exact["live_log_truncated"], False)
+
+    def test_log_character_limits_and_archive_boundaries(self):
+        store.upsert_task_event(cwd=self.cwd, event={"kind": "codex_done", "log_file": str(self.log)})
+        for running, limit in ((True, 32000), (False, 48000)):
+            with self.subTest(running=running):
+                store.write_live_status(self.key, {"running": running, "log_file": str(self.log)})
+                suffix = "字" * limit
+                self.log.write_text("前" * limit + suffix + "\n")
+                state = store.build_dashboard_state(self.key)
+                self.assertEqual(state["live_log_tail"], suffix)
+                self.assertIs(state["live_log_truncated"], True)
+                self.log.write_text(suffix + "\r\n")
+                self.assertIs(store.build_dashboard_state(self.key)["live_log_truncated"], False)
+
+        self.assertEqual(store.read_tail_with_meta(str(self.log), 5, 3), ("字字字", True))
+        self.assertEqual(store.read_tail_text(str(self.log), 5, 3), "字字字")
+        outside = self.root / "outside.log"
+        outside.write_text("private")
+        for path in (None, str(outside), str(self.log.with_name("missing.log"))):
+            self.assertEqual(store.read_tail_with_meta(path, 5, 3), ("", False))
+
+
 class TaskTimingTests(Sandbox):
     """Check complete task timing independently of the thirty-event live window."""
 
