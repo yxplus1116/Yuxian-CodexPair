@@ -477,7 +477,7 @@ body:has(.modal-shade[data-state="closing"]) #root { pointer-events: none; }
 .arena {
   display: grid;
   container: arena / inline-size;
-  grid-template-columns: minmax(0,1fr) clamp(144px, 20%, 260px) minmax(0,1fr);
+  grid-template-columns: minmax(0,1fr) clamp(186px, 24%, 300px) minmax(0,1fr);
   align-items: stretch;
   padding: 12px var(--pad);
   border-top: 1px solid var(--rule);
@@ -594,7 +594,7 @@ body:has(.modal-shade[data-state="closing"]) #root { pointer-events: none; }
   .agent { padding: 11px 12px; }
 }
 @media (min-width: 680px) {
-  @container arena (max-width: 765px) {
+  @container arena (max-width: 815px) {
     .agent { padding: 11px 12px; }
   }
   .conduit { min-height: 98px; }
