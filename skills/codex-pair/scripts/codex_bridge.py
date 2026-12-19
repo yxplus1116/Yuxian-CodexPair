@@ -113,19 +113,98 @@ def read_prompt(args: argparse.Namespace) -> str:
     return text
 
 
-def _extract_live_hint(clean_line: str) -> str | None:
-    stripped = clean_line.strip()
-    if not stripped:
+_PATCH_VERBS = {"Update": "修改", "Add": "新增", "Delete": "删除"}
+_SHELL = re.compile(r"^(?:exec\s+)?(?:/(?:usr/)?bin/)?(?:ba|z|da)?sh\s+-\w*c\s+['\"]?")
+_COMMAND_PREFIX = re.compile(r"^(?:(?:\w+=\S+|(?:/usr/bin/)?env|exec|command|sudo)\s+)*(?:[\w./-]+/)?")
+# Match the tool before inspecting its arguments: searching for 'npm test' is still a search
+_COMMAND_HINTS = (
+    (r"apply(?:_| )patch", "正在应用代码补丁"),
+    (r"git\s+(?:-C\s+\S+\s+)?(?:status|diff|log)", "正在检查 Git 改动状态"),
+    (r"rg|grep|find|ls|sed\s+-n|nl\s+-ba|head|tail|cat", "正在查阅项目代码"),
+    (r"tsc|typecheck", "正在运行 TypeScript 类型检查"),
+    (r"(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?build|esbuild|vite\s+build|webpack|build\.mjs", "正在构建项目产物"),
+    (r"unittest|pytest|vitest|jest|(?:npm|pnpm|yarn|bun|cargo|go)\s+(?:run\s+)?test", "正在运行自动化测试"),
+    (r"eslint|ruff|flake8|mypy|lint", "正在运行代码规范检查"),
+    (r"python3?|node", "正在执行验证脚本"),
+)
+_COMMAND_RULES = tuple(
+    (re.compile(r"(?<![\w.-])(?:" + pattern + r")(?![\w.-])"), hint) for pattern, hint in _COMMAND_HINTS
+)
+_LAUNCHER = re.compile(r"^(?:npx|npm|pnpm|yarn|bun|node|python3?)\s")
+_CLI_NOISE = re.compile(
+    r"^(?:(?:codex|exec|user|thinking|EOF|PY|NODE|PATCH|file update)$|tokens?[_ ](?:used|count)\b|succeeded in\b|exited\b|"
+    r"Success\. Updated the following files:|(?:patch|file) (?:applied|succeeded)\b|"
+    r"OpenAI Codex v|(?:workdir|model|provider|approval|sandbox|reasoning effort|reasoning summaries|session id):|"
+    r"mcp[: ]|index [0-9a-f]+\.\.|(?:new|deleted) file mode |rename (?:from|to) |"
+    r"(?:M|A|D|R|\?\?)\s+\S+[/.]|(?:Ran \d+ tests?|OK|FAILED|PASS|FAIL)\b|"
+    r"\d+ (?:files? changed|insertions?|deletions?)\b|test_\w+ .* \.\.\.)", re.IGNORECASE,
+)
+_CODE_LINE = re.compile(
+    r"^(?:import|export|const|let|var|function|return|def|class|interface|async def|from \S+ import)\b"
+    r"|[{}<>|;=]|^[/~.$\\'\"]|^\S+\.\w+$|^[\w.]+\(.*\)|\s--?\w|^\S+:\d+:|^\w+\s*:\s*\w+\."
+)
+
+
+def _command_hint(line: str) -> str | None:
+    """Classify a command without running it or copying its arguments into the live card."""
+    shell = _SHELL.match(line)
+    if shell:
+        line = re.split(r"""['"] in /""", line[shell.end():], maxsplit=1)[0]
+    # Report the first recognizable action in a chain, skipping setup such as cd or set -e
+    for part in re.split(r"&&|\|\||;", line):
+        command = _COMMAND_PREFIX.sub("", part.strip(), count=1)
+        if re.match(r"cat\s*>", command):
+            return None
+        # Interpreters and package runners can launch more specific tasks, e.g. python3 -m unittest
+        launcher = _LAUNCHER.match(command)
+        for pattern, hint in _COMMAND_RULES:
+            if pattern.match(command) or (launcher and pattern.search(command)):
+                return hint
+    if line.startswith("set -"):
         return None
-    if stripped.startswith("/bin/") or stripped.startswith("apply patch"):
-        return stripped[:140]
-    if stripped.startswith("diff --git "):
-        return f"Editing {stripped[11:120]}"
-    if stripped.startswith("codex") or stripped.startswith("exec"):
-        return None
-    if len(stripped) <= 140 and not stripped.startswith(("{", "}", "[", "]", "|", "-", "+", " ")):
-        return stripped
+    if shell or line.startswith(("/bin/", "/usr/bin/")):
+        return "正在执行终端命令"
     return None
+
+
+def _extract_live_hint(clean_line: str) -> str | None:
+    """Keep the latest readable action across CLI banners, patches, command output and token counts."""
+    line = clean_line.strip()
+    if not line or line.startswith(("{", "}", "[", "]", "<", "|", "@@", "+", "---", "===", "~~~", "```")):
+        return None
+
+    if line.startswith("***"):
+        patch = re.fullmatch(r"\*\*\* (Update|Add|Delete) File:\s*(.+)", line)
+        if not patch:
+            return None
+        name = Path(patch[2].strip('"')).name
+        return f"正在{_PATCH_VERBS[patch[1]]} {name}" if name else None
+    if line.startswith("diff --git"):
+        diff = re.fullmatch(r'diff --git "?a/.+? "?b/(.+)', line)
+        name = Path(diff[1].strip('"')).name if diff else ""
+        return f"正在修改 {name}" if name else None
+    if line.startswith("\\ No newline"):
+        return None
+
+    # Keep prose bullets, but never treat a raw deletion or flag as a command
+    if line.startswith("-") and not re.match(r"- [^\s]", line):
+        return None
+    line = re.sub(r"^(?:#{1,6}|[-*$])\s+", "", line)
+    if _CLI_NOISE.match(line):
+        return None
+    # Bound work on single-line generated files printed by cat or search tools
+    hint = _command_hint(line[:4096])
+    if hint:
+        return hint
+
+    text = line.replace("**", "").replace("__", "").replace("`", "").strip()
+    if len(text) > 120 or not any(char.isalpha() for char in text):
+        return None
+    if _CODE_LINE.search(text) or re.match(r"(?:set -|cd |npm |npx |git |echo |printf |sed |nl )", text):
+        return None
+    if all("/" in word or word.startswith("-") for word in text.split()) and not re.search(r"[\u4e00-\u9fff]", text):
+        return None
+    return text
 
 
 def cmd_check(args: argparse.Namespace) -> int:

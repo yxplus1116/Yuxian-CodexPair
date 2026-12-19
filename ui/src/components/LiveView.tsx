@@ -12,7 +12,7 @@ import { taskFiles } from "./FileListView";
 import { FileDiffWorkbench } from "./FileDiffWorkbench";
 import { MarkdownView } from "./MarkdownView";
 import { TerminalLogView } from "./TerminalLogView";
-import { TimelineList, type TimelineJump } from "./TimelineList";
+import { TimelineList, TimelineSort, type TimelineJump } from "./TimelineList";
 import { TimelineOverviewTrigger } from "./TimelineOverview";
 
 const examples = [
@@ -48,14 +48,22 @@ function Onboarding(): JSX.Element {
 }
 
 const panels = [
-  { id: "log", name: "实时日志", icon: Terminal },
-  { id: "prompt", name: "本轮派工单", icon: FileText },
-  { id: "files", name: "改动文件", icon: FileCode2 },
-  { id: "timeline", name: "本任务时间轴", icon: GitCommitHorizontal },
+  { id: "log", prefix: "", name: "实时日志", icon: Terminal },
+  { id: "prompt", prefix: "本轮", name: "派工单", icon: FileText },
+  { id: "files", prefix: "", name: "改动文件", icon: FileCode2 },
+  { id: "timeline", prefix: "本任务", name: "时间轴", icon: GitCommitHorizontal },
 ] as const;
 
+/** 排序和跳转属于当前任务，切换页签后仍沿用用户选择的顺序 */
+interface LiveTimelineProps {
+  task: TaskRecord;
+  revision: number;
+  jump?: TimelineJump;
+  descending: boolean;
+}
+
 /** 仅在查看含裁剪正文的实时轴时补齐原文，不用历史详情覆盖更新的实时事件 */
-function LiveTimeline({ task, revision, jump }: { task: TaskRecord; revision: number; jump?: TimelineJump }): JSX.Element {
+function LiveTimeline({ task, revision, jump, descending }: LiveTimelineProps): JSX.Element {
   const { workspace_key, task_id, events } = task;
   const [details, setDetails] = useState<Map<string, string>>();
   const [failed, setFailed] = useState(false);
@@ -77,13 +85,14 @@ function LiveTimeline({ task, revision, jump }: { task: TaskRecord; revision: nu
   return <>
     {events.length === 30 && <p className="archive-hint">显示最近 30 条记录，完整时间轴可在历史回放中查看</p>}
     {ids && failed && <p className="archive-hint" role="alert">部分正文仅显示摘要，请刷新看板重试</p>}
-    <TimelineList task={timeline} revision={revision} hideTitle jump={jump} />
+    <TimelineList task={timeline} revision={revision} hideHeader descending={descending} jump={jump} />
   </>;
 }
 
 /** 运行期间仅使用轻量快照，完整材料由时间轴按需读取 */
 function Inspector({ state, revision }: { state: DashboardState; revision: number }): JSX.Element {
   const [active, setActive] = useState<typeof panels[number]["id"]>("log");
+  const [descending, setDescending] = useState(true);
   const [jump, setJump] = useState<TimelineJump>();
   const { active_task: task, live, live_prompt_preview: prompt } = state;
   const events = task?.events ?? [];
@@ -98,18 +107,20 @@ function Inspector({ state, revision }: { state: DashboardState; revision: numbe
   return (
     <section className="card inspector" aria-label="实时详情">
       <nav aria-label="检查内容" className="inspector-tabs">
-        {panels.map(({ id, name, icon: Icon }) => (
+        {panels.map(({ id, prefix, name, icon: Icon }) => (
           <div key={id} className="tab-slot">
             <button className="inspector-tab" aria-pressed={active === id} onClick={() => {
               setJump(undefined);
               setActive(id);
             }}>
-              <Icon strokeWidth={1.75} />{name}
+              <Icon strokeWidth={1.75} /><span><span className="tab-prefix">{prefix}</span>{name}</span>
               {counts[id] != null && <span className="count">{counts[id]}</span>}
             </button>
             {id === "timeline" && events.length > 0 && <TimelineOverviewTrigger events={events} onSelectEvent={selectEvent} />}
           </div>
         ))}
+        {active === "timeline" && events.length >= 2 && <TimelineSort descending={descending}
+          onToggleDescending={() => setDescending(value => !value)} />}
       </nav>
       {active === "log" && <TerminalLogView key={live.run_id} text={state.live_log_tail} live={live.running} />}
       {active === "prompt" && (prompt ? <>
@@ -120,7 +131,7 @@ function Inspector({ state, revision }: { state: DashboardState; revision: numbe
       </> : <div className="empty"><FileText strokeWidth={1.75} />本轮尚未下发派工单</div>)}
       {active === "files" && (task ? <FileDiffWorkbench task={task} files={files} revision={revision} />
         : <div className="empty">暂无任务文件记录</div>)}
-      {active === "timeline" && (task ? <LiveTimeline task={task} revision={revision} jump={jump} />
+      {active === "timeline" && (task ? <LiveTimeline task={task} revision={revision} jump={jump} descending={descending} />
         : <div className="empty">暂无事件记录</div>)}
     </section>
   );

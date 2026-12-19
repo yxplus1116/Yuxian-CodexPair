@@ -1,23 +1,15 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import {
-  Activity, AlertCircle, ArrowDownWideNarrow, ArrowUpNarrowWide, CheckCircle2, Clock3, Coins, Cpu, GitCommitHorizontal, User,
+  AlertCircle, ArrowDownWideNarrow, ArrowUpNarrowWide, CheckCircle2, Clock3, Coins, Cpu, GitCommitHorizontal,
 } from "lucide-react";
 import { EventActions } from "./ArtifactModal";
-import { AntigravityLogo, CodexLogo } from "./BrandLogos";
+import { timelineActor } from "./timelineActors";
 import type { TaskRecord, TimelineEvent } from "../types";
 import { reducedMotion } from "../useOverlay";
-import { actorTones, fmtDuration, fmtShortTime, fmtTokens, formatDurationInText, usageTitle } from "../utils/format";
+import { fmtDuration, fmtShortTime, fmtTokens, formatDurationInText, usageTitle } from "../utils/format";
 import { TimelineOverviewTrigger } from "./TimelineOverview";
 import { EventDetail } from "./EventDetail";
 import { SessionButton } from "./Feedback";
-
-const actors = {
-  antigravity: { name: "Antigravity", icon: AntigravityLogo },
-  codex: { name: "Codex CLI", icon: CodexLogo },
-  user: { name: "你", icon: User },
-  system: { name: "系统", icon: Activity },
-  idle: { name: "系统", icon: Activity },
-};
 
 /** 轮次元数据保持单行高度，只有确实提供计量或退出码时才显示相应字段 */
 function EventMeta({ event }: { event: TimelineEvent }): JSX.Element {
@@ -45,18 +37,37 @@ export interface TimelineJump {
   nonce: number;
 }
 
+/** 实时与历史页共用排序操作，按钮文案表示当前顺序 */
+interface SortProps {
+  descending: boolean;
+  onToggleDescending: () => void;
+}
+
+/** 窄栏缩短可见文案，读屏与悬停提示保留完整语义 */
+export function TimelineSort({ descending, onToggleDescending }: SortProps): JSX.Element {
+  const Sort = descending ? ArrowDownWideNarrow : ArrowUpNarrowWide;
+  const label = descending ? "最新在前" : "正序查看";
+  return <button type="button" className="sort-events" aria-pressed={descending} aria-label={label}
+    title={descending ? "切换到正序查看" : "切换到最新在前"} onClick={onToggleDescending}>
+    <Sort strokeWidth={1.75} /><span>{label.slice(0, 2)}<span>{label.slice(2)}</span></span>
+  </button>;
+}
+
 /** 实时视图的入口在上方页签，历史视图在正文标题旁提供入口 */
-interface TimelineProps {
+interface TimelineProps extends Partial<SortProps> {
   task: TaskRecord;
   revision: string | number;
-  hideTitle?: boolean;
+  hideHeader?: boolean;
   jump?: TimelineJump;
 }
 
 /** 正文默认最新在前，总览始终使用原始事件顺序 */
-export function TimelineList({ task, revision, hideTitle, jump }: TimelineProps): JSX.Element {
+export function TimelineList({
+  task, revision, hideHeader, jump, descending: controlled, onToggleDescending,
+}: TimelineProps): JSX.Element {
   const { events } = task;
-  const [descending, setDescending] = useState(true);
+  const [localDescending, setLocalDescending] = useState(true);
+  const descending = controlled ?? localDescending;
   const [highlight, setHighlight] = useState<string>();
   const timer = useRef<number>();
   const prefix = useId();
@@ -78,22 +89,18 @@ export function TimelineList({ task, revision, hideTitle, jump }: TimelineProps)
 
   if (!events.length) return <div className="empty"><GitCommitHorizontal strokeWidth={1.75} />暂无事件记录</div>;
   const ordered = descending ? [...events].reverse() : events;
-  const Sort = descending ? ArrowDownWideNarrow : ArrowUpNarrowWide;
   return <>
-    {(!hideTitle || events.length >= 2) && <header className="timeline-heading group">
-      {!hideTitle && <div className="row">
+    {!hideHeader && <header className="timeline-heading group">
+      <div className="row">
         <h3 className="row">任务时间轴<span className="count">{events.length}</span></h3>
         <TimelineOverviewTrigger events={events} onSelectEvent={jumpTo} />
-      </div>}
-      {events.length >= 2 && <button className="sort-events" aria-pressed={descending}
-        title={descending ? "切换到正序查看" : "切换到最新在前"} onClick={() => setDescending(!descending)}>
-        <Sort strokeWidth={1.75} />{descending ? "最新在前" : "正序查看"}
-      </button>}
+      </div>
+      {events.length >= 2 && <TimelineSort descending={descending}
+        onToggleDescending={onToggleDescending ?? (() => setLocalDescending(value => !value))} />}
     </header>}
     <ol className="timeline" reversed={descending}>
       {ordered.map(event => {
-        const { name, icon: Icon } = actors[event.actor];
-        const tone = actorTones[event.actor];
+        const { name, icon: Icon, tone } = timelineActor(event.actor);
         return (
           <li key={event.event_id} id={prefix + event.event_id} tabIndex={-1}
             data-highlight={highlight === event.event_id}>
