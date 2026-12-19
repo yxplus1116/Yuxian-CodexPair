@@ -1,9 +1,11 @@
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import {
   AlertCircle, CheckCircle2, CirclePause, Loader2, Timer, type LucideIcon,
 } from "lucide-react";
 import { AntigravityLogo, CodexLogo } from "./BrandLogos";
 import type { DashboardState, LiveStatus, Phase, TaskKey } from "../types";
+import { useHoverPanel } from "../useOverlay";
 import { fmtDuration, phases, readableSummary, type Tone } from "../utils/format";
 import { CodexSpecs } from "./ModelUsagePanel";
 import { TaskHeading } from "./TaskHeading";
@@ -190,6 +192,61 @@ function StandbyGraphic({ codex }: { codex: boolean }): JSX.Element {
   </svg>;
 }
 
+/** 只有正文确实被裁剪时才挂载浮层交互，焦点留在卡片上也能翻阅长文 */
+function TruncatedActivity({ text, children }: { text: string; children: ReactNode }): JSX.Element {
+  const { id, trigger, panel, open, state, reveal, leave, cancelLeave, blur, onAnimationEnd } =
+    useHoverPanel<HTMLDivElement>([text]);
+
+  /** 截断提示没有可操作子项，键盘翻页只滚动浮层 */
+  function scrollText(event: KeyboardEvent<HTMLDivElement>): void {
+    const body = panel.current;
+    if (!open || !body || body.scrollHeight <= body.clientHeight) return;
+    const line = parseFloat(getComputedStyle(body).lineHeight);
+    const page = Math.max(line, body.clientHeight - line);
+    if (event.key === "ArrowDown") body.scrollTop += line;
+    else if (event.key === "ArrowUp") body.scrollTop -= line;
+    else if (event.key === "PageDown") body.scrollTop += page;
+    else if (event.key === "PageUp") body.scrollTop -= page;
+    else if (event.key === "Home") body.scrollTop = 0;
+    else if (event.key === "End") body.scrollTop = body.scrollHeight;
+    else return;
+    event.preventDefault();
+  }
+
+  return <>
+    <div ref={trigger} className="agent-activity" tabIndex={0} aria-describedby={open ? id : undefined}
+      onMouseEnter={reveal} onMouseLeave={leave} onFocus={reveal} onBlur={blur} onKeyDown={scrollText}>
+      {children}
+    </div>
+    {state !== "closed" && createPortal(
+      <section ref={panel} id={id} className="activity-tooltip floating-menu" role="tooltip" data-state={state}
+        tabIndex={-1} aria-hidden={!open} onBlur={blur} onMouseEnter={cancelLeave} onMouseLeave={leave}
+        onAnimationEnd={onAnimationEnd}>
+        {text}
+      </section>, document.body)}
+  </>;
+}
+
+/** 同高的四行摘要也可能发生裁剪变化，正文更新时立即复测，宽度变化时由观察器复测 */
+function ClampedText({ text }: { text: string }): JSX.Element {
+  const para = useRef<HTMLParagraphElement>(null);
+  const [truncated, setTruncated] = useState(false);
+  // 切换浮层包装后需要观察新挂载的段落
+  useLayoutEffect(() => {
+    const el = para.current;
+    if (!el) return;
+    const measure = (): void => setTruncated(el.scrollHeight > el.clientHeight + 1);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [text, truncated]);
+
+  const paragraph = <p ref={para}>{text}</p>;
+  return truncated ? <TruncatedActivity text={text}>{paragraph}</TruncatedActivity>
+    : <div className="agent-activity">{paragraph}</div>;
+}
+
 /** 工作进度和真实摘要独占正文区域，仅在待命时补充交接说明与插图 */
 function Agent({ codex = false, active, phase, label, description, children }: AgentProps): JSX.Element {
   const Logo = codex ? CodexLogo : AntigravityLogo;
@@ -205,12 +262,10 @@ function Agent({ codex = false, active, phase, label, description, children }: A
         {label}
       </span>
     </div>
-    <div className="agent-activity" data-standby={standby} title={description || undefined}>
-      {standby ? <>
-        <div className="standby-copy"><p>{title}</p><span>{context}</span></div>
-        <StandbyGraphic codex={codex} />
-      </> : <p>{description}</p>}
-    </div>
+    {standby ? <div className="agent-activity" data-standby="true">
+      <div className="standby-copy"><p>{title}</p><span>{context}</span></div>
+      <StandbyGraphic codex={codex} />
+    </div> : description && <ClampedText text={description} />}
   </div>;
 }
 

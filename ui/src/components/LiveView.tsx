@@ -89,7 +89,7 @@ function LiveTimeline({ task, revision, jump, descending }: LiveTimelineProps): 
   </>;
 }
 
-/** 运行期间仅使用轻量快照，完整材料由时间轴按需读取 */
+/** 轮询仅更新轻量快照，终端按轮次和归档路径隔离按需读取的日志 */
 function Inspector({ state, revision }: { state: DashboardState; revision: number }): JSX.Element {
   const [active, setActive] = useState<typeof panels[number]["id"]>("timeline");
   const [descending, setDescending] = useState(true);
@@ -122,7 +122,8 @@ function Inspector({ state, revision }: { state: DashboardState; revision: numbe
         {active === "timeline" && events.length >= 2 && <TimelineSort descending={descending}
           onToggleDescending={() => setDescending(value => !value)} />}
       </nav>
-      {active === "log" && <TerminalLogView key={live.run_id} text={state.live_log_tail} live={live.running} />}
+      {active === "log" && <TerminalLogView key={JSON.stringify([live.run_id, state.live_log_file])}
+        text={state.live_log_tail} live={live.running} fullLog={state.live_log_file} truncated={state.live_log_truncated} />}
       {active === "prompt" && (prompt ? <>
         <div className="group preview-toolbar">
           <span>派工单预览</span><CopyButton label="派工单预览" text={prompt} />
