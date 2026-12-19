@@ -1,27 +1,12 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" fill="none">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" fill="none" stroke-linecap="round" stroke-linejoin="round">
   <defs>
-    <linearGradient id="agGrad" x1="16" y1="24" x2="64" y2="96" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#3B82F6"/>
-      <stop offset="100%" stop-color="#6366F1"/>
-    </linearGradient>
-    <linearGradient id="cxGrad" x1="64" y1="32" x2="112" y2="104" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#10B981"/>
-      <stop offset="100%" stop-color="#14B8A6"/>
-    </linearGradient>
-    <linearGradient id="linkGrad" x1="36" y1="64" x2="92" y2="64" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#60A5FA"/>
-      <stop offset="100%" stop-color="#34D399"/>
-    </linearGradient>
+    <mask id="gap">
+      <rect width="128" height="128" fill="white"/>
+      <rect x="43" y="42" width="76" height="74" rx="24" fill="black"/>
+    </mask>
   </defs>
-  <!-- Top & bottom directional feedback arcs (10% margin preserved) -->
-  <path d="M40 42 C52 24, 76 24, 88 42" stroke="url(#linkGrad)" stroke-width="6" stroke-linecap="round"/>
-  <path d="M81 36 L90 43 L80 47" stroke="#34D399" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M88 86 C76 104, 52 104, 40 86" stroke="url(#linkGrad)" stroke-width="6" stroke-linecap="round"/>
-  <path d="M47 92 L38 85 L48 81" stroke="#60A5FA" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>
-  <!-- Antigravity Node -->
-  <rect x="16" y="44" width="40" height="40" rx="12" fill="url(#agGrad)"/>
-  <circle cx="36" cy="64" r="9" stroke="#FFFFFF" stroke-width="4.5"/>
-  <!-- Codex Node -->
-  <rect x="72" y="44" width="40" height="40" rx="12" fill="url(#cxGrad)"/>
-  <path d="M84 58 L91 64 L84 70 M94 70 H101" stroke="#FFFFFF" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="12" y="15" width="70" height="68" rx="21" fill="#3071ed" mask="url(#gap)"/>
+  <path d="m26 48 11-18 9 14m-15-3h11" stroke="white" stroke-width="6"/>
+  <rect x="49" y="48" width="64" height="62" rx="18" fill="#069b76"/>
+  <path d="m65 68 11 11-11 11m19 0h13" stroke="white" stroke-width="6"/>
 </svg>
