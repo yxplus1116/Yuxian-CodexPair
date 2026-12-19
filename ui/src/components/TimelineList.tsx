@@ -1,82 +1,21 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import {
-  Activity, AlertCircle, CheckCircle2, ChevronDown, Clock3, Coins, Compass, Cpu, FileDiff, FileText, GitCommitHorizontal,
-  MessageSquareText, RefreshCw, Terminal, User, type LucideIcon,
+  Activity, AlertCircle, ArrowDownWideNarrow, ArrowUpNarrowWide, ChevronRight, CheckCircle2, Clock3, Coins, Cpu, GitCommitHorizontal, User,
 } from "lucide-react";
-import { getArtifact } from "../mcp";
-import type { Artifact, TaskRecord, TimelineEvent } from "../types";
+import { EventActions } from "./ArtifactModal";
+import { AntigravityLogo, CodexLogo } from "./BrandLogos";
+import type { TaskRecord, TimelineEvent } from "../types";
 import { fmtDuration, fmtShortTime, fmtTokens, formatDurationInText, usageTitle } from "../utils/format";
 import { EventDetail } from "./EventDetail";
-import { Notice, SessionButton } from "./Feedback";
-import { FileChangesSection } from "./FileDiffWorkbench";
-import { eventFiles } from "./FileListView";
-import { MarkdownView } from "./MarkdownView";
-import { TerminalLogView } from "./TerminalLogView";
+import { SessionButton } from "./Feedback";
 
 const actors = {
-  antigravity: { name: "Antigravity", icon: Compass, tone: "blue" },
-  codex: { name: "Codex CLI", icon: Terminal, tone: "green" },
+  antigravity: { name: "Antigravity", icon: AntigravityLogo, tone: "blue" },
+  codex: { name: "Codex CLI", icon: CodexLogo, tone: "green" },
   user: { name: "你", icon: User, tone: "amber" },
   system: { name: "系统", icon: Activity, tone: "neutral" },
   idle: { name: "系统", icon: Activity, tone: "neutral" },
 };
-
-/** 详情接口可直接提供完整 Markdown 短文，日志和被截断的预览需要读取归档 */
-interface DrawerProps {
-  label: string;
-  icon: LucideIcon;
-  path?: string | null;
-  preview?: string | null;
-  truncated?: boolean;
-  terminal?: boolean;
-}
-
-/** 展开后才读取文件，收起或切换事件时丢弃迟到结果 */
-function ArtifactContent({ path, preview, truncated, terminal }: DrawerProps): JSX.Element {
-  const [loaded, setLoaded] = useState<Artifact>();
-  const [error, setError] = useState("");
-  const [revision, setRevision] = useState(0);
-  const needsArchive = preview == null || truncated;
-  useEffect(() => {
-    if (!needsArchive || !path) return;
-    let active = true;
-    setError("");
-    setLoaded(undefined);
-    void getArtifact(path).then(file => {
-      if (active) setLoaded(file);
-    }).catch(() => {
-      if (active) setError("归档读取失败，请检查文件是否仍然存在");
-    });
-    return () => { active = false; };
-  }, [needsArchive, path, revision]);
-
-  const retry = (): void => setRevision(value => value + 1);
-  const text = loaded?.content ?? preview;
-  if (needsArchive && path && !loaded && !error) return <Notice loading="正在读取归档" />;
-  return (
-    <div className="artifact">
-      {error && <Notice error={error} retry={retry} />}
-      {(loaded?.truncated ?? truncated) && <p className="archive-hint">文件较长，仅显示末尾内容</p>}
-      {text != null && (terminal ? <TerminalLogView text={text} /> : <MarkdownView text={text} />)}
-      {terminal && loaded && <button className="link reload-file" onClick={retry}><RefreshCw strokeWidth={1.75} />重新读取日志</button>}
-    </div>
-  );
-}
-
-/** 抽屉状态按事件和归档路径隔离，轮询更新时保留展开状态 */
-function ArtifactDrawer(props: DrawerProps): JSX.Element | null {
-  const [open, setOpen] = useState(false);
-  const { icon: Icon, label, path, preview } = props;
-  if (!path && preview == null) return null;
-  return (
-    <div className="drawer">
-      <button aria-expanded={open} onClick={() => setOpen(!open)}>
-        <Icon strokeWidth={1.75} />{label}<ChevronDown strokeWidth={1.75} />
-      </button>
-      {open && <ArtifactContent key={path} {...props} />}
-    </div>
-  );
-}
 
 /** 轮次元数据保持单行高度，只有确实提供计量或退出码时才显示相应字段 */
 function EventMeta({ event }: { event: TimelineEvent }): JSX.Element {
@@ -85,7 +24,7 @@ function EventMeta({ event }: { event: TimelineEvent }): JSX.Element {
   const Result = success ? CheckCircle2 : AlertCircle;
   const model = [event.model, event.effort].filter(Boolean).join(" · ");
   return <div className="wrap event-meta">
-    {event.mode && <span className="mode mono">{event.mode.toUpperCase()}</span>}
+    {event.mode && <span className="mode">{event.mode.toUpperCase()}</span>}
     {event.duration_sec != null && <span><Clock3 strokeWidth={1.75} />{fmtDuration(event.duration_sec)}</span>}
     {usage?.billable_tokens != null && <span title={usageTitle(usage)}>
       <Coins strokeWidth={1.75} />{fmtTokens(usage.billable_tokens)} tok
@@ -98,31 +37,75 @@ function EventMeta({ event }: { event: TimelineEvent }): JSX.Element {
   </div>;
 }
 
-/** Git 的末行已包含本轮统计，按原文展示，避免从截断的文件列表推算 */
-function DiffStat({ text }: { text: string }): JSX.Element {
-  const stat = text.trimEnd();
-  const lastBreak = stat.lastIndexOf("\n");
-  const summary = stat.slice(lastBreak + 1).trim();
-  const label = <><FileDiff strokeWidth={1.75} /><span>{summary}</span></>;
-  if (lastBreak === -1) return <div className="diff-stat row">{label}</div>;
-  return (
-    <details className="diff-stat">
-      <summary className="row">{label}<ChevronDown strokeWidth={1.75} /></summary>
-      <pre tabIndex={0} aria-label="Git 变更统计">{stat}</pre>
-    </details>
-  );
+/** 轨道仅使用事件类型与结果，不从用户编写的标题猜测阶段 */
+function stageName(event: TimelineEvent): string {
+  switch (event.kind) {
+    case "plan": return "方案";
+    case "approval": return "确认";
+    case "dispatch": return "派发";
+    case "review_fix": return "返工";
+    case "codex_done":
+      if (event.exit_code != null && event.exit_code !== 0) return "异常";
+      return event.phase === "codex_fixing" ? "修复" : "编码";
+    case "review": return "审查";
+    case "completed": return "验收";
+    case "blocked": return "阻塞";
+    default: return "记录";
+  }
 }
 
-/** 时间轴遵循服务端事件顺序，文件以任务所属路径为基准 */
+/** 顶部始终按归档顺序排列，正文默认最新在前。同秒事件也保留真实交接先后 */
 export function TimelineList({ task, revision }: { task: TaskRecord; revision: string | number }): JSX.Element {
   const { events } = task;
+  const [descending, setDescending] = useState(true);
+  const [highlight, setHighlight] = useState<string>();
+  const timer = useRef<number>();
+  const prefix = useId();
+  useEffect(() => () => window.clearTimeout(timer.current), []);
   if (!events.length) return <div className="empty"><GitCommitHorizontal strokeWidth={1.75} />暂无事件记录</div>;
-  return (
-    <ol className="timeline">
-      {events.map(event => {
+  const ordered = descending ? [...events].reverse() : events;
+  const Sort = descending ? ArrowDownWideNarrow : ArrowUpNarrowWide;
+
+  /** 每次跳转只高亮最新目标，减少动态效果时仍立即定位 */
+  function jump(eventId: string): void {
+    const target = document.getElementById(prefix + eventId);
+    if (!target) return;
+    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ behavior: reduce ? "instant" : "smooth", block: "start" });
+    window.clearTimeout(timer.current);
+    setHighlight(eventId);
+    timer.current = window.setTimeout(() => setHighlight(undefined), 1400);
+  }
+
+  return <>
+    <header className="timeline-heading group">
+      <h3 className="row">任务时间轴<span className="count">{events.length}</span></h3>
+      {events.length >= 2 && <button className="sort-events" aria-pressed={descending}
+        title={descending ? "切换到正序查看" : "切换到最新在前"} onClick={() => setDescending(!descending)}>
+        <Sort strokeWidth={1.75} />{descending ? "最新在前" : "正序查看"}
+      </button>}
+    </header>
+    {events.length >= 2 && <nav className="overview-rail" aria-label="协作步骤概览">
+      {events.map((event, index) => {
+        const failed = event.kind === "blocked" || (event.exit_code != null && event.exit_code !== 0);
+        const tone = failed ? "red" : event.kind === "completed" ? "green" : actors[event.actor].tone;
+        return <span key={event.event_id} data-tone={tone}>
+          {index > 0 && <ChevronRight strokeWidth={1.75} />}
+          <button title={formatDurationInText(event.title)} aria-controls={prefix + event.event_id}
+            aria-current={highlight === event.event_id ? "step" : undefined} onClick={() => jump(event.event_id)}>
+            <i aria-hidden="true" />{index + 1} {stageName(event)}
+            {event.kind === "codex_done" && event.duration_sec != null && <span>{fmtDuration(event.duration_sec)}</span>}
+          </button>
+        </span>;
+      })}
+    </nav>}
+    <ol className="timeline" reversed={descending}>
+      {ordered.map(event => {
         const { name, icon: Icon, tone } = actors[event.actor] ?? actors.system;
         return (
-          <li key={event.event_id}>
+          <li key={event.event_id} id={prefix + event.event_id} tabIndex={-1}
+            data-highlight={highlight === event.event_id}>
             <div className="actor-node" data-tone={tone}><Icon strokeWidth={1.75} /></div>
             <div className="event">
               <div className="group">
@@ -132,19 +115,12 @@ export function TimelineList({ task, revision }: { task: TaskRecord; revision: s
               <h3>{formatDurationInText(event.title)}</h3>
               <EventMeta event={event} />
               {event.detail.trim() && <EventDetail text={event.detail} />}
-              {event.diff_stat.trim() && <DiffStat text={event.diff_stat} />}
-              <FileChangesSection task={task} files={eventFiles(event)} runId={event.run_id} revision={revision} />
-              <div className="drawers">
-                <ArtifactDrawer icon={FileText} label="派工单原文" path={event.prompt_file}
-                  preview={event.prompt_preview} truncated={event.prompt_truncated} />
-                <ArtifactDrawer icon={MessageSquareText} label="Codex 交差汇报" path={event.last_message_file}
-                  preview={event.last_message_preview} truncated={event.last_message_truncated} />
-                <ArtifactDrawer icon={Terminal} label="完整终端日志" path={event.log_file} terminal />
-              </div>
+              <EventActions event={event} task={task} revision={revision}
+                actor={<span className="row" data-tone={tone}><Icon strokeWidth={1.75} />{name}</span>} />
             </div>
           </li>
         );
       })}
     </ol>
-  );
+  </>;
 }

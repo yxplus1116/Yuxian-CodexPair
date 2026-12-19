@@ -1,6 +1,7 @@
 import { useState } from "react";
-import { ChevronDown, FolderKanban, History, Radio, RefreshCw } from "lucide-react";
+import { History, Radio, RefreshCw } from "lucide-react";
 import type { View, Workspace } from "../types";
+import { WorkspaceSelect } from "./WorkspaceSelect";
 import { BrandMark } from "./BrandMark";
 
 /** 工作区筛选与主视图共享，手动刷新状态与后台轮询独立 */
@@ -21,7 +22,6 @@ interface HeaderProps {
 export function Header({
   workspaces, workspace, count, anyRunning, view, refreshing, onWorkspace, onView, onRefresh,
 }: HeaderProps): JSX.Element {
-  const current = workspaces.find(item => item.workspace_key === workspace);
   const [turn, setTurn] = useState(0);
   return (
     <header className="topbar">
@@ -30,18 +30,7 @@ export function Header({
           <BrandMark />
           <h1>Codex Pair</h1>
         </div>
-        <label className="workspace row" title={current?.cwd || "全部工作区"}>
-          <FolderKanban strokeWidth={1.75} />
-          <select aria-label="切换工作区" value={workspace} onChange={event => onWorkspace(event.target.value)}>
-            <option value="">全部工作区 ({workspaces.length})</option>
-            {workspaces.map(item => (
-              <option key={item.workspace_key} value={item.workspace_key} title={item.cwd}>
-                {item.name} ({item.task_count}){item.running ? " 运行中" : ""}
-              </option>
-            ))}
-          </select>
-          <ChevronDown strokeWidth={1.75} />
-        </label>
+        <WorkspaceSelect workspaces={workspaces} value={workspace} onChange={onWorkspace} />
         <nav className="segments" aria-label="看板视图">
           <button aria-pressed={view === "live"} onClick={() => onView("live")}
             aria-label={anyRunning ? "实时协作，Codex 正在运行" : "实时协作"}

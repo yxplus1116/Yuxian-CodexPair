@@ -1,6 +1,6 @@
 # Codex Pair Task Brief Templates
 
-Use these templates when generating `/tmp/codex-pair-brief-*.md` for `scripts/codex_bridge.py`. Adapt sections to the repository's actual stack, conventions, and verification commands.
+Use these templates when writing briefs via shell in `~/.cache/antigravity-codex-bridge/tmp/` for `scripts/codex_bridge.py`. Adapt sections to the repository's actual stack, conventions, and verification commands.
 
 ---
 

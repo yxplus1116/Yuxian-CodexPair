@@ -97,7 +97,7 @@ export function CopyButton({ text, label, children, className = "icon", icon = C
 
 /** 会话短码仅作识别，完整 ID 可从提示中核对 */
 export function SessionButton({ id }: { id: string }): JSX.Element {
-  return <CopyButton className="action session mono" text={id} label="session_id">
-    <span title={id}>{id.slice(0, 8)}</span>
+  return <CopyButton className="action session" text={id} label="session_id">
+    <span className="mono" title={id}>{id.slice(0, 8)}</span>
   </CopyButton>;
 }

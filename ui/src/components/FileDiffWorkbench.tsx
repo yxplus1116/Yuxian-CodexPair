@@ -6,7 +6,7 @@ import { getFileDiff, openFile } from "../mcp";
 import type { FileDiff, TaskRecord } from "../types";
 import { DiffView } from "./DiffView";
 import { CopyButton, Feedback, Notice, copyText } from "./Feedback";
-import { Delta, FileListView, GitStatus, fileKind, type ChangedFile } from "./FileListView";
+import { Delta, FileListView, GitStatus, fileKind, fileTotals, type ChangedFile } from "./FileListView";
 
 const sources = { archive: "归档快照", working_tree: "工作区实时", commit: "提交", untracked: "新增文件" };
 const filters = [
@@ -43,7 +43,7 @@ function DiffHeader({ diff, cwd }: { diff: FileDiff; cwd: string }): JSX.Element
   }
   return <header className="diff-header">
     <div className="row diff-path"><GitStatus status={diff.status} /><strong>{relative}</strong></div>
-    <span className="source mono">{sources[diff.source]}{diff.commit_ref && " " + diff.commit_ref}</span>
+    <span className="source">{sources[diff.source]}{diff.commit_ref && " " + diff.commit_ref}</span>
     <Delta added={diff.added} deleted={diff.deleted} />
     <div className="row diff-tools">
       <CopyButton className="action copy-diff" text={diff.raw_diff} label=" Diff" icon={ClipboardCopy}>
@@ -107,10 +107,7 @@ export function FileDiffWorkbench({ task, files, runId, revision }: WorkbenchPro
   const matches = files.filter(file => (filter === "all" || fileKind(file.status) === filter)
     && file.path.toLowerCase().includes(needle));
   const path = matches.find(file => file.path === selected)?.path ?? (narrow ? undefined : matches[0]?.path);
-  const totals = files.reduce((sum, file) => ({
-    added: sum.added + (file.added ?? 0), deleted: sum.deleted + (file.deleted ?? 0),
-  }), { added: 0, deleted: 0 });
-  const hasStats = files.some(file => file.added != null);
+  const totals = fileTotals(files);
   // 仅用户主动进入或返回时转移焦点，缩放和轮询不会打断阅读或搜索
   useLayoutEffect(() => {
     const pane = root.current;
@@ -151,7 +148,7 @@ export function FileDiffWorkbench({ task, files, runId, revision }: WorkbenchPro
       <div className="diff-toolbar">
         {showList ? <>
           <div className="row diff-total"><FileCode2 strokeWidth={1.75} />共 {files.length} 个文件
-            {hasStats && <Delta {...totals} />}
+            <Delta {...totals} />
           </div>
           <div className="row search">
             <Search strokeWidth={1.75} />
@@ -183,13 +180,13 @@ export function FileDiffWorkbench({ task, files, runId, revision }: WorkbenchPro
   </div>;
 }
 
-/** 历史与轮次按需展开，避免加载尚未查看的补丁 */
+/** 历史任务的全量改动按需展开，避免加载尚未查看的补丁 */
 export function FileChangesSection(props: WorkbenchProps): JSX.Element | null {
   const [open, setOpen] = useState(false);
   if (!props.files.length) return null;
   return <section className="changes-section">
     <button className="changes-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
-      <FileCode2 strokeWidth={1.75} />{props.runId ? "本轮改动文件" : "改动文件"}
+      <FileCode2 strokeWidth={1.75} />改动文件
       <span className="count">{props.files.length}</span><ChevronDown strokeWidth={1.75} />
     </button>
     {open && <FileDiffWorkbench {...props} />}

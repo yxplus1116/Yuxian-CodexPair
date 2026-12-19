@@ -1,15 +1,15 @@
-import { Compass, Cpu } from "lucide-react";
+import { AntigravityLogo, CodexLogo } from "./BrandLogos";
 import type { ModelUsage } from "../types";
 import { exactTokens, fmtDuration, fmtTokens, usageTitle } from "../utils/format";
 
 /** 模型明细只展示实测的计数，输入量为零时不显示缓存命中率 */
 function UsageRow({ row }: { row: ModelUsage }): JSX.Element {
   const host = row.actor === "antigravity";
-  const Icon = host ? Compass : Cpu;
+  const Logo = host ? AntigravityLogo : CodexLogo;
   const measured = row.tokens_available && row.billable_tokens != null;
   return <div className="usage-row" data-tone={host ? "blue" : "green"}>
     <span className="usage-model">
-      <Icon strokeWidth={1.75} />
+      <Logo />
       <strong title={row.model}>{row.model}</strong>
       {row.effort && <span className="chip">{row.effort}</span>}
     </span>

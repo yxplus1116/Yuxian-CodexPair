@@ -225,6 +225,7 @@ def _add_model_options(cmd: list[str], model: str | None, effort: str | None) ->
 def _run_codex_process(
     *,
     mode: str,
+    phase: str,
     cwd: Path,
     cmd: list[str],
     prompt: str,
@@ -262,7 +263,6 @@ def _run_codex_process(
     final_cmd = list(cmd[:-1]) + ["-o", str(last_message_file), cmd[-1]]
 
     first_line = next((ln.strip().lstrip("# ").strip() for ln in prompt.splitlines() if ln.strip()), "")[:100]
-    phase = "codex_fixing" if mode == "resume" else "codex_coding"
 
     # Determine round number from active task
     existing_tasks = pair_store.load_tasks(wkey)
@@ -272,11 +272,10 @@ def _run_codex_process(
         if cand and (task_id or cand.get("phase") != "done"):
             current_round = int(cand.get("round_num") or 0) + 1
 
-    dispatch_title = (
-        f"第 {current_round} 轮：向 Codex 派发返工修复指令 (resume)"
-        if mode == "resume"
-        else f"第 {current_round} 轮：向 Codex 派发施工单 (exec)"
-    )
+    # Resume chooses the conversation. Only the dispatch phase marks a review fix.
+    action = "派发施工单"
+    if mode == "resume":
+        action = "派发返工修复指令" if phase == "codex_fixing" else "续派任务"
 
     task_rec = pair_store.upsert_task_event(
         cwd=cwd,
@@ -295,8 +294,9 @@ def _run_codex_process(
         git_branch=branch_before or None,
         event={
             "actor": "antigravity",
-            "kind": "review_fix" if mode == "resume" else "dispatch",
-            "title": dispatch_title,
+            "kind": "review_fix" if phase == "codex_fixing" else "dispatch",
+            "phase": phase,
+            "title": f"第 {current_round} 轮：向 Codex {action} ({mode})",
             "detail": prompt[:1500] + ("\n... (展开查看完整派工单)" if len(prompt) > 1500 else ""),
             "run_id": run_id,
             "mode": mode,
@@ -443,6 +443,7 @@ def _run_codex_process(
             event={
                 "actor": "codex",
                 "kind": "codex_done",
+                "phase": phase,
                 "title": codex_title,
                 "detail": last_msg_text[:2000] + ("\n... (展开查看完整汇报)" if len(last_msg_text) > 2000 else ""),
                 "run_id": run_id,
@@ -470,6 +471,7 @@ def _run_codex_process(
         "workspace_key": wkey,
         "run_id": run_id,
         "mode": mode,
+        "phase": phase,
         "cwd": str(cwd),
         "sandbox": sandbox,
         "duration_sec": duration_sec,
@@ -561,6 +563,7 @@ def cmd_run(args: argparse.Namespace) -> int:
 
     return _run_codex_process(
         mode="exec",
+        phase="codex_coding",
         model=args.model,
         effort=args.effort,
         cwd=cwd,
@@ -615,6 +618,7 @@ def cmd_resume(args: argparse.Namespace) -> int:
 
     return _run_codex_process(
         mode="resume",
+        phase=args.phase,
         model=args.model,
         effort=effort,
         cwd=cwd,
@@ -676,6 +680,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_resume = sub.add_parser("resume", help="Resume an existing Codex session for review fixes or follow-up")
     add_common_dispatch_args(p_resume)
+    p_resume.add_argument(
+        "--phase", choices=("codex_coding", "codex_fixing"), default="codex_fixing",
+        help="Use codex_coding for continued work or codex_fixing for review corrections (default)",
+    )
     p_resume.add_argument("--session", help="Explicit Codex session UUID (defaults to workspace's latest)")
     p_resume.add_argument("--last", action="store_true", help="Use latest recorded session for --cwd")
     p_resume.set_defaults(func=cmd_resume)

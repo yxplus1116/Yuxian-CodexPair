@@ -248,6 +248,26 @@ def utc_now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _wall_duration(task: dict[str, Any]) -> float | None:
+    """Use elapsed time for a live run and the last known interval for inactive archives."""
+    end = task.get("finished_at")
+    if not end:
+        end = task.get("updated_at")
+        if task.get("phase") in ("codex_coding", "codex_fixing") and task.get("workspace_key"):
+            try:
+                live = read_live_status(task["workspace_key"])
+            except (OSError, ValueError):
+                live = {}  # The archived update time is still usable.
+            if live.get("running") and live.get("task_id") == task.get("task_id"):
+                end = utc_now_iso()
+    try:
+        start = datetime.fromisoformat(task.get("started_at") or "")
+        stop = datetime.fromisoformat(end or utc_now_iso())
+        return max(0.0, round((stop - start).total_seconds(), 1))
+    except (TypeError, ValueError, OverflowError):
+        return None  # Incomplete legacy timestamps cannot provide a trustworthy duration.
+
+
 def atomic_write_json(path: Path, data: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(f".tmp.{os.getpid()}.{uuid.uuid4().hex[:6]}")
@@ -406,7 +426,7 @@ def write_live_status(workspace_key: str, payload: dict[str, Any]) -> None:
 
 
 def read_live_status(workspace_key: str) -> dict[str, Any]:
-    live = read_json(workspace_dir(workspace_key) / "live.json", {})
+    live = read_json(_workspace_location(workspace_key) / "live.json", {})
     if not isinstance(live, dict):
         return {}
     if live.get("running"):
@@ -750,6 +770,10 @@ def repair_and_enrich_task(
     view["file_changes"] = git_diff.legacy_changes(view, cwd)
     view["model_usage"] = compute_model_usage(view)
     view["total_billable_tokens"] = sum(row.get("billable_tokens", 0) for row in view["model_usage"])
+    view["wall_duration_sec"] = _wall_duration(view)
+    view["total_codex_sec"] = round(sum(
+        float(event.get("duration_sec") or 0) for event in events if event.get("kind") == "codex_done"
+    ), 1)
     return view
 
 
@@ -763,8 +787,8 @@ def _task_card(task: dict[str, Any]) -> dict[str, Any]:
     events = task.get("events") or []
     dispatch_count = sum(1 for e in events if e.get("kind") in ("codex_done", "dispatch"))
     codex_runs = [e for e in events if e.get("kind") == "codex_done"]
-    total_codex_sec = round(sum(float(e.get("duration_sec") or 0) for e in codex_runs), 1)
-    fix_rounds = sum(1 for e in codex_runs if e.get("mode") == "resume")
+    # Older bridges only used resume to mark a review fix and did not record phase.
+    fix_rounds = sum(1 for e in codex_runs if e.get("mode") == "resume" and e.get("phase") != "codex_coding")
     return {
         "task_id": task.get("task_id"),
         "workspace_key": task.get("workspace_key"),
@@ -796,7 +820,8 @@ def _task_card(task: dict[str, Any]) -> dict[str, Any]:
         "codex_run_count": len(codex_runs),
         "dispatch_count": dispatch_count,
         "fix_rounds": fix_rounds,
-        "total_codex_sec": total_codex_sec,
+        "wall_duration_sec": task["wall_duration_sec"],
+        "total_codex_sec": task["total_codex_sec"],
     }
 
 

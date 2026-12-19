@@ -18,6 +18,25 @@ export function eventFiles(event: TimelineEvent): ChangedFile[] {
   return rows.filter(row => row.path && !row.path.endsWith("/"));
 }
 
+/** 优先使用包含未跟踪文件的结构化统计，旧轮次只从 Git 最后一行读取总数 */
+export function fileTotals(files: ChangedFile[], stat = ""): { count?: number; added?: number; deleted?: number } {
+  if (files.length && files.every(file => file.added != null && file.deleted != null)) {
+    return {
+      count: files.length,
+      added: files.reduce((sum, file) => sum + (file.added ?? 0), 0),
+      deleted: files.reduce((sum, file) => sum + (file.deleted ?? 0), 0),
+    };
+  }
+  const summary = stat.trim().split("\n").pop() ?? "";
+  const changed = /^(\d+) files? changed\b/.exec(summary.trimStart());
+  if (!changed) return { count: files.length || undefined };
+  return {
+    count: Math.max(files.length, Number(changed[1])),
+    added: Number(/(\d+) insertions?\(\+\)/.exec(summary)?.[1] ?? 0),
+    deleted: Number(/(\d+) deletions?\(-\)/.exec(summary)?.[1] ?? 0),
+  };
+}
+
 /** 合并历史字符串与 v3 统计，路径和顺序以任务级归档为准 */
 export function taskFiles(task: TaskRecord): ChangedFile[] {
   const files = new Map<string, ChangedFile>();
@@ -51,7 +70,7 @@ export function GitStatus({ status }: { status: string }): JSX.Element {
   const kind = fileKind(status);
   const tone: Tone = kind === "deleted" || status.includes("U") ? "red"
     : kind === "added" ? "green" : status.startsWith("R") ? "blue" : "amber";
-  return status ? <span className="git mono" data-tone={tone}>{status}</span> : <FileCode2 strokeWidth={1.75} />;
+  return status ? <span className="git" data-tone={tone}>{status}</span> : <FileCode2 strokeWidth={1.75} />;
 }
 
 /** 非零的增删均保留至少一格，纯二进制或空文件不绘制变动比例 */

@@ -175,7 +175,6 @@ function Detail({ target, revision, onBack }: { target: TaskKey; revision: strin
           </div>
           <ModelUsagePanel rows={task.model_usage} />
           <FileChangesSection task={task} files={taskFiles(task)} revision={revision} />
-          <h3 className="row timeline-title">任务时间轴<span className="count">{task.events.length}</span></h3>
           <TimelineList task={task} revision={revision} />
         </>}
     </section>

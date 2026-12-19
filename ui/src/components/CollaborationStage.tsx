@@ -1,9 +1,10 @@
 import { useEffect, useId, useState, type ReactNode } from "react";
 import {
   Activity, AlertCircle, ArrowLeft, ArrowRight, CheckCircle2, CirclePause, ClipboardCheck,
-  Code2, Coins, Compass, Cpu, FileSearch, Gauge, MessagesSquare, Repeat, RotateCcw, Search, Shield, Terminal,
+  Code2, Coins, Cpu, FileSearch, Gauge, MessagesSquare, Repeat, RotateCcw, Search, Shield,
   Timer, type LucideIcon,
 } from "lucide-react";
+import { AntigravityLogo, CodexLogo } from "./BrandLogos";
 import type { DashboardState, LiveStatus, Phase, TaskKey } from "../types";
 import { exactTokens, fmtDuration, fmtTokens, phases } from "../utils/format";
 import { ModelUsagePanel } from "./ModelUsagePanel";
@@ -30,7 +31,7 @@ function Elapsed({ live }: { live: LiveStatus }): JSX.Element {
     return () => window.clearInterval(timer);
   }, []);
   const seconds = now / 1000 - (live.started_epoch ?? initialStart);
-  return <span className="elapsed mono"><Timer strokeWidth={1.75} />{fmtDuration(Math.max(0, Math.floor(seconds)))}</span>;
+  return <span className="elapsed"><Timer strokeWidth={1.75} />{fmtDuration(Math.max(0, Math.floor(seconds)))}</span>;
 }
 
 /** 每条路径按数据方向绘制，虚线和亮脉冲都沿该路径运动 */
@@ -49,9 +50,9 @@ function Channel({ path, gradient, active, reverse }: {
   </g>;
 }
 
-/** 中心按钮直达当前任务回放，运行时显示本轮计时，完成后显示累计耗时 */
-function Conduit({ phase, live, duration, replay }: {
-  phase: Phase; live: LiveStatus; duration?: number; replay?: () => void;
+/** 中心按钮直达回放，运行时显示本轮计时，完成后优先展示端到端耗时 */
+function Conduit({ phase, live, wall, coding, replay }: {
+  phase: Phase; live: LiveStatus; wall?: number | null; coding?: number; replay?: () => void;
 }): JSX.Element {
   const id = useId().replace(/:/g, "");
   const { direction, tone } = phases[phase];
@@ -82,10 +83,12 @@ function Conduit({ phase, live, duration, replay }: {
       <Channel path="M162 110 C162 91 258 103 258 55 S162 19 162 0"
         gradient={id + "v"} active={direction === "reverse"} reverse />
     </svg>
-    <button className="hub" title={replay ? "打开当前任务回放" : undefined} disabled={!replay} onClick={replay}>
+    <button className="hub" data-hours={phase === "done" && wall != null && wall >= 3600}
+      title={replay ? "打开当前任务回放" : undefined} disabled={!replay} onClick={replay}>
       <span><Icon strokeWidth={1.75} />{label}</span>
-      {live.running ? <Elapsed key={live.run_id} live={live} /> : duration != null &&
-        <span className="elapsed" title="Codex 累计耗时"><Timer strokeWidth={1.75} />{fmtDuration(duration)}</span>}
+      {live.running ? <Elapsed key={live.run_id} live={live} /> : phase === "done" && wall != null
+        ? <span className="elapsed"><Timer strokeWidth={1.75} />总耗时 {fmtDuration(wall)}</span>
+        : coding != null && <span className="elapsed" title="Codex 累计编码"><Timer strokeWidth={1.75} />{fmtDuration(coding)}</span>}
     </button>
   </div>;
 }
@@ -100,10 +103,10 @@ interface AgentProps {
 
 /** 执行中的命令保持单行，完整内容可在下方终端查看 */
 function Agent({ codex = false, active, status, children }: AgentProps): JSX.Element {
-  const Icon = codex ? Terminal : Compass;
+  const Logo = codex ? CodexLogo : AntigravityLogo;
   return <div className="agent" data-tone={codex ? "green" : "blue"} data-active={active}>
     <div className="agent-heading">
-      <span className="avatar"><Icon strokeWidth={1.75} /></span>
+      <span className="avatar"><Logo /></span>
       <div>
         <h3>{codex ? "Codex CLI" : "Antigravity"}</h3>
         <p>{codex ? "代码实施 · 自动测试" : "架构规划 · 独立审查"}</p>
@@ -112,7 +115,7 @@ function Agent({ codex = false, active, status, children }: AgentProps): JSX.Ele
         {active && <Activity strokeWidth={1.75} />}{active ? "工作中" : "待命"}
       </span>
     </div>
-    <p key={status} className={active && codex ? "agent-description ticker mono" : "agent-description"} title={status}>
+    <p key={status} className={active && codex ? "agent-description ticker" : "agent-description"} title={status}>
       {status}
     </p>
     <div className="agent-meta wrap">{children}</div>
@@ -207,7 +210,8 @@ export function CollaborationStage({ state, resetting, onReset, onReplay }: Stag
           {host && <span><MessagesSquare strokeWidth={1.75} />协作 {host.runs} 轮</span>}
           {task?.antigravity_model && <span><Cpu strokeWidth={1.75} />{task.antigravity_model}</span>}
         </Agent>
-        <Conduit phase={phase} live={live} duration={duration} replay={task ? () => onReplay(task) : undefined} />
+        <Conduit phase={phase} live={live} wall={task?.wall_duration_sec} coding={task?.total_codex_sec ?? duration}
+          replay={task ? () => onReplay(task) : undefined} />
         <Agent codex active={Boolean(live.running)} status={outcome}>
           {model && <span title="模型"><Cpu strokeWidth={1.75} />{model}</span>}
           {effort && <span title="推理强度"><Gauge strokeWidth={1.75} />{effort} · {override ? "本次指定" : "本机默认"}</span>}

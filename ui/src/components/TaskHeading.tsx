@@ -1,10 +1,10 @@
 import type { ReactNode } from "react";
 import {
-  AlertCircle, CheckCircle2, CircleDashed, ClipboardCheck, Code2, FileSearch, Flag,
+  AlertCircle, CheckCircle2, CircleDashed, ClipboardCheck, Clock3, Code2, FileSearch, Flag,
   Folder, GitBranch, Layers3, Repeat, Search, Zap, type LucideIcon,
 } from "lucide-react";
 import type { Phase, TaskRecord } from "../types";
-import { phases } from "../utils/format";
+import { fmtDuration, phases } from "../utils/format";
 import { SessionButton } from "./Feedback";
 
 /** 实时与回放使用相同的阶段名称和颜色 */
@@ -45,6 +45,10 @@ export function TaskHeading({ task, phase, workspace, session, children }: Headi
         {task?.git_branch && <span title={task.git_branch}><GitBranch strokeWidth={1.75} />{task.git_branch}</span>}
         {task?.milestone && <span title={task.milestone}><Flag strokeWidth={1.75} />{task.milestone}</span>}
         {task && <span><Repeat strokeWidth={1.75} />轮次 {task.round_num} / {task.max_rounds}</span>}
+        {task?.wall_duration_sec != null && <span
+          title={`端到端总耗时 ${fmtDuration(task.wall_duration_sec)}\nCodex 累计编码 ${fmtDuration(task.total_codex_sec)}`}>
+          <Clock3 strokeWidth={1.75} />总耗时 {fmtDuration(task.wall_duration_sec)}
+        </span>}
       </div>
       {(sid || children) && <div className="row task-actions">
         {sid && <SessionButton key={sid} id={sid} />}
