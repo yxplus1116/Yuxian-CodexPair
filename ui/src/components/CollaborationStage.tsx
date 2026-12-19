@@ -128,38 +128,38 @@ function badgeTone(phase: Phase, active: boolean, codex: boolean): Tone {
   return "neutral";
 }
 
-/** 待命卡片先说明当前交接状态，再提示下一步 */
+/** 卡片主标题概括交接状态，副文案提示下一步 */
 type StandbyCopy = [title: string, context: string];
 
 /** 终态缺少归档正文时只提示可查看的记录，不推测执行结果 */
 const standbyCopy: Record<Phase, { antigravity: StandbyCopy; codex: StandbyCopy }> = {
   planning: {
     antigravity: ["正在梳理需求与实施范围", "规划进展将同步到本任务时间轴"],
-    codex: ["编码环境已就绪，等待下发施工单", "Antigravity 完成代码摸底后将自动派发明确改动范围与验收标准"],
+    codex: ["编码环境已就绪，等待派单", "Antigravity 完成代码摸底后将自动派发明确改动范围与验收标准"],
   },
   awaiting_approval: {
-    antigravity: ["落地方案已整理完毕，等待你的确认", "确认后将切出独立分支并派发 Codex 开始编码实施"],
-    codex: ["等待确认方案后启动编码实施", "确认后将按既定分支与约束直接编写代码并运行自动化验证"],
+    antigravity: ["落地方案已就绪，等待确认", "确认后将切出独立分支并派发 Codex 开始编码实施"],
+    codex: ["等待方案确认，随即实施", "确认后将按既定分支与约束直接编写代码并运行自动化验证"],
   },
   codex_coding: {
-    antigravity: ["已下发本轮施工单，静候编码完成", "收到代码改动后将自动执行独立审查、构建校验与边界测试"],
+    antigravity: ["已下发施工单，静候编码", "收到代码改动后将自动执行独立审查、构建校验与边界测试"],
     codex: ["正在准备本轮编码", "本机进程启动后，这里将同步编码进度"],
   },
   codex_fixing: {
-    antigravity: ["已反馈审查定位，静候修复回传", "修复完成后将立即执行回归复验，确认全部问题闭环"],
+    antigravity: ["已反馈审查意见，静候修复", "修复完成后将立即执行回归复验，确认全部问题闭环"],
     codex: ["正在准备本轮修复", "本机进程启动后，这里将同步修复进度"],
   },
   reviewing: {
     antigravity: ["本轮改动已送审", "独立审查结果将同步到本任务时间轴"],
-    codex: ["本轮代码改动已完整回传，等待独立审查", "Antigravity 正在核验 Diff 与测试结果，如有问题将自动续跑修复"],
+    codex: ["改动已回传，等待独立审查", "Antigravity 正在核验 Diff 与测试结果，如有问题将自动续跑修复"],
   },
   idle: {
     antigravity: ["架构规划与独立审查已就绪", "在对话中输入 /codex-pair 描述需求，即可启动双代理协作"],
-    codex: ["本机 Codex 编码引擎已就绪", "等待接收任务施工单，执行期间将实时同步改动文件与进度"],
+    codex: ["本机 Codex 引擎已就绪", "等待接收任务施工单，执行期间将实时同步改动文件与进度"],
   },
   blocked: {
-    antigravity: ["协作已暂停，等待处理阻塞项", "请查看时间轴中的最近记录，确认恢复协作所需的条件"],
-    codex: ["本轮编码已暂停，等待处理阻塞项", "解除外部限制或调整方案后，可原地续跑恢复上下文"],
+    antigravity: ["协作已暂停，等待处理", "请查看时间轴中的最近记录，确认恢复协作所需的条件"],
+    codex: ["编码已暂停，等待处理", "解除外部限制或调整方案后，可原地续跑恢复上下文"],
   },
   done: {
     antigravity: ["本次协作已结束", "可在任务回放中查看审查与验收记录"],
@@ -169,7 +169,7 @@ const standbyCopy: Record<Phase, { antigravity: StandbyCopy; codex: StandbyCopy 
 
 /** 蓝图校验与终端脉冲分别标识两侧职责，颜色继承卡片主题 */
 function StandbyGraphic({ codex }: { codex: boolean }): JSX.Element {
-  return <svg className="standby-graphic" width="64" height="52" viewBox="0 0 64 52" aria-hidden="true"
+  return <svg className="standby-graphic" width="56" height="46" viewBox="0 0 64 52" aria-hidden="true"
     fill="none" stroke="var(--accent)" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
     <path stroke="var(--border)" strokeWidth="1" d="M2 10h60M2 26h60M2 42h60M8 3v46M32 3v46M56 3v46" />
     {codex ? <>
@@ -247,7 +247,7 @@ function ClampedText({ text }: { text: string }): JSX.Element {
     : <div className="agent-activity">{paragraph}</div>;
 }
 
-/** 工作进度和真实摘要独占正文区域，仅在待命时补充交接说明与插图 */
+/** 工作进度和真实摘要独占正文区域，非活动且无正文时显示交接说明与插图 */
 function Agent({ codex = false, active, phase, label, description, children }: AgentProps): JSX.Element {
   const Logo = codex ? CodexLogo : AntigravityLogo;
   const standby = !active && !description;
@@ -263,7 +263,7 @@ function Agent({ codex = false, active, phase, label, description, children }: A
       </span>
     </div>
     {standby ? <div className="agent-activity" data-standby="true">
-      <div className="standby-copy"><p>{title}</p><span>{context}</span></div>
+      <div className="standby-copy"><p title={title}>{title}</p><span>{context}</span></div>
       <StandbyGraphic codex={codex} />
     </div> : description && <ClampedText text={description} />}
   </div>;
@@ -282,7 +282,7 @@ export interface StageProps {
   onReplay: (task: TaskKey) => void;
 }
 
-/** 仅展示当前阶段的工作内容，待确认时保留多行方案，空字符串交由待命卡片处理 */
+/** 规划和审查只展示对应的宿主事件，避免将派单或返修指令当作进度 */
 function hostActivity(phase: Phase, task: DashboardState["active_task"], active: boolean): string {
   if (phase === "done" || phase === "blocked") return readableSummary(task?.summary);
   if (phase === "awaiting_approval") {
@@ -290,9 +290,10 @@ function hostActivity(phase: Phase, task: DashboardState["active_task"], active:
     return [task?.summary, plan?.detail].map(readableSummary).find(text => text.includes("\n")) ?? "";
   }
   if (!active) return "";
-  const latest = task?.events.slice().reverse().find(item => item.actor === "antigravity");
+  const kind = phase === "planning" ? "plan" : "review";
+  const latest = task?.events.slice().reverse().find(item => item.actor === "antigravity" && item.kind === kind);
   return readableSummary(latest?.detail) || readableSummary(latest?.title)
-    || (phase === "planning" ? "分析代码库，梳理需求与实施范围" : "独立审查代码改动与测试结果");
+    || (phase === "planning" ? "正在分析代码库，梳理需求与实施范围" : "正在独立审查本轮改动与测试结果");
 }
 
 /** 任务头部、交接状态与当前活动共用实时快照 */

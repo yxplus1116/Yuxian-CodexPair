@@ -559,12 +559,13 @@ body:has(.modal-shade[data-state="closing"]) #root { pointer-events: none; }
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden;
 }
 .agent-activity[data-standby="true"] {
-  display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 10px; align-items: center; align-self: center;
+  display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px; align-items: center; align-self: center;
 }
 .standby-copy { display: grid; gap: 4px; text-wrap: pretty; }
+.standby-copy p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .standby-copy span { font-size: 12px; line-height: 1.55; color: var(--muted); }
 .standby-graphic { opacity: .72; }
-@container agent (width < 240px) {
+@container agent (width < 260px) {
   .agent-activity[data-standby="true"] { grid-template-columns: minmax(0,1fr); }
   .standby-graphic { display: none; }
 }
