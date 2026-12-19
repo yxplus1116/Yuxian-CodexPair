@@ -3,7 +3,8 @@ import { createPortal } from "react-dom";
 import { ListTree } from "lucide-react";
 import type { TimelineEvent } from "../types";
 import { useOverlay } from "../useOverlay";
-import { actorTones, fmtDuration, fmtShortTime, formatDurationInText, type Tone } from "../utils/format";
+import { fmtDuration, fmtShortTime, formatDurationInText, type Tone } from "../utils/format";
+import { timelineActor } from "./timelineActors";
 
 /** 事件保持归档顺序，选择后由所在视图负责切换页签和定位 */
 interface OverviewProps {
@@ -11,10 +12,10 @@ interface OverviewProps {
   onSelectEvent: (id: string) => void;
 }
 
-/** 失败与验收优先显示结果色，其他步骤沿用参与者色 */
-function stepTone(event: TimelineEvent): Tone {
+/** 结果色仅标记失败或验收，不改变参与者名称的颜色 */
+function stepResult(event: TimelineEvent): Tone | undefined {
   if (event.kind === "blocked" || (event.exit_code != null && event.exit_code !== 0)) return "red";
-  return event.kind === "completed" ? "green" : actorTones[event.actor];
+  if (event.kind === "completed") return "green";
 }
 
 /** 保持浮层与触发器相邻，空间不足时优先向上展开，仅列表内部滚动 */
@@ -146,16 +147,20 @@ export function TimelineOverviewTrigger({ events, onSelectEvent }: OverviewProps
         onKeyDown={navigate} onAnimationEnd={onAnimationEnd}>
         <header className="group"><strong>流程总览</strong><span className="muted">共 {events.length} 步</span></header>
         <ol ref={list}>
-          {events.map((event, index) => {
+          {events.map(event => {
             const title = formatDurationInText(event.title);
-            return <li key={event.event_id} data-tone={stepTone(event)}>
+            const { shortName, icon: Icon, tone } = timelineActor(event.actor);
+            const time = fmtShortTime(event.timestamp);
+            return <li key={event.event_id} data-tone={tone}>
               <button type="button" title={title} tabIndex={open ? 0 : -1} onMouseDown={e => e.preventDefault()}
                 onClick={() => { dismiss(); onSelectEvent(event.event_id); }}>
-                <i aria-hidden="true" />
-                <span className="step-index">{index + 1}</span>
+                <span className="step-icon" data-tone={stepResult(event)} aria-hidden="true"><Icon strokeWidth={1.75} /></span>
+                <span className="step-actor">{shortName}</span>
                 <span className="step-title">{title}</span>
-                <span className="step-time">{event.duration_sec != null
-                  ? fmtDuration(event.duration_sec) : fmtShortTime(event.timestamp)}</span>
+                <span className="step-time" title={time}>{event.duration_sec != null
+                  ? fmtDuration(event.duration_sec) : <time dateTime={event.timestamp}>
+                    <span>{time.slice(0, -8)}</span>{time.slice(-8)}
+                  </time>}</span>
               </button>
             </li>;
           })}

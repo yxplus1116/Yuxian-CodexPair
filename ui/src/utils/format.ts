@@ -1,12 +1,7 @@
-import type { Phase, TimelineEvent, TokenUsage } from "../types";
+import type { Phase, TokenUsage } from "../types";
 
 /** 同一语义色用于徽标、节点及时间轴 */
 export type Tone = "blue" | "green" | "amber" | "red" | "neutral";
-
-/** 流程总览与时间轴正文使用相同的参与者颜色 */
-export const actorTones: Record<TimelineEvent["actor"], Tone> = {
-  antigravity: "blue", codex: "green", user: "amber", system: "neutral", idle: "neutral",
-};
 
 /** 阶段名称与语义色用于任务头部，方向表示协作交接 */
 interface PhaseMeta {
@@ -48,6 +43,33 @@ export function formatDurationInText(text: string): string {
   return text.replace(/(^|[^\w.])(\d+(?:\.\d+)?)s\b/g,
     (match: string, prefix: string, seconds: string): string =>
       Number(seconds) < 60 && !seconds.includes(".") ? match : prefix + fmtDuration(Number(seconds)));
+}
+
+/** 卡片只摘取前四行可读正文，跳过表格和代码块。完整 Markdown 留在时间轴 */
+export function readableSummary(raw?: string | null): string {
+  if (!raw) return "";
+  const lines: string[] = [];
+  let fence = "";
+  for (const source of raw.split(/\r?\n/)) {
+    const line = source.trim();
+    if (fence) {
+      if (line.startsWith(fence)) fence = "";
+      continue;
+    }
+    if (line.startsWith("```") || line.startsWith("~~~")) {
+      fence = line.slice(0, 3);
+      continue;
+    }
+    if (!line || line.startsWith("|") || /^(?:-{3,}|\*{3,}|_{3,})$/.test(line)) continue;
+    const text = line
+      .replace(/^(?:#{1,6}|[-*+>]|\d+[.)])\s+/, "")
+      .replace(/\*\*|__|`/g, "")
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+      .trim();
+    if (text) lines.push(text);
+    if (lines.length === 4) break;
+  }
+  return lines.join("\n");
 }
 
 /** 计费摘要沿用十进制单位，缺测不显示为零 */

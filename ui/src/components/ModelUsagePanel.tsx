@@ -2,7 +2,7 @@ import { AntigravityLogo, CodexLogo } from "./BrandLogos";
 import type { ModelUsage } from "../types";
 import { exactTokens, fmtDuration, fmtTokens, usageTitle } from "../utils/format";
 
-/** 实时卡片已有头像，历史详情在摘要前补充同一身份标志 */
+/** 实时卡片显示轻量行内参数，历史详情保留独立标志与强度标签 */
 interface CodexSpecsProps {
   rows: ModelUsage[];
   model?: string | null;
@@ -23,7 +23,7 @@ export function CodexSpecs({ rows, model, effort, withLogo }: CodexSpecsProps): 
   return <div className="codex-specs">
     {withLogo && <CodexLogo />}
     {name && <span className="spec-model" title={name}>{name}</span>}
-    {level && <span className="chip" title={level}>{level}</span>}
+    {level && <span className={withLogo ? "chip" : "spec-effort"} title={level}>{level}</span>}
     {measured.length > 0 && <span className="spec-tokens" title={title}>Token <strong>{fmtTokens(billable)}</strong></span>}
   </div>;
 }

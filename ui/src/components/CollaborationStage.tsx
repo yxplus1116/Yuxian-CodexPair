@@ -5,7 +5,7 @@ import {
 } from "lucide-react";
 import { AntigravityLogo, CodexLogo } from "./BrandLogos";
 import type { DashboardState, LiveStatus, Phase, TaskKey } from "../types";
-import { fmtDuration, phases } from "../utils/format";
+import { fmtDuration, phases, readableSummary } from "../utils/format";
 import { CodexSpecs } from "./ModelUsagePanel";
 import { TaskHeading } from "./TaskHeading";
 
@@ -100,22 +100,20 @@ interface AgentProps {
   children?: ReactNode;
 }
 
-/** 状态固定在右上角，当前工作最多展示两行，悬停可读完整摘要 */
+/** 状态固定在右上角，卡片正文在窄栏折行，悬停可读完整摘要 */
 function Agent({ codex = false, active, status, children }: AgentProps): JSX.Element {
   const Logo = codex ? CodexLogo : AntigravityLogo;
   return <div className="agent" data-tone={codex ? "green" : "blue"} data-active={active}>
     <div className="agent-heading">
-      <span className="avatar"><Logo /></span>
-      <div className="agent-identity">
-        <h3>{codex ? "Codex CLI" : "Antigravity"}</h3>
-        {children}
-      </div>
+      <Logo />
+      <h3>{codex ? "Codex CLI" : "Antigravity"}</h3>
+      {children}
       <span className="badge" data-tone={active ? (codex ? "green" : "blue") : "neutral"}>
         {active ? "工作中" : "待命"}
       </span>
     </div>
     <div className="agent-activity" title={status}>
-      <p key={status} className={active && codex ? "ticker" : undefined}>{status}</p>
+      <p>{status}</p>
     </div>
   </div>;
 }
@@ -154,14 +152,14 @@ export interface StageProps {
 /** 按交接阶段选取最近的实际工作，空归档沿用阶段说明 */
 function activities(phase: Phase, live: LiveStatus, task: DashboardState["active_task"], report?: string | null): [string, string] {
   const [planning, coding] = agentDescriptions(phase, live);
-  let hostAction: string | undefined;
+  let hostAction = "";
   if (phase === "done" || phase === "blocked") {
-    hostAction = task?.summary.trim();
+    hostAction = readableSummary(task?.summary);
   } else if (phase === "planning" || phase === "reviewing" || phase === "awaiting_approval") {
-    hostAction = task?.events.slice().reverse().find(item => item.actor === "antigravity" && item.title.trim())?.title;
+    const latest = task?.events.slice().reverse().find(item => item.actor === "antigravity");
+    hostAction = readableSummary(latest?.detail) || readableSummary(latest?.title);
   }
-  const headline = report?.trim().split("\n", 1)[0].replace(/^[#* ]+|[* ]+$/g, "");
-  const action = live.running ? live.last_action.trim() : phase === "done" && headline;
+  const action = live.running ? live.last_action.trim() : phase === "done" && readableSummary(report);
   return [hostAction || planning, action || coding];
 }
 
@@ -189,7 +187,7 @@ export function CollaborationStage({ state, resetting, onReset, onReplay }: Stag
       </TaskHeading>
       <div className="arena">
         <Agent active={planningActive} status={planning}>
-          {task?.antigravity_model && <span className="chip spec-model" title={task.antigravity_model}>{task.antigravity_model}</span>}
+          {task?.antigravity_model && <span className="spec-model" title={task.antigravity_model}>{task.antigravity_model}</span>}
         </Agent>
         <Conduit phase={phase} live={live} wall={task?.wall_duration_sec} coding={task?.total_codex_sec ?? duration}
           replay={task ? () => onReplay(task) : undefined} />

@@ -14,9 +14,11 @@ from unittest.mock import patch
 SERVER = Path(__file__).resolve().parent
 BRIDGE = SERVER.parent / "skills" / "codex-pair" / "scripts" / "codex_bridge.py"
 sys.path.insert(0, str(SERVER))
+sys.path.insert(0, str(BRIDGE.parent))
 
 import pair_store as store
 import git_diff
+from codex_bridge import _extract_live_hint
 
 
 BANNER = """OpenAI Codex v1.2.3
@@ -101,6 +103,88 @@ class OutputTests(Sandbox):
         for value, expected in [(0, "0s"), (28.5, "28.5s"), (60, "1m 0s"), (1402.7, "23m 23s"),
                                 (3600, "1h 00m 00s"), (3665, "1h 01m 05s")]:
             self.assertEqual(store.format_duration(value), expected)
+
+
+class LiveHintTests(unittest.TestCase):
+    """Exercise the line translator without spawning a shell or reading an actual workspace."""
+
+    def test_patch_target_basename(self):
+        examples = {
+            "diff --git a/old.ts b/src/TimelineOverview.tsx": "正在修改 TimelineOverview.tsx",
+            'diff --git "a/old name" "b/新目录/new name.ts"': "正在修改 new name.ts",
+            "*** Update File: /repo/ui/src/styles/app.css": "正在修改 app.css",
+            "*** Add File: docs/使用说明.md": "正在新增 使用说明.md",
+            "*** Delete File: old file.txt": "正在删除 old file.txt",
+            "apply patch": "正在应用代码补丁",
+            "apply_patch <<'PATCH'": "正在应用代码补丁",
+        }
+        for line, expected in examples.items():
+            with self.subTest(line=line):
+                self.assertEqual(_extract_live_hint(line), expected)
+
+    def test_shell_wrappers_and_direct_commands(self):
+        examples = {
+            "正在运行 TypeScript 类型检查": ("npx tsc --noEmit", "npm run typecheck", "cd ui && npm run typecheck && npm run build"),
+            "正在构建项目产物": ("npm run build", "esbuild index.ts", "vite build", "npx webpack", "node build.mjs"),
+            "正在运行自动化测试": ("python3 -m unittest discover -s server", "pytest -q", "vitest run", "jest",
+                               "npm test", "cargo test", "go test ./...", "PYTHONDONTWRITEBYTECODE=1 python3 -m unittest"),
+            "正在运行代码规范检查": ("npx eslint src", "ruff check .", "flake8", "mypy server", "npm run lint"),
+            "正在检查 Git 改动状态": ("git status --short", "git diff --stat", "git log -1", "git -C src status"),
+            "正在查阅项目代码": ("rg hello ui/src", "grep -n title file", "find . -type f", "ls -la", "sed -n 1,4p file",
+                            "nl -ba file", "head -5 file", "tail -n 10 file", "cat src/index.ts"),
+            "正在执行验证脚本": ("python3 check.py", "node verify.js"),
+        }
+        for expected, commands in examples.items():
+            for command in commands:
+                for line in (command, f"/bin/zsh -lc '{command}' in /workspace", f'/bin/bash -lc "{command}"'):
+                    with self.subTest(line=line):
+                        self.assertEqual(_extract_live_hint(line), expected)
+        self.assertEqual(_extract_live_hint("/bin/zsh -lc 'pwd'"), "正在执行终端命令")
+        self.assertEqual(_extract_live_hint("/bin/date"), "正在执行终端命令")
+
+    def test_terminal_noise_does_not_replace_progress(self):
+        noise = (
+            "", "   ", "--------", "codex", "exec", "user", "thinking", "tokens used", "succeeded in 1.2s:",
+            "exited 1 in 32ms:", "123", "1,529,601", "| 文件 | 结果 |", "|---|---|", "---", "===",
+            "@@ -1,3 +1,4 @@", "+++ b/index.ts", "--- a/index.ts", "+", "-", "+added", "-removed",
+            "- const value = 1", "*** Begin Patch", "*** End Patch", "index 3ec9..23acf 100644", "```tsx",
+            "{", "}", "[", "]", '{"key": 1}', "<p>raw</p>", "import os", "export default fn", "const foo = 1",
+            "function run()", "return value", "def foo():", "class Example:", "set -euo pipefail",
+            "cat > /tmp/example <<'EOF'", "EOF", "PY", "PATCH", "NODE", "ui/src/index.ts", "/workspace/file", "--version",
+            "some-file.ts", "src/a.ts src/b.ts", "model: z.string().nullish(),", "token_count: 23",
+            "-    removed_code()", "test_demo (server.Tests.test_demo) ... ok", "???", "检查" * 61, *BANNER.splitlines(),
+        )
+        for line in noise:
+            with self.subTest(line=line):
+                self.assertIsNone(_extract_live_hint(line))
+
+    def test_commands_distinguish_tools_from_arguments(self):
+        for line, expected in (
+            ('/bin/zsh -lc "cd ui && rg \'npm test\' src" in /repo', "正在查阅项目代码"),
+            ("cat build.mjs", "正在查阅项目代码"),
+            ("git diff -- build.mjs", "正在检查 Git 改动状态"),
+            ("exec /bin/zsh -lc 'pwd' in /workspace/node", "正在执行终端命令"),
+            ("$ npm run build", "正在构建项目产物"),
+            ("npm run typecheck && npm run build && git status", "正在运行 TypeScript 类型检查"),
+            ("/bin/zsh -lc 'pwd; git log -1'", "正在检查 Git 改动状态"),
+            ("/bin/bash -lc '/usr/bin/env python3 -m pytest'", "正在运行自动化测试"),
+            ("/bin/bash -lc 'set -euo pipefail; node build.mjs'", "正在构建项目产物"),
+            ("正在检查 git diff 的结果", "正在检查 git diff 的结果"),
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(_extract_live_hint(line), expected)
+
+    def test_concise_prose_and_markdown(self):
+        for line, expected in (
+            (" 正在检查界面布局。 ", "正在检查界面布局。"),
+            ("### **检查侧栏**", "检查侧栏"),
+            ("- 已验证 __时间轴__ 跳转", "已验证 时间轴 跳转"),
+            ("正在检查 `TimelineList.tsx` 里的排序逻辑", "正在检查 TimelineList.tsx 里的排序逻辑"),
+            ("Reviewing the current implementation.", "Reviewing the current implementation."),
+            ("进度" * 60, "进度" * 60),
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(_extract_live_hint(line), expected)
 
 
 class TaskTimingTests(Sandbox):
