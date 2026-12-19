@@ -476,7 +476,8 @@ body:has(.modal-shade[data-state="closing"]) #root { pointer-events: none; }
 /* 双通道交接与工作状态共用参与者语义色 */
 .arena {
   display: grid;
-  grid-template-columns: minmax(0,1fr) clamp(180px, 22%, 300px) minmax(0,1fr);
+  container: arena / inline-size;
+  grid-template-columns: minmax(0,1fr) clamp(144px, 20%, 260px) minmax(0,1fr);
   align-items: stretch;
   padding: 12px var(--pad);
   border-top: 1px solid var(--rule);
@@ -511,16 +512,16 @@ body:has(.modal-shade[data-state="closing"]) #root { pointer-events: none; }
   .agent[data-active="true"] { background: var(--surface); border-color: var(--line); animation: none; }
 }
 .agent-heading {
-  display: grid; grid-template-columns: 32px auto minmax(0,1fr) auto;
-  align-items: center; gap: 4px 7px; min-width: 0;
+  display: grid; grid-template-columns: 28px auto minmax(0,1fr) auto;
+  align-items: center; gap: 4px 6px; min-width: 0;
 }
 .agent-heading h3 { font-size: 14px; letter-spacing: -.015em; white-space: nowrap; }
 .agent-heading .badge { grid-column: 4; grid-row: 1; white-space: nowrap; }
 .agent-heading .spin { stroke-width: 2; }
-.avatar { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 9px; background: var(--tint); }
+.avatar { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; background: var(--tint); }
 .brand-logo { width: 18px; height: 18px; color: var(--ink); }
-.agent-heading .brand-logo { width: 22px; height: 22px; }
-.agent-heading .codex-logo { width: 20px; height: 20px; }
+.agent-heading .brand-logo { width: 19px; height: 19px; }
+.agent-heading .codex-logo { width: 18px; height: 18px; }
 .actor-node .brand-logo { width: 19px; height: 19px; }
 .actor-node .codex-logo { width: 17px; height: 17px; }
 .codex-specs { display: flex; align-items: center; min-width: 0; gap: var(--spec-gap, 6px); font-size: 12px; color: var(--text); }
@@ -574,22 +575,28 @@ body:has(.modal-shade[data-state="closing"]) #root { pointer-events: none; }
   .agent-heading { column-gap: 5px; --spec-gap: 4px; }
   .agent-heading .badge { padding-inline: 5px; }
 }
-@container agent (245px < width <= 280px) {
-  .agent-heading { column-gap: 4px; --spec-gap: 2px; }
-  .agent-heading .model-info { width: 20px; }
+@container agent (max-width: 280px) {
+  .agent-heading { grid-template-columns: 26px auto minmax(0,1fr) auto; column-gap: 4px; --spec-gap: 2px; }
+  .avatar { width: 26px; height: 26px; border-radius: 7px; }
+  .agent-heading .model-info { width: 20px; height: 20px; }
+  .agent-heading .badge { padding: 2px 6px; }
 }
-@container agent (max-width: 245px) {
-  .agent-heading > :is(.codex-specs,.spec-model) { grid-column: 2/-1; grid-row: 2; }
+@container agent (max-width: 185px) {
+  .agent-heading > :is(.codex-specs,.spec-model) { grid-column: 1/-1; grid-row: 2; }
 }
-@container agent (max-width: 235px) {
-  .agent-heading > :is(.codex-specs,.spec-model) { grid-column: 1/-1; }
-}
-@container agent (max-width: 195px) {
-  .agent-heading { grid-template-columns: 32px minmax(0,1fr); }
+@container agent (max-width: 165px) {
+  .agent-heading { grid-template-columns: 26px minmax(0,1fr); }
   .agent-heading .badge { grid-column: 2; grid-row: 2; justify-self: start; }
   .agent-heading > :is(.codex-specs,.spec-model) { grid-row: 3; }
 }
+/* 卡片不能查询自身来调整内边距。紧凑卡片外宽约 306px，横排时每张占可用宽度的 40% */
+@container arena (max-width: 306px) {
+  .agent { padding: 11px 12px; }
+}
 @media (min-width: 680px) {
+  @container arena (max-width: 765px) {
+    .agent { padding: 11px 12px; }
+  }
   .conduit { min-height: 98px; }
 }
 .conduit { display: grid; place-items: center; min-width: 0; position: relative; }
