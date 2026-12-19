@@ -14,13 +14,13 @@
   --blue: #2563eb;
   --green: #059669;
   --amber: #d97706;
-  --red: #dc2626;
+  --red: #d43151;
   --shadow: 0 1px 2px rgba(15, 23, 42, .035), 0 4px 16px rgba(15, 23, 42, .025);
   --card: 12px;
   --control: 8px;
-  --gutter: clamp(12px, 2.5vw, 32px);
-  --pad: clamp(16px, 2vw, 24px);
-  --width: 1240px;
+  --gutter: clamp(10px, 1.7vw, 24px);
+  --pad: clamp(12px, 1.4vw, 18px);
+  --width: 1440px;
 }
 
 :root[data-theme="dark"] {
@@ -36,7 +36,7 @@
   --blue: #60a5fa;
   --green: #34d399;
   --amber: #fbbf24;
-  --red: #f87171;
+  --red: #fb8298;
   --shadow: 0 2px 12px rgba(0, 0, 0, .12);
 }
 

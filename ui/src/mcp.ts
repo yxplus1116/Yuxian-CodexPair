@@ -1,6 +1,9 @@
 import { App, applyDocumentTheme, applyHostStyleVariables, type McpUiHostContext } from "@modelcontextprotocol/ext-apps/app-with-deps";
 import { z } from "zod";
-import { artifactSchema, dashboardSchema, taskSchema, type Artifact, type DashboardState, type TaskKey, type TaskRecord } from "./types";
+import {
+  artifactSchema, dashboardSchema, diffRequest, diffSchema, taskSchema,
+  type Artifact, type DashboardState, type DiffRequest, type FileDiff, type TaskKey, type TaskRecord,
+} from "./types";
 
 /** 打包入口已包含 Protocol 运行时，独立发行的声明缺少其继承的宿主请求签名 */
 const paneResult = z.object({ isError: z.boolean().optional() });
@@ -16,7 +19,7 @@ declare module "@modelcontextprotocol/ext-apps/app-with-deps" {
 }
 
 /** 面板复用同一 MCP 连接，禁用未使用的 WebMCP 工具发现 */
-export const host = new App({ name: "Codex Pair", version: "2.0.0" }, {}, { webMcpBridge: false });
+export const host = new App({ name: "Codex Pair", version: "3.0.0" }, {}, { webMcpBridge: false });
 
 /** 宿主只发送变化的字段，缺省时保留既有主题 */
 export function applyTheme(context?: McpUiHostContext): void {
@@ -59,6 +62,17 @@ export async function getTask({ workspace_key, task_id }: TaskKey): Promise<Task
     name: "codex_pair_get_task_detail", arguments: { workspace_key, task_id },
   });
   return readResult(result, z.object({ task: taskSchema })).task;
+}
+
+/** 只读取指定任务或轮次的单个文件，防止路径错配后展示其他文件 */
+export async function getFileDiff(request: DiffRequest): Promise<FileDiff> {
+  const args = diffRequest.parse(request);
+  const result: unknown = await host.callServerTool({
+    name: "codex_pair_get_file_diff", arguments: args,
+  }, { timeout: 15000 });
+  const diff = readResult(result, diffSchema);
+  if (diff.file_path !== args.file_path) throw new Error("文件路径与请求不一致");
+  return diff;
 }
 
 /** 读取存档时采用服务端允许的最大长度，并保留截断标志 */

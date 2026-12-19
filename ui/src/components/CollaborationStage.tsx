@@ -1,11 +1,12 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import {
   Activity, AlertCircle, ArrowLeft, ArrowRight, CheckCircle2, CirclePause, ClipboardCheck,
-  Code2, Compass, Cpu, FileSearch, Gauge, Repeat, RotateCcw, Search, Shield, Terminal,
+  Code2, Coins, Compass, Cpu, FileSearch, Gauge, MessagesSquare, Repeat, RotateCcw, Search, Shield, Terminal,
   Timer, type LucideIcon,
 } from "lucide-react";
 import type { DashboardState, LiveStatus, Phase, TaskKey } from "../types";
-import { fmtClock, phases } from "../utils/format";
+import { exactTokens, fmtDuration, fmtTokens, phases } from "../utils/format";
+import { ModelUsagePanel } from "./ModelUsagePanel";
 import { TaskHeading } from "./TaskHeading";
 
 /** 流向与步骤由同一阶段决定，审批中不传输信号 */
@@ -15,7 +16,7 @@ const signals: Record<Phase, { icon: LucideIcon; label: string }> = {
   codex_coding: { icon: ArrowRight, label: "派发编码" },
   codex_fixing: { icon: Repeat, label: "返工修复" },
   reviewing: { icon: ArrowLeft, label: "回传审查" },
-  done: { icon: CheckCircle2, label: "协作完成" },
+  done: { icon: CheckCircle2, label: "协作闭环" },
   blocked: { icon: AlertCircle, label: "等待介入" },
   idle: { icon: CirclePause, label: "已停止" },
 };
@@ -29,64 +30,93 @@ function Elapsed({ live }: { live: LiveStatus }): JSX.Element {
     return () => window.clearInterval(timer);
   }, []);
   const seconds = now / 1000 - (live.started_epoch ?? initialStart);
-  return <span className="elapsed mono"><Timer strokeWidth={1.75} />{fmtClock(seconds)}</span>;
+  return <span className="elapsed mono"><Timer strokeWidth={1.75} />{fmtDuration(Math.max(0, Math.floor(seconds)))}</span>;
 }
 
-/** 百分比几何保留圆形端点，反向审查时同时反转虚线和信号点 */
-function Conduit({ phase, live }: { phase: Phase; live: LiveStatus }): JSX.Element {
+/** 每条路径按数据方向绘制，虚线和亮脉冲都沿该路径运动 */
+function Channel({ path, gradient, active, reverse }: {
+  path: string; gradient: string; active: boolean; reverse: boolean;
+}): JSX.Element {
+  return <g className="channel" data-active={active} stroke={`url(#${gradient})`}>
+    <path className="wire-glow" d={path} />
+    <path className="wire" d={path} />
+    {active && <>
+      <path d={path} className="signal" />
+      <path d={path} className="packet" pathLength="100" />
+    </>}
+    <path className="arrowhead wide-arrow" d={reverse ? "M144 91l-6 5 6 5" : "M136 9l6 5-6 5"} />
+    <path className="arrowhead narrow-arrow" d={reverse ? "M252 59l6-8 6 8" : "M16 51l6 8 6-8"} />
+  </g>;
+}
+
+/** 中心按钮直达当前任务回放，运行时显示本轮计时，完成后显示累计耗时 */
+function Conduit({ phase, live, duration, replay }: {
+  phase: Phase; live: LiveStatus; duration?: number; replay?: () => void;
+}): JSX.Element {
+  const id = useId().replace(/:/g, "");
   const { direction, tone } = phases[phase];
   const { label, icon: Icon } = signals[phase];
-  return (
-    <div className="conduit" data-tone={tone} data-direction={direction}>
-      <span className="signal-label"><Icon strokeWidth={1.75} />{label}</span>
-      <svg className="track" height="20" width="100%" fill="none" aria-hidden="true">
-        <line x1="0" x2="100%" y1="10" y2="10" stroke="currentColor" strokeWidth="2" opacity=".22" />
-        <line className="signal-line" x1="0" x2="100%" y1="10" y2="10" stroke="currentColor" strokeWidth="2" />
-        <circle cx="0" cy="10" r="4" />
-        <circle cx="100%" cy="10" r="4" />
-        {direction !== "still" && <g className="pulse">
-          <circle cx="0" cy="10" r="8" fill="currentColor" opacity=".18" />
-          <circle cx="0" cy="10" r="4" fill="currentColor" />
-        </g>}
-      </svg>
-      {live.running && <Elapsed key={live.run_id} live={live} />}
-    </div>
-  );
+  return <div className="conduit" data-tone={tone} data-done={phase === "done"}>
+    <svg className="channels" viewBox="0 0 280 110" preserveAspectRatio="none" fill="none" aria-hidden="true">
+      <defs>
+        <linearGradient id={id} x1="0" x2="280" gradientUnits="userSpaceOnUse">
+          <stop stopColor="var(--blue)" /><stop offset="1" stopColor="var(--green)" />
+        </linearGradient>
+      </defs>
+      <Channel path="M0 43 C48 43 46 14 94 14 H186 C234 14 232 43 280 43"
+        gradient={id} active={direction === "forward"} reverse={false} />
+      <Channel path="M280 67 C232 67 234 96 186 96 H94 C46 96 48 67 0 67"
+        gradient={id} active={direction === "reverse"} reverse />
+      {[0, 280].map(x => <g key={x} stroke={x ? "var(--green)" : "var(--blue)"} fill="var(--surface)" strokeWidth={1.75}>
+        <circle cx={x} cy="43" r="3" /><circle cx={x} cy="67" r="3" />
+      </g>)}
+    </svg>
+    <svg className="vertical-channels" viewBox="0 0 280 110" preserveAspectRatio="none" fill="none" aria-hidden="true">
+      <defs>
+        <linearGradient id={id + "v"} x1="0" x2="0" y1="0" y2="110" gradientUnits="userSpaceOnUse">
+          <stop stopColor="var(--blue)" /><stop offset="1" stopColor="var(--green)" />
+        </linearGradient>
+      </defs>
+      <Channel path="M118 0 C118 19 22 7 22 55 S118 91 118 110"
+        gradient={id + "v"} active={direction === "forward"} reverse={false} />
+      <Channel path="M162 110 C162 91 258 103 258 55 S162 19 162 0"
+        gradient={id + "v"} active={direction === "reverse"} reverse />
+    </svg>
+    <button className="hub" title={replay ? "打开当前任务回放" : undefined} disabled={!replay} onClick={replay}>
+      <span><Icon strokeWidth={1.75} />{label}</span>
+      {live.running ? <Elapsed key={live.run_id} live={live} /> : duration != null &&
+        <span className="elapsed" title="Codex 累计耗时"><Timer strokeWidth={1.75} />{fmtDuration(duration)}</span>}
+    </button>
+  </div>;
 }
 
-/** 代理状态由当前执行者和流程终态共同决定 */
+/** 两侧由同一阶段控制活动状态，底部各自展示任务计量与配置 */
 interface AgentProps {
   codex?: boolean;
   active: boolean;
   status: string;
-  live?: LiveStatus;
+  children: ReactNode;
 }
 
-/** 模型、推理强度和沙箱仅在数据可用时展示 */
-function Agent({ codex = false, active, status, live }: AgentProps): JSX.Element {
+/** 执行中的命令保持单行，完整内容可在下方终端查看 */
+function Agent({ codex = false, active, status, children }: AgentProps): JSX.Element {
   const Icon = codex ? Terminal : Compass;
-  return (
-    <div className="agent" data-tone={codex ? "green" : "blue"} data-active={active}>
-      <div className="agent-body">
-        <div className="agent-heading">
-          <span className="avatar"><Icon strokeWidth={1.75} /></span>
-          <div>
-            <h3>{codex ? "Codex CLI" : "Antigravity"}</h3>
-            <p>{codex ? "代码实施 · 自动测试" : "架构规划 · 独立审查"}</p>
-          </div>
-          <span className="badge" data-tone={active ? (codex ? "green" : "blue") : "neutral"}>
-            {active && <Activity strokeWidth={1.75} />}{active ? "工作中" : "待命"}
-          </span>
-        </div>
-        <p className="agent-description" title={status}>{status}</p>
+  return <div className="agent" data-tone={codex ? "green" : "blue"} data-active={active}>
+    <div className="agent-heading">
+      <span className="avatar"><Icon strokeWidth={1.75} /></span>
+      <div>
+        <h3>{codex ? "Codex CLI" : "Antigravity"}</h3>
+        <p>{codex ? "代码实施 · 自动测试" : "架构规划 · 独立审查"}</p>
       </div>
-      {codex && live && (live.model || live.effort || live.sandbox) && <div className="agent-meta wrap">
-        {live.model && <span className="chip" title="模型"><Cpu strokeWidth={1.75} />{live.model}</span>}
-        {live.effort && <span className="chip" title="推理强度"><Gauge strokeWidth={1.75} />{live.effort}</span>}
-        {live.sandbox && <span className="chip" title="沙箱"><Shield strokeWidth={1.75} />{live.sandbox}</span>}
-      </div>}
+      <span className="badge" data-tone={active ? (codex ? "green" : "blue") : "neutral"}>
+        {active && <Activity strokeWidth={1.75} />}{active ? "工作中" : "待命"}
+      </span>
     </div>
-  );
+    <p key={status} className={active && codex ? "agent-description ticker mono" : "agent-description"} title={status}>
+      {status}
+    </p>
+    <div className="agent-meta wrap">{children}</div>
+  </div>;
 }
 
 const steps = [
@@ -143,14 +173,24 @@ export interface StageProps {
   onReplay: (task: TaskKey) => void;
 }
 
-/** 任务头部、代理交接、流程轨道与最新消息共用同一快照 */
+/** 任务头部、代理交接、流程轨道与模型计量共用同一快照 */
 export function CollaborationStage({ state, resetting, onReset, onReplay }: StageProps): JSX.Element {
   const { active_task: task, live, active_workspace_key: workspace } = state;
   const phase = currentPhase(state);
   const [planning, coding] = agentDescriptions(phase, live);
-  const action = live.stale_process_exited ? "本机进程已退出，运行状态已失效"
-    : live.running || phase === "idle" ? live.last_action : task?.summary || live.last_action;
-  const config = { ...live, model: live.model || task?.codex_model, effort: live.effort || task?.codex_effort };
+  const rows = task?.model_usage ?? [];
+  const codex = rows.filter(row => row.actor === "codex");
+  const host = rows.find(row => row.actor === "antigravity");
+  const measured = codex.filter(row => row.tokens_available && row.billable_tokens != null);
+  const billable = measured.reduce((total, row) => total + (row.billable_tokens ?? 0), 0);
+  const duration = codex.length ? codex.reduce((sum, row) => sum + (row.duration_sec ?? 0), 0) : undefined;
+  const last = task?.events.slice().reverse().find(event => event.kind === "codex_done");
+  const model = live.model || task?.codex_model || last?.model;
+  const sandbox = live.sandbox || (!live.running && last?.sandbox);
+  const override = (live.effort_source ?? task?.effort_source) === "override";
+  const effort = live.effort || live.effort_override || task?.effort_override || task?.codex_effort || last?.effort;
+  const outcome = !live.running && phase === "done" && last?.detail.trim()
+    ? last.detail.split("\n")[0].replace(/^[#* ]+|[* ]+$/g, "") : coding;
   const planningActive = task?.active_actor === "antigravity" && (phase === "planning" || phase === "reviewing");
   const canReset = live.running && workspace;
   return (
@@ -163,15 +203,22 @@ export function CollaborationStage({ state, resetting, onReset, onReplay }: Stag
         </button>}
       </TaskHeading>
       <div className="arena">
-        <Agent active={planningActive} status={planning} />
-        <Conduit phase={phase} live={live} />
-        <Agent codex live={config} active={Boolean(live.running)} status={coding} />
+        <Agent active={planningActive} status={phase === "blocked" && task?.summary ? task.summary : planning}>
+          {host && <span><MessagesSquare strokeWidth={1.75} />协作 {host.runs} 轮</span>}
+          {task?.antigravity_model && <span><Cpu strokeWidth={1.75} />{task.antigravity_model}</span>}
+        </Agent>
+        <Conduit phase={phase} live={live} duration={duration} replay={task ? () => onReplay(task) : undefined} />
+        <Agent codex active={Boolean(live.running)} status={outcome}>
+          {model && <span title="模型"><Cpu strokeWidth={1.75} />{model}</span>}
+          {effort && <span title="推理强度"><Gauge strokeWidth={1.75} />{effort} · {override ? "本次指定" : "本机默认"}</span>}
+          {sandbox && <span title="沙箱"><Shield strokeWidth={1.75} />{sandbox}</span>}
+          {!!measured.length && <span className="agent-tokens" title={exactTokens(billable)}>
+            <Coins strokeWidth={1.75} />{fmtTokens(billable)} tok
+          </span>}
+        </Agent>
       </div>
       <Pipeline phase={phase} />
-      <div className="group live-strip" data-tone={phases[phase].tone}>
-        <div className="row"><Activity strokeWidth={1.75} /><span>{action || phases[phase].label}</span></div>
-        {task && <button className="link" onClick={() => onReplay(task)}>查看全流程回放<ArrowRight strokeWidth={1.75} /></button>}
-      </div>
+      <ModelUsagePanel rows={rows} />
     </section>
   );
 }

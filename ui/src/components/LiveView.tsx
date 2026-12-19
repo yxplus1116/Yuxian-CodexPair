@@ -1,19 +1,21 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   ArrowRight, Code2, Compass, FileCode2, FileText, GitCommitHorizontal,
   ShieldCheck, Terminal,
 } from "lucide-react";
-import type { DashboardState } from "../types";
+import { getTask } from "../mcp";
+import type { DashboardState, TaskRecord } from "../types";
 import { CollaborationStage, type StageProps } from "./CollaborationStage";
 import { CopyButton } from "./Feedback";
-import { FileListView, taskFiles } from "./FileListView";
+import { taskFiles } from "./FileListView";
+import { FileDiffWorkbench } from "./FileDiffWorkbench";
 import { MarkdownView } from "./MarkdownView";
 import { TerminalLogView } from "./TerminalLogView";
 import { TimelineList } from "./TimelineList";
 
 const examples = [
   "/codex-pair 帮我排查并修复当前项目里的一个 Bug",
-  "/codex-pair 评估当前代码库并制定分阶段重构方案",
+  "/codex-pair --effort xhigh 评估当前代码库并制定分阶段重构方案",
 ];
 
 /** 沿用插件建议提示词，点击只复制，由用户在项目对话中发起协作 */
@@ -50,12 +52,40 @@ const panels = [
   { id: "timeline", name: "本任务时间轴", icon: GitCommitHorizontal },
 ] as const;
 
+/** 仅在查看含裁剪正文的实时轴时补齐原文，不用历史详情覆盖更新的实时事件 */
+function LiveTimeline({ task, revision }: { task: TaskRecord; revision: number }): JSX.Element {
+  const { workspace_key, task_id, events } = task;
+  const [details, setDetails] = useState<Map<string, string>>();
+  const [failed, setFailed] = useState(false);
+  const clipped = events.filter(event => event.detail.endsWith("\n... (点击查看完整内容)"));
+  const ids = clipped.length ? JSON.stringify(clipped.map(event => event.event_id)) : undefined;
+  useEffect(() => {
+    if (!ids) return;
+    let active = true;
+    setFailed(false);
+    void getTask({ workspace_key, task_id }).then(full => {
+      if (active) setDetails(new Map(full.events.map(event => [event.event_id, event.detail])));
+    }).catch(() => { if (active) setFailed(true); });
+    return () => { active = false; };
+  }, [workspace_key, task_id, ids, revision]);
+  const timeline = details && clipped.length ? {
+    ...task, events: events.map(event => clipped.includes(event)
+      ? { ...event, detail: details.get(event.event_id) ?? event.detail } : event),
+  } : task;
+  return <>
+    {events.length === 30 && <p className="archive-hint">显示最近 30 条记录，完整时间轴可在历史回放中查看</p>}
+    {ids && failed && <p className="archive-hint" role="alert">部分正文仅显示摘要，请刷新看板重试</p>}
+    <TimelineList task={timeline} revision={revision} />
+  </>;
+}
+
 /** 运行期间仅使用轻量快照，完整材料由时间轴按需读取 */
-function Inspector({ state }: { state: DashboardState }): JSX.Element {
+function Inspector({ state, revision }: { state: DashboardState; revision: number }): JSX.Element {
   const [active, setActive] = useState<typeof panels[number]["id"]>("log");
   const { active_task: task, live, live_prompt_preview: prompt } = state;
   const events = task?.events ?? [];
-  const counts = { log: null, prompt: null, files: task?.changed_files.length ?? 0, timeline: events.length };
+  const files = task ? taskFiles(task) : [];
+  const counts = { log: null, prompt: null, files: files.length, timeline: events.length };
   return (
     <section className="card inspector" aria-label="实时详情">
       <nav aria-label="检查内容" className="inspector-tabs">
@@ -73,24 +103,25 @@ function Inspector({ state }: { state: DashboardState }): JSX.Element {
         </div>
         <MarkdownView text={prompt} />
       </> : <div className="empty"><FileText strokeWidth={1.75} />本轮尚未下发派工单</div>)}
-      {active === "files" && <FileListView files={task ? taskFiles(task) : []} cwd={task?.cwd ?? ""} />}
-      {active === "timeline" && <>
-        {events.length === 30 && <p className="archive-hint">显示最近 30 条记录，完整时间轴可在历史回放中查看</p>}
-        <TimelineList events={events} cwd={task?.cwd ?? ""} />
-      </>}
+      {active === "files" && (task ? <FileDiffWorkbench task={task} files={files} revision={revision} />
+        : <div className="empty">暂无任务文件记录</div>)}
+      {active === "timeline" && (task ? <LiveTimeline task={task} revision={revision} />
+        : <div className="empty">暂无事件记录</div>)}
     </section>
   );
 }
 
 /** 新任务切换时重置查看器，轮询同一任务时保持页签和抽屉 */
-export function LiveView(props: StageProps): JSX.Element {
+export function LiveView(props: StageProps & { revision: number }): JSX.Element {
   const { active_task: task, live, active_workspace_key: workspace } = props.state;
   if (!task && !live.running) return <Onboarding />;
   // 任务被归档轮换移除时，服务端可能回退到同一工作区的其他记录
-  const mismatch = live.running && live.task_id && task && task.task_id !== live.task_id;
-  const state = mismatch ? { ...props.state, active_task: null } : props.state;
+  let state = props.state;
+  if (live.task_id && task && task.task_id !== live.task_id) {
+    state = live.running ? { ...state, active_task: null } : { ...state, live: { last_action: "" } };
+  }
   return <>
     <CollaborationStage {...props} state={state} />
-    <Inspector key={JSON.stringify([workspace, state.active_task?.task_id ?? live.task_id])} state={state} />
+    <Inspector revision={props.revision} key={JSON.stringify([workspace, state.active_task?.task_id ?? live.task_id])} state={state} />
   </>;
 }

@@ -1,13 +1,15 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
-  ArrowLeft, ChevronDown, Clock3, Cpu, FileCode2, Folder, Gauge, GitBranch, History, Layers,
+  ArrowLeft, ChevronDown, Clock3, Coins, Cpu, FileCode2, Folder, Gauge, GitBranch, History, Layers,
   Repeat, Search, ShieldCheck, Timer, X,
 } from "lucide-react";
 import { getTask } from "../mcp";
 import type { DashboardState, Phase, TaskCard, TaskKey, TaskRecord } from "../types";
-import { fmtRelativeTime, fmtShortTime } from "../utils/format";
+import { exactTokens, fmtDuration, fmtRelativeTime, fmtShortTime, fmtTokens } from "../utils/format";
+import { ModelUsagePanel } from "./ModelUsagePanel";
 import { Notice } from "./Feedback";
-import { FileListView, taskFiles } from "./FileListView";
+import { taskFiles } from "./FileListView";
+import { FileChangesSection } from "./FileDiffWorkbench";
 import { PhaseBadge, TaskHeading } from "./TaskHeading";
 import { TimelineList } from "./TimelineList";
 
@@ -18,29 +20,41 @@ function taskId({ workspace_key, task_id }: TaskKey): string {
 
 /** 汇总始终对应工作区快照，平均耗时只计入有计时记录的任务 */
 function Metrics({ stats }: { stats: DashboardState["stats"] }): JSX.Element {
-  const { done_tasks: done, first_pass_count: passed, avg_codex_sec: seconds } = stats;
+  const { done_tasks: done, first_pass_count: passed, avg_codex_sec: seconds, model_usage: models } = stats;
+  const [open, setOpen] = useState(false);
+  const total = models.some(row => row.tokens_available) ? stats.total_billable_tokens : undefined;
   const items = [
     { icon: Layers, tone: "blue", label: "协作任务", value: stats.total_tasks, note: `已完成 ${done} 个` },
-    { icon: Repeat, tone: "amber", label: "执行轮次", value: stats.total_runs, note: `含返工 ${stats.total_fix_rounds} 轮` },
+    { icon: Repeat, tone: "amber", label: "Codex 轮次", value: stats.total_runs, note: `含返工 ${stats.total_fix_rounds} 轮` },
     {
-      icon: ShieldCheck, tone: "green", label: "一次验收通过率",
+      icon: ShieldCheck, tone: "green", label: "一次通过率",
       value: done ? `${Math.round(passed / done * 100)}%` : "暂无",
       note: done ? `${passed} / ${done} 一次通过` : "尚无已完成任务",
     },
     {
-      icon: Timer, tone: "neutral", label: "平均编码耗时",
-      value: seconds ? `${seconds}s` : "暂无", note: seconds ? "仅统计有耗时的任务" : "尚无耗时记录",
+      icon: Timer, tone: "neutral", label: "平均耗时",
+      value: seconds ? fmtDuration(seconds) : "暂无", note: seconds ? "仅计有耗时的任务" : "尚无耗时记录",
     },
   ];
-  return <dl className="metrics" aria-label="工作区协作概览">
-    {items.map(({ icon: Icon, tone, label, value, note }) => (
-      <div key={label} className="card">
-        <dt className="row"><span data-tone={tone}><Icon strokeWidth={1.75} /></span>{label}</dt>
-        <dd>{value}</dd>
-        <dd className="muted">{note}</dd>
+  return <section className="card overview" aria-label="工作区协作概览">
+    <dl className="metrics">
+      {items.map(({ icon: Icon, tone, label, value, note }) => (
+        <div key={label}>
+          <dt className="row" data-tone={tone}><Icon strokeWidth={1.75} />{label}</dt>
+          <dd>{value}</dd>
+          <dd className="muted">{note}</dd>
+        </div>
+      ))}
+      <div className="token-metric">
+        <dt className="row" data-tone="green"><Coins strokeWidth={1.75} />累计计费 Token</dt>
+        <dd title={exactTokens(total)}>{fmtTokens(total)}</dd>
+        <dd className="muted">{models.length ? <button className="link" aria-expanded={open} onClick={() => setOpen(!open)}>
+          分模型用量<ChevronDown strokeWidth={1.75} />
+        </button> : "尚无模型记录"}</dd>
       </div>
-    ))}
-  </dl>;
+    </dl>
+    {open && <ModelUsagePanel rows={models} />}
+  </section>;
 }
 
 /** 仅按明确的业务阶段分组，空闲及未识别的阶段只计入全部 */
@@ -102,7 +116,7 @@ const filePreviewLimit = 25;
 
 /** 任务卡仅包含摘要，详情按需加载 */
 function HistoryCard({ card, selected, onOpen }: { card: TaskCard; selected: boolean; onOpen: () => void }): JSX.Element {
-  const count = card.changed_files.length;
+  const count = Math.max(card.changed_files.length, card.file_changes.length);
   const capped = count === filePreviewLimit;
   return (
     <button className="history-item" aria-pressed={selected} onClick={onOpen}>
@@ -118,8 +132,10 @@ function HistoryCard({ card, selected, onOpen }: { card: TaskCard; selected: boo
         {count > 0 && <span className="chip file-count" title={capped ? `至少 ${count} 个文件，完整数量见详情` : "改动文件"}>
           <FileCode2 strokeWidth={1.75} />{count}{capped && "+"} 个文件
         </span>}
+        {card.total_billable_tokens != null && card.model_usage.some(row => row.tokens_available) &&
+          <span title={exactTokens(card.total_billable_tokens)}><Coins strokeWidth={1.75} />{fmtTokens(card.total_billable_tokens)} tok</span>}
         {card.fix_rounds > 0 && <span>返工 {card.fix_rounds} 次</span>}
-        {card.total_codex_sec > 0 && <span><Clock3 strokeWidth={1.75} />{card.total_codex_sec}s</span>}
+        {card.total_codex_sec > 0 && <span><Clock3 strokeWidth={1.75} />{fmtDuration(card.total_codex_sec)}</span>}
       </span>
     </button>
   );
@@ -150,21 +166,17 @@ function Detail({ target, revision, onBack }: { target: TaskKey; revision: strin
         : !task ? <Notice loading="正在读取历史任务" /> : <>
           <TaskHeading task={task} phase={task.phase} />
           <div className="detail-context">
-            <p className="muted mono">{task.cwd}</p>
-            <div className="wrap history-meta">
+            <p className="muted mono" title={task.cwd}>{task.cwd}</p>
+            {!task.model_usage.length && <div className="wrap history-meta">
               {task.codex_model && <span><Cpu strokeWidth={1.75} />{task.codex_model}</span>}
               {task.codex_effort && <span><Gauge strokeWidth={1.75} />{task.codex_effort}</span>}
-              <time dateTime={task.started_at}>{fmtShortTime(task.started_at)} 开始</time>
-            </div>
+            </div>}
+            <time dateTime={task.started_at}>{fmtShortTime(task.started_at)} 开始</time>
           </div>
-          {task.changed_files.length > 0 && <details className="history-files">
-            <summary className="row"><FileCode2 strokeWidth={1.75} />改动文件
-              <span className="count">{task.changed_files.length}</span><ChevronDown strokeWidth={1.75} />
-            </summary>
-            <FileListView files={taskFiles(task)} cwd={task.cwd} />
-          </details>}
+          <ModelUsagePanel rows={task.model_usage} />
+          <FileChangesSection task={task} files={taskFiles(task)} revision={revision} />
           <h3 className="row timeline-title">任务时间轴<span className="count">{task.events.length}</span></h3>
-          <TimelineList events={task.events} cwd={task.cwd} />
+          <TimelineList task={task} revision={revision} />
         </>}
     </section>
   );

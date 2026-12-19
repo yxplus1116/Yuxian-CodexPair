@@ -8,8 +8,79 @@ export type Phase = z.infer<typeof phase>;
 /** 旧归档缺省或置空的展示文本不影响其余记录的解析 */
 const optionalText = z.string().nullish().transform(value => value ?? "");
 
+/** 仅终端计量的轮次没有输入、输出和缓存明细 */
+const count = z.number().int().nonnegative();
+const tokenUsage = z.object({
+  source: z.enum(["stdout", "rollout", "rollout+stdout"]).optional(),
+  billable_tokens: count.optional(),
+  input_tokens: count.optional(),
+  cached_input_tokens: count.optional(),
+  cache_write_input_tokens: count.optional(),
+  uncached_input_tokens: count.optional(),
+  output_tokens: count.optional(),
+  reasoning_output_tokens: count.optional(),
+  total_tokens: count.optional(),
+  cache_hit_rate: z.number().nonnegative().optional(),
+});
+export type TokenUsage = z.infer<typeof tokenUsage>;
+
+/** 同一参与者按模型汇总，宿主可能只报告协作轮次 */
+const modelUsage = tokenUsage.extend({
+  actor: z.enum(["antigravity", "codex"]),
+  model: z.string(),
+  effort: z.string().nullish(),
+  runs: count,
+  duration_sec: z.number().nonnegative().optional(),
+  tokens_available: z.boolean(),
+  note: z.string().optional(),
+});
+export type ModelUsage = z.infer<typeof modelUsage>;
+const totals = {
+  model_usage: z.array(modelUsage).default([]),
+  total_billable_tokens: count.nullish(),
+};
+
+/** 推理来源独立于 CLI 实际报告的强度，旧记录可缺省 */
+const effortFields = {
+  effort_override: z.string().nullish(),
+  effort_source: z.enum(["default", "override"]).optional(),
+};
+
+/** 事件快照和任务级合并结果都使用工作区相对路径 */
+const fileChanges = z.array(z.object({
+  path: z.string(), status: z.string(), added: count, deleted: count, is_binary: z.boolean(),
+})).default([]);
+export type FileStat = z.infer<typeof fileChanges>[number];
+
+/** 单文件查询只允许归档键和相对路径，工作目录由服务端解析 */
+export const diffRequest = z.object({
+  workspace_key: z.string().min(1), file_path: z.string().min(1),
+  task_id: z.string().min(1).optional(), run_id: z.string().min(1).optional(),
+}).strict();
+export type DiffRequest = z.infer<typeof diffRequest>;
+
+/** 增删行只有一侧有行号，无换行符等元信息保留原文 */
+const diffLine = z.object({
+  type: z.enum(["context", "add", "del", "meta"]),
+  old_line: count.nullable(), new_line: count.nullable(), text: z.string(),
+}).strict();
+export type DiffLine = z.infer<typeof diffLine>;
+export const diffSchema = z.object({
+  file_path: z.string(), status: z.string(),
+  source: z.enum(["archive", "working_tree", "commit", "untracked"]),
+  commit_ref: z.string().optional(),
+  added: count, deleted: count, is_binary: z.boolean(), truncated: z.boolean(),
+  raw_diff: z.string(),
+  hunks: z.array(z.object({
+    header: z.string(), old_start: count, old_count: count, new_start: count, new_count: count,
+    lines: z.array(diffLine),
+  }).strict()),
+}).strict();
+export type FileDiff = z.infer<typeof diffSchema>;
+
 /** 派发与交差事件共用的归档路径和运行参数 */
 const runFields = {
+  ...effortFields,
   run_id: z.string().optional(),
   mode: z.string().nullish(),
   session_id: z.string().nullish(),
@@ -31,6 +102,11 @@ const eventSchema = z.object({
   title: z.string(),
   detail: optionalText,
   duration_sec: z.number().optional(),
+  token_usage: tokenUsage.nullish(),
+  file_changes: fileChanges,
+  diff_file: z.string().nullish(),
+  git_head_before: z.string().nullish(),
+  git_head_after: z.string().nullish(),
   exit_code: z.number().nullable().optional(),
   git_status: z.array(z.string()).nullish(),
   diff_stat: optionalText,
@@ -49,6 +125,10 @@ export interface TaskKey {
 
 /** 列表和详情共有的任务属性，历史摘要最多含 25 个文件 */
 const taskBase = z.object({
+  ...totals,
+  ...effortFields,
+  antigravity_model: z.string().nullish(),
+  file_changes: fileChanges,
   task_id: z.string(),
   workspace_key: z.string(),
   workspace_name: z.string(),
@@ -127,6 +207,7 @@ export const dashboardSchema = z.object({
   active_task: taskSchema.nullable(),
   history: z.array(cardSchema),
   stats: z.object({
+    ...totals,
     total_tasks: z.number(),
     done_tasks: z.number(),
     first_pass_count: z.number(),

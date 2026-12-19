@@ -28,7 +28,7 @@ export function Header({
       <div className="shell toolbar">
         <div className="row brand">
           <BrandMark />
-          <div><h1>Codex Pair</h1><p>Antigravity 与本机 Codex 协作</p></div>
+          <h1>Codex Pair</h1>
         </div>
         <label className="workspace row" title={current?.cwd || "全部工作区"}>
           <FolderKanban strokeWidth={1.75} />
@@ -46,10 +46,10 @@ export function Header({
           <button aria-pressed={view === "live"} onClick={() => onView("live")}
             aria-label={anyRunning ? "实时协作，Codex 正在运行" : "实时协作"}
             title={anyRunning ? "有工作区正在运行 Codex" : undefined}>
-            <Radio className={anyRunning ? "running-radio" : undefined} strokeWidth={1.75} />实时协作
+            <Radio className={anyRunning ? "running-radio" : undefined} strokeWidth={1.75} /><span>实时协作</span>
           </button>
-          <button aria-pressed={view === "history"} onClick={() => onView("history")}>
-            <History strokeWidth={1.75} />历史回放{count != null && <span className="count">{count}</span>}
+          <button aria-label="历史回放" aria-pressed={view === "history"} onClick={() => onView("history")}>
+            <History strokeWidth={1.75} /><span>历史回放</span>{count != null && <span className="count">{count}</span>}
           </button>
         </nav>
         <button className="icon refresh" aria-label="刷新看板" title="刷新看板" disabled={refreshing}
