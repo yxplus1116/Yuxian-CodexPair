@@ -12,7 +12,7 @@ interface ActorIdentity {
 
 const actors: Record<string, ActorIdentity> = {
   antigravity: { name: "Antigravity", shortName: "Antigravity", icon: AntigravityLogo, tone: "blue" },
-  codex: { name: "Codex CLI", shortName: "Codex", icon: CodexLogo, tone: "green" },
+  codex: { name: "Codex", shortName: "Codex", icon: CodexLogo, tone: "green" },
   user: { name: "你", shortName: "你", icon: User, tone: "amber" },
   system: { name: "系统", shortName: "系统", icon: Activity, tone: "neutral" },
 };

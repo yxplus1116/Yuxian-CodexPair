@@ -18,27 +18,28 @@ export function PhaseBadge({ phase }: { phase: Phase }): JSX.Element {
   return <span className="badge" data-tone={phases[phase].tone}><Icon strokeWidth={1.75} />{phases[phase].label}</span>;
 }
 
-/** 脱离任务记录的运行状态仍能显示实时会话和所属项目 */
+/** 实时舞台只展示任务身份，历史详情默认保留阶段和会话操作 */
 interface HeadingProps {
   task: TaskRecord | null;
   phase: Phase;
+  compact?: boolean;
   workspace?: string;
   session?: string | null;
   children?: ReactNode;
 }
 
 /** 将身份、阶段、执行轨道与低频操作分层，回放复用相同任务标识 */
-export function TaskHeading({ task, phase, workspace, session, children }: HeadingProps): JSX.Element {
+export function TaskHeading({ task, phase, compact = false, workspace, session, children }: HeadingProps): JSX.Element {
   const sid = session || task?.codex_session_id;
   const project = task?.workspace_name || workspace;
   const milestone = task?.track === "track_b";
   const Track = milestone ? Layers3 : Zap;
   return (
-    <div className="task-head">
+    <div className="task-head" data-compact={compact}>
       <div className="wrap task-title">
         <h2 title={task?.title}>{task?.title || "Codex Pair 实时协作"}</h2>
-        <PhaseBadge phase={phase} />
-        {task && <span className="badge"><Track strokeWidth={1.75} />{milestone ? "大需求里程碑" : "小改动直跑"}</span>}
+        {!compact && <PhaseBadge phase={phase} />}
+        {!compact && task && <span className="badge"><Track strokeWidth={1.75} />{milestone ? "大需求里程碑" : "小改动直跑"}</span>}
       </div>
       <div className="wrap task-info">
         {project && <span title={task?.cwd}><Folder strokeWidth={1.75} />{project}</span>}
@@ -50,7 +51,7 @@ export function TaskHeading({ task, phase, workspace, session, children }: Headi
           <Clock3 strokeWidth={1.75} />总耗时 {fmtDuration(task.wall_duration_sec)}
         </span>}
       </div>
-      {(sid || children) && <div className="row task-actions">
+      {!compact && (sid || children) && <div className="row task-actions">
         {sid && <SessionButton key={sid} id={sid} />}
         {children}
       </div>}
