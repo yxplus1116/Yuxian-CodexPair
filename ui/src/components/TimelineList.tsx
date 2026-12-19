@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import {
-  Activity, ChevronDown, Clock3, Compass, Cpu, FileText, Gauge, GitCommitHorizontal,
+  Activity, ChevronDown, Clock3, Compass, Cpu, FileDiff, FileText, Gauge, GitCommitHorizontal,
   MessageSquareText, RefreshCw, Terminal, User, type LucideIcon,
 } from "lucide-react";
 import { getArtifact } from "../mcp";
@@ -24,7 +24,7 @@ interface DrawerProps {
   label: string;
   icon: LucideIcon;
   path?: string | null;
-  preview?: string;
+  preview?: string | null;
   truncated?: boolean;
   terminal?: boolean;
 }
@@ -88,13 +88,28 @@ function EventMeta({ event }: { event: TimelineEvent }): JSX.Element {
   </div>;
 }
 
+/** Git 的末行已包含本轮统计，按原文展示，避免从截断的文件列表推算 */
+function DiffStat({ text }: { text: string }): JSX.Element {
+  const stat = text.trimEnd();
+  const lastBreak = stat.lastIndexOf("\n");
+  const summary = stat.slice(lastBreak + 1).trim();
+  const label = <><FileDiff strokeWidth={1.75} /><span>{summary}</span></>;
+  if (lastBreak === -1) return <div className="diff-stat row">{label}</div>;
+  return (
+    <details className="diff-stat">
+      <summary className="row">{label}<ChevronDown strokeWidth={1.75} /></summary>
+      <pre tabIndex={0} aria-label="Git 变更统计">{stat}</pre>
+    </details>
+  );
+}
+
 /** 时间轴遵循服务端事件顺序，文件以任务所属路径为基准 */
 export function TimelineList({ events, cwd }: { events: TimelineEvent[]; cwd: string }): JSX.Element {
   if (!events.length) return <div className="empty"><GitCommitHorizontal strokeWidth={1.75} />暂无事件记录</div>;
   return (
     <ol className="timeline">
       {events.map(event => {
-        const { name, icon: Icon, tone } = actors[event.actor];
+        const { name, icon: Icon, tone } = actors[event.actor] ?? actors.system;
         return (
           <li key={event.event_id}>
             <div className="actor-node" data-tone={tone}><Icon strokeWidth={1.75} /></div>
@@ -105,7 +120,8 @@ export function TimelineList({ events, cwd }: { events: TimelineEvent[]; cwd: st
               </div>
               <h3>{event.title}</h3>
               <EventMeta event={event} />
-              {event.detail && <p className="event-detail">{event.detail}</p>}
+              {event.detail.trim() && <MarkdownView text={event.detail} compact />}
+              {event.diff_stat.trim() && <DiffStat text={event.diff_stat} />}
               {!!event.git_status?.length && <FileListView cwd={cwd} files={event.git_status.map(line => parseGitLine(line))} />}
               <div className="drawers">
                 <ArtifactDrawer icon={FileText} label="派工单原文" path={event.prompt_file}

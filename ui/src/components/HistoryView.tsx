@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
-  ArrowLeft, ChevronDown, Clock3, Cpu, FileCode2, Folder, Gauge, GitBranch, History, Repeat, Search,
+  ArrowLeft, ChevronDown, Clock3, Cpu, FileCode2, Folder, Gauge, GitBranch, History, Layers,
+  Repeat, Search, ShieldCheck, Timer, X,
 } from "lucide-react";
 import { getTask } from "../mcp";
-import type { DashboardState, TaskCard, TaskKey, TaskRecord } from "../types";
+import type { DashboardState, Phase, TaskCard, TaskKey, TaskRecord } from "../types";
 import { fmtRelativeTime, fmtShortTime } from "../utils/format";
 import { Notice } from "./Feedback";
 import { FileListView, taskFiles } from "./FileListView";
@@ -15,15 +16,47 @@ function taskId({ workspace_key, task_id }: TaskKey): string {
   return JSON.stringify([workspace_key, task_id]);
 }
 
-/** 与存储层统计口径一致，未发生验收或计时的指标不显示为零 */
+/** 汇总始终对应工作区快照，平均耗时只计入有计时记录的任务 */
 function Metrics({ stats }: { stats: DashboardState["stats"] }): JSX.Element {
-  const rate = stats.done_tasks ? Math.round(stats.first_pass_count / stats.done_tasks * 100) + "%" : "暂无";
-  return <dl className="card metrics">
-    <div><dt>协作任务</dt><dd>{stats.total_tasks}</dd></div>
-    <div><dt>执行轮次</dt><dd>{stats.total_runs}</dd></div>
-    <div><dt>一次验收通过率</dt><dd>{rate}</dd></div>
-    <div><dt>平均编码耗时</dt><dd>{stats.avg_codex_sec ? `${stats.avg_codex_sec}s` : "暂无"}</dd></div>
+  const { done_tasks: done, first_pass_count: passed, avg_codex_sec: seconds } = stats;
+  const items = [
+    { icon: Layers, tone: "blue", label: "协作任务", value: stats.total_tasks, note: `已完成 ${done} 个` },
+    { icon: Repeat, tone: "amber", label: "执行轮次", value: stats.total_runs, note: `含返工 ${stats.total_fix_rounds} 轮` },
+    {
+      icon: ShieldCheck, tone: "green", label: "一次验收通过率",
+      value: done ? `${Math.round(passed / done * 100)}%` : "暂无",
+      note: done ? `${passed} / ${done} 一次通过` : "尚无已完成任务",
+    },
+    {
+      icon: Timer, tone: "neutral", label: "平均编码耗时",
+      value: seconds ? `${seconds}s` : "暂无", note: seconds ? "仅统计有耗时的任务" : "尚无耗时记录",
+    },
+  ];
+  return <dl className="metrics" aria-label="工作区协作概览">
+    {items.map(({ icon: Icon, tone, label, value, note }) => (
+      <div key={label} className="card">
+        <dt className="row"><span data-tone={tone}><Icon strokeWidth={1.75} /></span>{label}</dt>
+        <dd>{value}</dd>
+        <dd className="muted">{note}</dd>
+      </div>
+    ))}
   </dl>;
+}
+
+/** 仅按明确的业务阶段分组，空闲及未识别的阶段只计入全部 */
+const statuses = [
+  { id: "all", label: "全部" },
+  { id: "active", label: "进行中" },
+  { id: "done", label: "已完成" },
+  { id: "blocked", label: "需介入" },
+] as const;
+type Status = typeof statuses[number]["id"];
+const activePhases = new Set<Phase>(["planning", "awaiting_approval", "codex_coding", "reviewing", "codex_fixing"]);
+
+/** 计数和列表共用同一组阶段判断 */
+function hasStatus(card: TaskCard, status: Status): boolean {
+  if (status === "all") return true;
+  return status === "active" ? activePhases.has(card.phase) : card.phase === status;
 }
 
 /** 搜索沿用标题、工作区、分支、会话和摘要 */
@@ -32,8 +65,45 @@ function matches(card: TaskCard, query: string): boolean {
     .some(value => value?.toLowerCase().includes(query));
 }
 
+/** 状态计数以当前工作区的历史快照为准，搜索只收窄下方列表 */
+interface FiltersProps {
+  history: TaskCard[];
+  query: string;
+  status: Status;
+  onQuery: (query: string) => void;
+  onStatus: (status: Status) => void;
+}
+
+/** 清除关键词时保留状态选项，并将焦点交回搜索框 */
+function Filters({ history, query, status, onQuery, onStatus }: FiltersProps): JSX.Element {
+  const input = useRef<HTMLInputElement>(null);
+  return <div className="history-filters">
+    <div className="row search">
+      <Search strokeWidth={1.75} />
+      <input ref={input} type="search" placeholder="搜索任务、项目、分支或会话" aria-label="搜索历史任务"
+        value={query} onChange={event => onQuery(event.target.value)} />
+      {query && <button className="icon" aria-label="清除搜索" title="清除搜索" onClick={() => {
+        onQuery("");
+        input.current?.focus();
+      }}><X strokeWidth={1.75} /></button>}
+    </div>
+    <div className="status-filters" role="group" aria-label="按任务状态筛选">
+      {statuses.map(({ id, label }) => (
+        <button key={id} aria-pressed={id === status} onClick={() => onStatus(id)}>
+          {label}<span>{history.filter(card => hasStatus(card, id)).length}</span>
+        </button>
+      ))}
+    </div>
+  </div>;
+}
+
+// summarize_task_card 最多返回 25 条路径，触及上限时只能给出下界
+const filePreviewLimit = 25;
+
 /** 任务卡仅包含摘要，详情按需加载 */
 function HistoryCard({ card, selected, onOpen }: { card: TaskCard; selected: boolean; onOpen: () => void }): JSX.Element {
+  const count = card.changed_files.length;
+  const capped = count === filePreviewLimit;
   return (
     <button className="history-item" aria-pressed={selected} onClick={onOpen}>
       <span className="group">
@@ -45,6 +115,9 @@ function HistoryCard({ card, selected, onOpen }: { card: TaskCard; selected: boo
         <span><Folder strokeWidth={1.75} />{card.workspace_name}</span>
         {card.git_branch && <span><GitBranch strokeWidth={1.75} />{card.git_branch}</span>}
         <span><Repeat strokeWidth={1.75} />轮次 {card.round_num}</span>
+        {count > 0 && <span className="chip file-count" title={capped ? `至少 ${count} 个文件，完整数量见详情` : "改动文件"}>
+          <FileCode2 strokeWidth={1.75} />{count}{capped && "+"} 个文件
+        </span>}
         {card.fix_rounds > 0 && <span>返工 {card.fix_rounds} 次</span>}
         {card.total_codex_sec > 0 && <span><Clock3 strokeWidth={1.75} />{card.total_codex_sec}s</span>}
       </span>
@@ -108,8 +181,11 @@ interface HistoryProps {
 export function HistoryView({ state, initial, revision }: HistoryProps): JSX.Element {
   const [selection, setSelection] = useState(initial);
   const [query, setQuery] = useState("");
+  const [status, setStatus] = useState<Status>("all");
   const [showDetail, setShowDetail] = useState(Boolean(initial));
   const [wide, setWide] = useState(() => window.matchMedia("(min-width: 800px)").matches);
+  const list = useRef<HTMLElement>(null);
+  const listScroll = useRef<number | null>(initial ? 0 : null);
   useEffect(() => {
     const media = window.matchMedia("(min-width: 800px)");
     const resize = (): void => setWide(media.matches);
@@ -117,39 +193,76 @@ export function HistoryView({ state, initial, revision }: HistoryProps): JSX.Ele
     return () => media.removeEventListener("change", resize);
   }, []);
 
+  // 只在主动筛选后定位到首条结果，轮询更新不改变阅读位置
+  useLayoutEffect(() => {
+    if (list.current) list.current.scrollTop = 0;
+  }, [query, status]);
+
+  // 窄栏列表重新挂载后、首帧绘制前恢复键盘焦点和阅读位置
+  useLayoutEffect(() => {
+    if (wide || showDetail || listScroll.current == null || !list.current) return;
+    const item = list.current.querySelector<HTMLButtonElement>('.history-item[aria-pressed="true"]');
+    item?.focus({ preventScroll: true });
+    window.scrollTo(0, listScroll.current);
+    listScroll.current = null;
+  }, [wide, showDetail]);
+
+  useEffect(() => {
+    if (wide || !showDetail) return;
+    /** 从任务详情返回时，不拦截文本编辑或输入法的 Escape */
+    function onKeyDown(event: KeyboardEvent): void {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+      if (event.target instanceof HTMLElement && (event.target.matches("input, textarea, select") || event.target.isContentEditable)) return;
+      event.preventDefault();
+      setShowDetail(false);
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [wide, showDetail]);
+
   const search = query.trim().toLowerCase();
-  const cards = search ? state.history.filter(card => matches(card, search)) : state.history;
-  const selected = selection && cards.find(card => taskId(card) === taskId(selection));
-  const current = selected ?? (selection && !search ? undefined : cards[0]);
-  const target = current ?? (!search ? selection : undefined);
-  const listVisible = wide || !showDetail || !target;
+  const filtered = Boolean(search) || status !== "all";
+  const cards = state.history.filter(card => hasStatus(card, status) && (!search || matches(card, search)));
+  // 窄栏回放期间，即使任务状态随轮询变化，也不自动跳转到另一条任务
+  const pinned = !wide && showDetail;
+  const selected = selection && state.history.find(card => taskId(card) === taskId(selection));
+  const keepSelection = selection && (pinned || !filtered || (selected && cards.includes(selected)));
+  const current = keepSelection ? selected : cards[0];
+  const target = keepSelection ? selection : current;
+  const listVisible = !pinned || !target;
   const detailVersion = `${revision}/${current?.updated_at}/${current?.event_count}`;
 
+  /** 仅窄栏打开详情时记录列表位置 */
   function open(card: TaskCard): void {
-    setSelection(card);
-    setShowDetail(true);
-    if (!wide) window.scrollTo(0, 0);
+    setSelection({ workspace_key: card.workspace_key, task_id: card.task_id });
+    setShowDetail(!wide);
+    if (!wide) {
+      listScroll.current = window.scrollY;
+      window.scrollTo(0, 0);
+    }
+  }
+
+  /** 清空两项条件，恢复工作区中所有任务 */
+  function resetFilters(): void {
+    setQuery("");
+    setStatus("all");
   }
 
   return <>
     {listVisible && <Metrics stats={state.stats} />}
     <div className="history-layout">
-      {listVisible && <section className="history-list" aria-label="任务列表">
-        <label className="row search">
-          <Search strokeWidth={1.75} />
-          <input type="search" placeholder="搜索任务、项目、分支或会话" aria-label="搜索历史任务"
-            value={query} onChange={event => setQuery(event.target.value)} />
-        </label>
+      {listVisible && <section ref={list} className="history-list" aria-label="任务列表">
+        <Filters history={state.history} query={query} status={status} onQuery={setQuery} onStatus={setStatus} />
         {cards.map(card => <HistoryCard key={taskId(card)} card={card} onOpen={() => open(card)}
           selected={Boolean(target && taskId(card) === taskId(target))} />)}
         {!cards.length && <div className="card empty">
           <History strokeWidth={1.75} />
-          {search ? "没有匹配的任务" : "暂无历史任务"}
-          {search && <button className="link" onClick={() => setQuery("")}>清除搜索</button>}
+          {filtered ? "没有匹配的任务" : "暂无历史任务"}
+          {filtered && <button className="link" onClick={resetFilters}>重置筛选</button>}
         </div>}
       </section>}
       {(wide || showDetail) && target && <Detail key={taskId(target)} target={target} revision={detailVersion}
-        onBack={() => { setShowDetail(false); window.scrollTo(0, 0); }} />}
+        onBack={() => setShowDetail(false)} />}
     </div>
   </>;
 }

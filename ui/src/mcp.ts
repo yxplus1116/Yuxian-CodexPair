@@ -25,7 +25,7 @@ export function applyTheme(context?: McpUiHostContext): void {
 }
 
 /** 统一校验主动拉取与宿主推送的结构化结果 */
-export function readResult<T>(result: unknown, schema: z.ZodType<T>): T {
+export function readResult<T>(result: unknown, schema: z.ZodType<T, z.ZodTypeDef, unknown>): T {
   const envelope = z.object({ isError: z.boolean().optional(), structuredContent: z.unknown() }).parse(result);
   if (envelope.isError) {
     const failure = z.object({ error: z.string() }).safeParse(envelope.structuredContent);

@@ -8,6 +8,8 @@ interface HeaderProps {
   workspaces: Workspace[];
   workspace: string;
   count?: number;
+  /** 包括当前筛选以外的后台运行任务 */
+  anyRunning: boolean;
   view: View;
   refreshing: boolean;
   onWorkspace: (value: string) => void;
@@ -16,7 +18,9 @@ interface HeaderProps {
 }
 
 /** 在侧栏与全屏视图保留相同的工作区和回放入口 */
-export function Header({ workspaces, workspace, count, view, refreshing, onWorkspace, onView, onRefresh }: HeaderProps): JSX.Element {
+export function Header({
+  workspaces, workspace, count, anyRunning, view, refreshing, onWorkspace, onView, onRefresh,
+}: HeaderProps): JSX.Element {
   const current = workspaces.find(item => item.workspace_key === workspace);
   const [turn, setTurn] = useState(0);
   return (
@@ -39,7 +43,11 @@ export function Header({ workspaces, workspace, count, view, refreshing, onWorks
           <ChevronDown strokeWidth={1.75} />
         </label>
         <nav className="segments" aria-label="看板视图">
-          <button aria-pressed={view === "live"} onClick={() => onView("live")}><Radio strokeWidth={1.75} />实时协作</button>
+          <button aria-pressed={view === "live"} onClick={() => onView("live")}
+            aria-label={anyRunning ? "实时协作，Codex 正在运行" : "实时协作"}
+            title={anyRunning ? "有工作区正在运行 Codex" : undefined}>
+            <Radio className={anyRunning ? "running-radio" : undefined} strokeWidth={1.75} />实时协作
+          </button>
           <button aria-pressed={view === "history"} onClick={() => onView("history")}>
             <History strokeWidth={1.75} />历史回放{count != null && <span className="count">{count}</span>}
           </button>

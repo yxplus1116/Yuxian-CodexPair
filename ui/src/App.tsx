@@ -13,7 +13,8 @@ export function App(): JSX.Element {
   const [toast, setToast] = useState<Message>();
   const notify = useCallback<Notify>((text, error = false, manualCopy) => setToast({ text, error, manualCopy }), []);
   const dashboard = useDashboard(notify);
-  const { state, error, workspace, refresh } = dashboard;
+  const { state, error, workspace, workspaces, refresh } = dashboard;
+  const anyRunning = Boolean(state?.live.running) || workspaces.some(item => item.running);
 
   /** 显式切换视图才返回顶部，后台更新保持当前滚动位置 */
   function navigate(next: View, target?: TaskKey): void {
@@ -31,7 +32,7 @@ export function App(): JSX.Element {
 
   return (
     <Feedback.Provider value={notify}>
-      <Header workspaces={dashboard.workspaces} workspace={workspace} count={state?.stats.total_tasks}
+      <Header workspaces={workspaces} workspace={workspace} count={state?.stats.total_tasks} anyRunning={anyRunning}
         view={view} onView={navigate} onWorkspace={key => { setReplay(undefined); dashboard.select(key); }}
         refreshing={dashboard.refreshing} onRefresh={refresh} />
       <main className="shell">

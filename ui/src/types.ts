@@ -1,14 +1,17 @@
 import { z } from "zod";
 
 /** 服务端可记录的流程阶段和参与者，空闲状态也用于实时重置 */
-const phase = z.enum(["planning", "awaiting_approval", "codex_coding", "reviewing", "codex_fixing", "done", "blocked", "idle"]);
-const actor = z.enum(["antigravity", "codex", "user", "idle", "system"]);
+const phase = z.enum(["planning", "awaiting_approval", "codex_coding", "reviewing", "codex_fixing", "done", "blocked", "idle"]).catch("idle");
+const actor = z.enum(["antigravity", "codex", "user", "idle", "system"]).catch("system");
 export type Phase = z.infer<typeof phase>;
+
+/** 旧归档缺省或置空的展示文本不影响其余记录的解析 */
+const optionalText = z.string().nullish().transform(value => value ?? "");
 
 /** 派发与交差事件共用的归档路径和运行参数 */
 const runFields = {
   run_id: z.string().optional(),
-  mode: z.enum(["exec", "resume"]).optional(),
+  mode: z.string().nullish(),
   session_id: z.string().nullish(),
   sandbox: z.string().nullish(),
   model: z.string().nullish(),
@@ -24,16 +27,16 @@ const eventSchema = z.object({
   event_id: z.string(),
   timestamp: z.string(),
   actor,
-  kind: z.enum(["plan", "approval", "dispatch", "review", "review_fix", "completed", "blocked", "codex_done"]),
+  kind: z.string(),
   title: z.string(),
-  detail: z.string().optional(),
+  detail: optionalText,
   duration_sec: z.number().optional(),
   exit_code: z.number().nullable().optional(),
-  git_status: z.array(z.string()).optional(),
-  diff_stat: z.string().optional(),
-  prompt_preview: z.string().optional(),
+  git_status: z.array(z.string()).nullish(),
+  diff_stat: optionalText,
+  prompt_preview: z.string().nullish(),
   prompt_truncated: z.boolean().optional(),
-  last_message_preview: z.string().optional(),
+  last_message_preview: z.string().nullish(),
   last_message_truncated: z.boolean().optional(),
 });
 export interface TimelineEvent extends z.infer<typeof eventSchema> {}
@@ -54,7 +57,7 @@ const taskBase = z.object({
   track: z.enum(["track_a", "track_b"]),
   phase,
   active_actor: actor,
-  milestone: z.string(),
+  milestone: optionalText,
   round_num: z.number(),
   max_rounds: z.number(),
   started_at: z.string(),
@@ -64,12 +67,14 @@ const taskBase = z.object({
   codex_model: z.string().nullish(),
   codex_effort: z.string().nullish(),
   git_branch: z.string().nullish(),
-  changed_files: z.array(z.string()),
-  summary: z.string(),
+  changed_files: z.array(z.string()).nullable().default([]).transform(files => files ?? []),
+  summary: optionalText,
 });
 
 /** 任务正文含事件，实时状态只保留最近 30 条 */
-export const taskSchema = taskBase.extend({ events: z.array(eventSchema) });
+export const taskSchema = taskBase.extend({
+  events: z.array(eventSchema).nullable().default([]).transform(events => events ?? []),
+});
 export interface TaskRecord extends z.infer<typeof taskSchema> {}
 
 /** 历史卡片由 summarize_task_card 聚合，不含事件正文 */
@@ -94,7 +99,7 @@ const liveSchema = z.object({
   active_actor: actor.optional(),
   started_epoch: z.number().optional(),
   elapsed_sec: z.number().optional(),
-  last_action: z.string().optional(),
+  last_action: optionalText,
   stale_process_exited: z.boolean().optional(),
 });
 export interface LiveStatus extends z.infer<typeof liveSchema> {}
