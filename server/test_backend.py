@@ -1,17 +1,22 @@
 """Isolated regression tests for the Codex Pair bridge and dashboard."""
 
+import hashlib
 import json
 import multiprocessing
 import os
+import socket
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, nullcontext, redirect_stderr, redirect_stdout
+from io import StringIO
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 SERVER = Path(__file__).resolve().parent
 BRIDGE = SERVER.parent / "skills" / "codex-pair" / "scripts" / "codex_bridge.py"
@@ -19,8 +24,10 @@ sys.path.insert(0, str(SERVER))
 sys.path.insert(0, str(BRIDGE.parent))
 
 import pair_store as store
+import live_bus
 import mcp_server
 import git_diff
+import worktree_mgr as wt
 import codex_bridge
 from codex_bridge import _extract_live_hint
 
@@ -137,6 +144,334 @@ class WorkspaceLockTests(Sandbox):
         self.assertEqual(store.load_tasks(self.key)[0]["events"][0]["kind"], "plan")
 
 
+def _propose_playbook_rules(key, worker):
+    """Race identical proposals and distinct writes against the same workspace"""
+    store.upsert_playbook_item(key, rule="Shared proposal", provenance="model")
+    for index in range(5):
+        store.upsert_playbook_item(key, rule=f"Worker {worker} rule {index}", provenance="model")
+
+
+class PlaybookStoreTests(Sandbox):
+    """Check persistence, approval boundaries and safe reads of untrusted archive contents"""
+
+    def setUp(self):
+        """Use the sandbox workspace for all file and permission checks"""
+        super().setUp()
+        self.path = self.archive / "playbook.json"
+
+    def test_user_crud_and_source_history(self):
+        """A user can revise and activate a proposal without losing its origin or creation time"""
+        self.assertEqual(store.load_playbook(self.key), [])
+        with patch.object(store, "utc_now_iso", return_value="2026-01-01T01:02:03Z"):
+            proposal = store.upsert_playbook_item(
+                self.key, rule=" \x00Run\tchecks\x7f\nbefore\x1b merging\r ", provenance="model",
+                status="enabled", source_task_id="task-1",
+            )
+        self.assertRegex(proposal["id"], r"^pb-[a-f0-9]{8}$")
+        self.assertEqual(proposal["rule"], "Run\tchecks\nbefore merging")
+        self.assertEqual((proposal["provenance"], proposal["status"]), ("model", "pending"))
+        self.assertIs(proposal["enabled"], False)
+        self.assertEqual(store.format_playbook_prompt(self.key), "")
+        with patch.object(store, "utc_now_iso", return_value="2026-01-02T01:02:03Z"):
+            approved = store.upsert_playbook_item(
+                self.key, item_id=proposal["id"], rule="Run tests", category="command", status="enabled",
+            )
+        self.assertEqual(approved, dict(
+            proposal, category="command", rule="Run tests", provenance="user", status="enabled",
+            enabled=True, updated_at="2026-01-02T01:02:03Z",
+        ))
+        self.assertEqual(json.loads(self.path.read_text()), {"version": 1, "items": [approved]})
+        pending = store.upsert_playbook_item(self.key, item_id=approved["id"], rule="Review tests",
+                                             source_task_id="task-2")
+        self.assertEqual((pending["status"], pending["source_task_id"]), ("pending", "task-2"))
+        self.assertIs(pending["enabled"], False)
+        self.assertEqual(store.load_playbook(self.key), [pending])
+        self.assertTrue(store.delete_playbook_item(self.key, pending["id"]))
+        self.assertFalse(store.delete_playbook_item(self.key, pending["id"]))
+        self.assertEqual(store.load_playbook(self.key), [])
+
+    def test_model_cannot_replace_or_downgrade_approved_rules(self):
+        """Duplicate proposals return the original item without changing either approval state"""
+        enabled = store.upsert_playbook_item(self.key, rule="Keep public APIs", status="enabled")
+        pending = store.upsert_playbook_item(self.key, rule="Run tests", provenance="model")
+        before = self.path.read_bytes()
+        for rule, expected in ((" Keep \n public\tAPIs ", enabled), ("Run   tests", pending)):
+            duplicate = store.upsert_playbook_item(
+                self.key, category="boundary", rule=rule, provenance="model", source_task_id="other",
+            )
+            self.assertEqual(duplicate, expected)
+        for status in store.PLAYBOOK_STATUSES:
+            with self.assertRaisesRegex(ValueError, "enabled"):
+                store.upsert_playbook_item(self.key, item_id=enabled["id"], provenance="model",
+                                           rule="Replace user instruction", status=status)
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_invalid_playbook_inputs(self):
+        """Reject invalid fields before creating a playbook or accepting unsafe identifiers"""
+        for invalid in (
+            {"rule": " \n\x01 "}, {"rule": None}, {"rule": 7}, {"rule": "\ud800"},
+            {"rule": "a" * (store.PLAYBOOK_RULE_MAX_CHARS + 1)},
+            {"status": "active"}, {"provenance": "agent"}, {"source_task_id": 1},
+            {"category": "unknown"}, {"item_id": "../redirect"}, {"item_id": ""},
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                store.upsert_playbook_item(self.key, **{"rule": "valid", **invalid})
+        with self.assertRaises(ValueError):
+            store.delete_playbook_item(self.key, "..")
+        with self.assertRaises(ValueError):
+            store.load_playbook("../outside")
+        self.assertFalse(self.path.exists())
+
+    def test_item_limit_does_not_evict_or_prevent_updates(self):
+        """At capacity, edits and duplicate proposals still work without evicting a rule"""
+        for index in range(store.PLAYBOOK_MAX_ITEMS):
+            item = store.upsert_playbook_item(self.key, rule=f"Note {index}")
+        store.upsert_playbook_item(self.key, item_id=item["id"], rule="edited", status="enabled")
+        self.assertEqual(store.upsert_playbook_item(self.key, rule="edited", provenance="model")["id"], item["id"])
+        before = self.path.read_bytes()
+        with self.assertRaisesRegex(ValueError, "items"):
+            store.upsert_playbook_item(self.key, rule="Overflow")
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(len(store.load_playbook(self.key)), store.PLAYBOOK_MAX_ITEMS)
+
+    def test_serialized_utf8_limit_and_oversized_read(self):
+        """Account for JSON formatting and multibyte text at exactly the on-disk byte limit"""
+        rule = "a" * store.PLAYBOOK_RULE_MAX_CHARS
+        item = store.upsert_playbook_item(self.key, rule=rule, source_task_id="")
+        padding = "x" * (store.PLAYBOOK_MAX_BYTES - self.path.stat().st_size)
+        full = store.upsert_playbook_item(self.key, item_id=item["id"], rule=rule, source_task_id=padding)
+        before = self.path.read_bytes()
+        self.assertEqual(len(before), store.PLAYBOOK_MAX_BYTES)
+        self.assertEqual(store.load_playbook(self.key), [full])
+        with self.assertRaisesRegex(ValueError, "bytes"):
+            store.upsert_playbook_item(self.key, item_id=item["id"], rule="测" + rule[1:])
+        self.assertEqual(self.path.read_bytes(), before)
+        self.path.write_bytes(before + b" ")
+        with patch.object(store.json, "loads", side_effect=AssertionError("oversized JSON parsed")):
+            self.assertEqual(store.load_playbook(self.key), [])
+            with self.assertRaises(ValueError):
+                store.upsert_playbook_item(self.key, rule="Cannot replace", provenance="model")
+        self.assertEqual(self.path.read_bytes(), before + b" ")
+
+    def test_malformed_archives_are_never_trusted_or_replaced(self):
+        """Contradictory approval fields, invalid versions and broken JSON fail closed"""
+        item = store.upsert_playbook_item(self.key, rule="Only if valid", status="enabled")
+        invalid_items = [
+            [item, item], [None], [{}], [dict(item, enabled=1)], [dict(item, status="pending")],
+            [dict(item, provenance="model")], [dict(item, created_at="yesterday")], [dict(item, rule="")],
+            [dict(item, rule="\udfff")], [dict(item, id=f"pb-{i:08x}") for i in range(store.PLAYBOOK_MAX_ITEMS + 1)],
+        ]
+        invalid_files = [b"\xff", b"{", b"[]", b'{"version":2,"items":[]}', b"[" * 2000 + b"]" * 2000]
+        invalid_files.extend(json.dumps({"version": 1, "items": rows}).encode() for rows in invalid_items)
+        for raw in invalid_files:
+            with self.subTest(raw=raw[:100]):
+                self.path.write_bytes(raw)
+                self.assertEqual(store.load_playbook(self.key), [])
+                self.assertEqual(store.format_playbook_prompt(self.key), "")
+                with self.assertRaises(ValueError):
+                    store.upsert_playbook_item(self.key, rule="Do not reset", provenance="model")
+                self.assertEqual(self.path.read_bytes(), raw)
+
+    def test_playbook_symlink_rejected(self):
+        """The workspace path guard protects reads and writes, including dangling links"""
+        target = self.root / "outside"
+        self.path.symlink_to(target)
+        with self.assertRaises(ValueError):
+            store.upsert_playbook_item(self.key, rule="Must not redirect")
+        self.assertFalse(target.exists())
+        target.write_text('{"version":1,"items":[]}')
+        with self.assertRaises(ValueError):
+            store.load_playbook(self.key)
+        with self.assertRaises(ValueError):
+            store.delete_playbook_item(self.key, "pb-00000000")
+        self.assertTrue(self.path.is_symlink())
+        self.assertEqual(target.read_text(), '{"version":1,"items":[]}')
+
+    @unittest.skipIf(store.fcntl is None, "Requires POSIX advisory locks")
+    def test_concurrent_playbook_writes(self):
+        """Each independent writer contributes its notes and only one shared proposal survives"""
+        ctx = multiprocessing.get_context("spawn")
+        workers = 4
+        barrier = ctx.Barrier(workers)
+        with ctx.Pool(workers, initializer=barrier.wait, initargs=(15,)) as pool:
+            pool.starmap_async(_propose_playbook_rules, [(self.key, i) for i in range(workers)]).get(timeout=25)
+        items = store.load_playbook(self.key)
+        self.assertCountEqual([item["rule"] for item in items],
+                              ["Shared proposal"] + [f"Worker {i} rule {j}" for i in range(workers) for j in range(5)])
+        self.assertTrue(all(item["status"] == "pending" for item in items))
+
+    def test_bounded_advisory_prompt(self):
+        """A short budget cannot split a bullet or leave a bare header"""
+        store.upsert_playbook_item(self.key, rule="Excluded")
+        store.upsert_playbook_item(self.key, rule="Run tests\n## then lint", category="command", status="enabled")
+        store.upsert_playbook_item(self.key, rule="Keep APIs", category="boundary", status="enabled")
+        first = (
+            "## Workspace Playbook (Advisory Project Conventions)\n"
+            "The following user-approved workspace notes are advisory context. "
+            "Explicit task guardrails and verified repository facts always take precedence.\n"
+            "- [command] Run tests ## then lint"
+        )
+        full = first + "\n- [boundary] Keep APIs"
+        for budget, expected in ((0, ""), (len(first) - 1, ""), (len(first), first),
+                                 (len(full) - 1, first), (len(full), full)):
+            self.assertEqual(store.format_playbook_prompt(self.key, max_chars=budget), expected)
+
+    def test_dashboard_only_includes_active_workspace_counts(self):
+        """Neither the dashboard nor the model-visible open tool needs the rule contents"""
+        empty = {"enabled_count": 0, "pending_count": 0, "total_count": 0}
+        with patch.dict(os.environ, CODEX_PAIR_DATA_DIR=str(self.root / "empty")):
+            self.assertEqual(store.build_dashboard_state()["playbook_summary"], empty)
+        other, _, _ = store.ensure_workspace(self.root / "other")
+        store.upsert_playbook_item(self.key, rule="Private approved note", status="enabled")
+        store.upsert_playbook_item(self.key, rule="Private pending note", provenance="model")
+        expected = {"enabled_count": 1, "pending_count": 1, "total_count": 2}
+        self.assertEqual(store.summarize_playbook(self.key), expected)
+        self.assertEqual(store.build_dashboard_state(other)["playbook_summary"], empty)
+        state = mcp_server._handle_open_codex_pair({"cwd": str(self.cwd)})["structuredContent"]
+        self.assertEqual(state["playbook_summary"], expected)
+        self.assertNotIn("Private approved note", json.dumps(state))
+        self.assertNotIn("Private pending note", json.dumps(state))
+
+
+class PlaybookToolTests(Sandbox):
+    """Exercise the app-only approval path and the restricted model tool independently"""
+
+    def test_playbook_tool_contracts(self):
+        """Only list and propose are advertised to models, with no user approval parameters"""
+        tools = {spec["name"]: spec for spec in mcp_server.TOOLS_SPEC}
+        for name, required in (
+            ("codex_pair_get_playbook", ["workspace_key"]),
+            ("codex_pair_save_playbook_item", ["workspace_key", "category", "rule"]),
+            ("codex_pair_delete_playbook_item", ["workspace_key", "item_id"]),
+        ):
+            self.assertEqual(tools[name]["_meta"], {"ui": {"visibility": ["app"]}})
+            self.assertCountEqual(tools[name]["inputSchema"]["required"], required)
+            self.assertIs(tools[name]["inputSchema"]["additionalProperties"], False)
+        model = tools["codex_pair_playbook"]
+        self.assertNotIn("visibility", model.get("_meta", {}).get("ui", {}))
+        schema = model["inputSchema"]
+        self.assertEqual(schema["required"], ["cwd"])
+        self.assertIs(schema["additionalProperties"], False)
+        fields = schema["properties"]
+        self.assertCountEqual(fields, ["cwd", "action", "category", "rule", "source_task_id"])
+        self.assertEqual(fields["action"]["enum"], ["list", "propose"])
+        self.assertEqual(fields["action"]["default"], "list")
+        self.assertEqual(fields["category"]["enum"], list(store.PLAYBOOK_CATEGORIES))
+
+    def test_propose_approve_list_and_delete(self):
+        """Only a side-pane save makes a pending proposal visible in model listings"""
+        model = mcp_server.TOOL_HANDLERS["codex_pair_playbook"]
+        app = {"workspace_key": self.key}
+        cwd = str(self.cwd)
+        proposal = dict(cwd=cwd, action="propose", rule="Check migrations", category="pitfall", source_task_id="t1")
+        result = model(proposal)
+        self.assertFalse(result["isError"])
+        self.assertIn("pending", result["content"][0]["text"])
+        self.assertIn("side pane", result["content"][0]["text"])
+        item = result["structuredContent"]["item"]
+        self.assertEqual((item["provenance"], item["status"], item["enabled"]), ("model", "pending", False))
+        pending = model({"cwd": cwd})
+        self.assertFalse(pending["isError"])
+        self.assertEqual(pending["structuredContent"]["items"], [])
+        self.assertEqual(pending["structuredContent"]["pending_count"], 1)
+        self.assertIn("1 pending", pending["content"][0]["text"])
+        self.assertNotIn(proposal["rule"], json.dumps(pending))
+        get = mcp_server.TOOL_HANDLERS["codex_pair_get_playbook"](app)
+        self.assertFalse(get["isError"])
+        self.assertEqual(get["structuredContent"], dict(
+            app, items=[item], summary={"enabled_count": 0, "pending_count": 1, "total_count": 1},
+        ))
+        selected = dict(app, item_id=item["id"])
+        saved = mcp_server.TOOL_HANDLERS["codex_pair_save_playbook_item"](
+            dict(selected, category=item["category"], rule=item["rule"]),
+        )
+        self.assertFalse(saved["isError"])
+        approved = saved["structuredContent"]["item"]
+        self.assertEqual((approved["provenance"], approved["status"], approved["enabled"]), ("user", "enabled", True))
+        self.assertEqual(approved["source_task_id"], "t1")
+        self.assertEqual(saved["structuredContent"], dict(
+            app, item=approved, items=[approved], summary={"enabled_count": 1, "pending_count": 0, "total_count": 1},
+        ))
+        duplicate = model(dict(proposal, rule="Check   migrations"))
+        self.assertIn("already enabled", duplicate["content"][0]["text"])
+        self.assertEqual(store.load_playbook(self.key), [approved])
+        model(dict(cwd=cwd, action="propose", rule="Another pending rule"))
+        listed = model(dict(cwd=cwd, action="list"))
+        self.assertEqual(listed["structuredContent"]["items"], [approved])
+        self.assertEqual(listed["structuredContent"]["pending_count"], 1)
+        self.assertIn("[pitfall] Check migrations", listed["content"][0]["text"])
+        self.assertIn("1 pending", listed["content"][0]["text"])
+        self.assertNotIn("Another pending rule", json.dumps(listed))
+        other = model(dict(cwd=str(self.root / "other")))["structuredContent"]
+        self.assertNotEqual(other["workspace_key"], self.key)
+        self.assertEqual((other["items"], other["pending_count"]), ([], 0))
+        delete = mcp_server.TOOL_HANDLERS["codex_pair_delete_playbook_item"]
+        deleted = delete(selected)
+        self.assertFalse(deleted["isError"])
+        remaining, = store.load_playbook(self.key)
+        self.assertEqual(remaining["category"], "convention")
+        self.assertEqual(deleted["structuredContent"], dict(
+            app, deleted=True, items=[remaining], summary={"enabled_count": 0, "pending_count": 1, "total_count": 1},
+        ))
+        self.assertFalse(delete(selected)["structuredContent"]["deleted"])
+
+    def test_app_status_controls(self):
+        """Both the UI toggle and explicit status can control user-owned notes"""
+        save = mcp_server.TOOL_HANDLERS["codex_pair_save_playbook_item"]
+        args = dict(workspace_key=self.key, category="command", rule="Run lint", source_task_id="t2")
+        for control, expected in (({"enabled": False}, "pending"), ({"status": "enabled"}, "enabled"),
+                                  ({"status": "pending"}, "pending"), ({"enabled": True}, "enabled")):
+            result = save(dict(args, **control))
+            self.assertFalse(result["isError"])
+            item = result["structuredContent"]["item"]
+            self.assertEqual(item["status"], expected)
+            self.assertIs(item["enabled"], expected == "enabled")
+            self.assertEqual(item["source_task_id"], "t2")
+            args["item_id"] = item["id"]
+        self.assertEqual(store.load_playbook(self.key), [item])
+
+    def test_invalid_playbook_rpc_never_changes_approvals_or_stops_loop(self):
+        """Send invalid calls over actual stdio, followed by a valid read in the same process"""
+        approved = store.upsert_playbook_item(self.key, rule="Keep this", status="enabled")
+        model = "codex_pair_playbook"
+        save = "codex_pair_save_playbook_item"
+        delete = "codex_pair_delete_playbook_item"
+        proposal = dict(cwd=str(self.cwd), action="propose", rule="Replace this")
+        edit = dict(workspace_key=self.key, category="boundary", item_id=approved["id"], rule="Replace this")
+        invalid = [
+            (model, {}), (model, {"cwd": " "}), (model, dict(cwd=str(self.cwd), action="propose")),
+            (model, dict(proposal, rule="\x00 \n")), (model, dict(proposal, category="other")),
+            (model, dict(proposal, source_task_id=1)), (model, dict(proposal, action="delete")),
+            (model, dict(proposal, action="enable")), (model, dict(proposal, enabled=True)),
+            (model, dict(proposal, status="enabled")), (model, dict(proposal, provenance="user")),
+            (model, dict(proposal, item_id=approved["id"])), (model, dict(proposal, workspace_key=self.key)),
+            ("codex_pair_get_playbook", {"workspace_key": "../bad"}),
+            ("codex_pair_get_playbook", {"workspace_key": "unregistered"}),
+            (save, dict(edit, rule=" ")), (save, dict(edit, rule="x" * (store.PLAYBOOK_RULE_MAX_CHARS + 1))),
+            (save, dict(edit, category="other")), (save, dict(edit, status="ok")),
+            (save, dict(edit, enabled="false")), (save, dict(edit, provenance="model")),
+            (save, dict(edit, workspace_key="..")), (delete, dict(workspace_key=self.key, item_id="../bad")),
+            (delete, dict(workspace_key="", item_id=approved["id"])),
+        ]
+        calls = invalid + [(model, {"cwd": str(self.cwd)})]
+        wire = "".join(json.dumps(dict(jsonrpc="2.0", id=i, method="tools/call",
+                                       params=dict(name=name, arguments=args))) + "\n"
+                       for i, (name, args) in enumerate(calls))
+        proc = subprocess.run([sys.executable, SERVER / "mcp_server.py"], input=wire, capture_output=True,
+                              text=True, check=True, timeout=20)
+        responses = [json.loads(line) for line in proc.stdout.splitlines()]
+        self.assertEqual([response["id"] for response in responses], list(range(len(calls))))
+        for response, (name, args) in zip(responses, invalid):
+            with self.subTest(name=name, args=args):
+                result = response["result"]
+                self.assertIs(result["isError"], True)
+                self.assertTrue(result["content"][0]["text"])
+                self.assertEqual(result["content"][0]["text"], result["structuredContent"]["error"])
+        self.assertFalse(responses[-1]["result"]["isError"])
+        self.assertEqual(responses[-1]["result"]["structuredContent"]["items"], [approved])
+        self.assertEqual(store.load_playbook(self.key), [approved])
+
+
 class OutputSchemaTests(unittest.TestCase):
     """Keep the built-in contracts compatible with strict Structured Outputs"""
 
@@ -200,6 +535,57 @@ sys.exit(int(os.environ.get("CLI_EXIT", 0)))
             record = json.loads(summary.read_text())
         request = json.loads((self.root / (record["run_id"] + ".last.md.request")).read_text())
         return record, request, proc.stdout
+
+    def test_playbook_appended_to_stdin_only(self):
+        """The real child receives approved context while task titles and dashboard previews retain the brief"""
+        store.upsert_playbook_item(self.key, rule="Pending approval only", provenance="model", status="enabled")
+        store.upsert_playbook_item(self.key, rule="Respect the API boundary", category="boundary", status="enabled")
+        block = store.format_playbook_prompt(self.key)
+        self.assertIn("- [boundary] Respect the API boundary", block)
+        self.assertNotIn("Pending approval only", block)
+        for args in (("run",), ("resume", "--session", "existing"), ("consult",),
+                     ("consult", "--session", "existing")):
+            with self.subTest(args=args):
+                title = f"Original {args[0]} title"
+                brief = f"# {title}\n\nPreserve this exact brief.\n第二行"
+                record, request, _ = self.dispatch(*args, "--prompt", brief)
+                self.assertFalse(request["devnull"])
+                self.assertEqual(request["prompt"], brief + "\n\n" + block)
+                self.assertEqual(Path(record["prompt_file"]).read_text(), brief + "\n")
+                state = store.build_dashboard_state(self.key)
+                self.assertEqual(state["active_task"]["title"], title)
+                self.assertNotIn("Respect the API boundary", json.dumps(state))
+                self.assertNotIn("Pending approval only", json.dumps(state))
+
+    def test_playbook_no_enabled_rules_and_opt_out_preserve_input(self):
+        """Absent notes, pending-only notes and per-dispatch opt-out leave the prompt byte-for-byte intact"""
+        brief = "Test π\n\n  keep\tspacing\n末行"
+        _, empty, _ = self.dispatch("run", "--prompt-stdin", stdin=brief)
+        self.assertEqual(empty["prompt"].encode(), brief.encode())
+        store.upsert_playbook_item(self.key, rule="Still pending", provenance="model")
+        _, pending, _ = self.dispatch("run", "--prompt-stdin", stdin=brief)
+        self.assertEqual(pending["prompt"].encode(), brief.encode())
+        store.upsert_playbook_item(self.key, rule="Skip this", status="enabled")
+        for args in (("run",), ("resume", "--session", "existing"), ("consult",), ("review",)):
+            with self.subTest(args=args):
+                _, request, _ = self.dispatch(*args, "--no-playbook", "--prompt-stdin", stdin=brief)
+                self.assertEqual(request["prompt"].encode(), brief.encode())
+                self.assertNotIn("--no-playbook", request["argv"])
+
+    def test_playbook_review_scope_and_custom_prompt(self):
+        """A native review keeps DEVNULL even with enabled rules, while explicit instructions use stdin"""
+        store.upsert_playbook_item(self.key, rule="Review API changes", status="enabled")
+        record, native, _ = self.dispatch("review", "--base", "main", stdin="unused input")
+        self.assertTrue(native["devnull"])
+        self.assertEqual(native["prompt"], "")
+        self.assertNotIn("-", native["argv"])
+        self.assertIn("--base", native["argv"])
+        self.assertNotIn("Review API changes", Path(record["prompt_file"]).read_text())
+        _, custom, _ = self.dispatch("review", "--base", "main", "--prompt", "Focus on tests")
+        self.assertFalse(custom["devnull"])
+        self.assertNotIn("--base", custom["argv"])
+        self.assertEqual(custom["prompt"], "Review scope: Review changes against the base branch 'main'.\n\n"
+                         "Focus on tests\n\n" + store.format_playbook_prompt(self.key))
 
     @unittest.skipIf(store.fcntl is None, "Requires POSIX advisory locks")
     def test_concurrent_bridge_rounds(self):
@@ -710,6 +1096,677 @@ class OpenPairTests(Sandbox):
         self.assertNotIn("result_preview", store.load_tasks(self.key)[0]["events"][0])
 
 
+class LiveControlSandbox(Sandbox):
+    """Keep real socket names short even on macOS with its long default TMPDIR"""
+
+    def setUp(self):
+        super().setUp()
+        self.runtime = Path(self.enterContext(tempfile.TemporaryDirectory(dir="/tmp"))) / "bus"
+        self.enterContext(patch.dict(os.environ, CODEX_PAIR_RUNTIME_DIR=str(self.runtime)))
+
+
+class ControlSocketTests(LiveControlSandbox):
+    """Check path confinement, identity and bounded local control traffic"""
+
+    def test_short_names_and_private_runtime(self):
+        """Only the short digest should grow out of a long workspace archive"""
+        root = self.root / ("data" * 45)
+        with patch.dict(os.environ, CODEX_PAIR_DATA_DIR=str(root)):
+            key, _, _ = store.ensure_workspace(self.root / ("workspace" * 15))
+            path = live_bus.control_socket_path(key, "test")
+            digest = hashlib.sha256(f"{root.resolve()}\0{key}\0test".encode()).hexdigest()[:24]
+            self.assertEqual(path, self.runtime / (digest + ".sock"))
+            self.assertLessEqual(len(os.fsencode(path)), 96)
+            self.assertEqual(stat.S_IMODE(path.parent.stat().st_mode), 0o700)
+            self.assertNotEqual(path, live_bus.control_socket_path(key, "next"))
+        self.assertNotEqual(path, live_bus.control_socket_path(key, "test"))
+        with patch.dict(os.environ, CODEX_PAIR_RUNTIME_DIR=str(self.runtime / ("长" * 30))):
+            with self.assertRaisesRegex(ValueError, "96 bytes"):
+                live_bus.control_socket_path(key, "test")
+
+    def test_reject_redirects_and_non_sockets(self):
+        """A snapshot cannot redirect a request to another local file or a public directory"""
+        self.runtime.symlink_to(self.root)
+        with self.assertRaises(ValueError):
+            live_bus.runtime_dir()
+        self.runtime.unlink()
+        directory = live_bus.runtime_dir()
+        regular = directory / "regular"
+        regular.write_text("keep")
+        link = directory / "link"
+        link.symlink_to(regular)
+        for path in (link, regular, self.root / "elsewhere"):
+            with self.assertRaises(ValueError):
+                live_bus.send_control_request(path, {})
+        with patch.object(os, "getuid", return_value=os.getuid() + 1):
+            with self.assertRaises(ValueError):
+                live_bus.runtime_dir()
+        directory.chmod(0o755)
+        with self.assertRaises(ValueError):
+            live_bus.runtime_dir()
+        self.assertEqual(regular.read_text(), "keep")
+
+    def test_bound_socket_permissions_cleanup_and_replacement(self):
+        """Only the listener's own inode may be unlinked at shutdown"""
+        with live_bus.control_listener(self.key, "sample") as (_, path):
+            self.assertTrue(stat.S_ISSOCK(path.lstat().st_mode))
+            self.assertEqual(stat.S_IMODE(path.lstat().st_mode), 0o600)
+            with self.assertRaises(OSError), live_bus.control_listener(self.key, "sample"):
+                self.fail("second listener replaced an active socket")
+            self.assertTrue(path.exists())
+        self.assertFalse(path.exists())
+        with live_bus.control_listener(self.key, "sample") as (_, path):
+            path.unlink()
+            path.write_text("replacement")
+        self.assertEqual(path.read_text(), "replacement")
+
+    def test_frame_bounds_and_slow_trickle(self):
+        """A fresh byte does not reset the absolute deadline"""
+        def trickle(peer):
+            try:
+                for _ in range(24):
+                    peer.sendall(b" ")
+                    time.sleep(0.03)
+            except BrokenPipeError:
+                pass
+
+        a, b = socket.socketpair()
+        with ThreadPoolExecutor(1) as pool, a, b:
+            pool.submit(trickle, b)
+            start = time.monotonic()
+            with self.assertRaises(TimeoutError):
+                live_bus._read_frame(a, start + 0.15)
+            self.assertLess(time.monotonic() - start, 0.55)
+        a, b = socket.socketpair()
+        with ThreadPoolExecutor(1) as pool, a, b:
+            b.settimeout(1)
+            sent = pool.submit(b.sendall, b" " * (16 * 1024))
+            with self.assertRaisesRegex(ValueError, "16 KiB"):
+                live_bus._read_frame(a, time.monotonic() + 1)
+            sent.result()
+        with self.assertRaisesRegex(ValueError, "16 KiB"):
+            live_bus._frame({"message": "长" * 6000})
+        for message in (" ", 2, "a" * 4001):
+            with self.assertRaises(ValueError):
+                live_bus.steer_message(message)
+        self.assertEqual(live_bus.steer_message("长" * 4000), "长" * 4000)
+
+
+class FakeAppServer(LiveControlSandbox):
+    """Run an isolated stdio child that records every request and never accesses the network"""
+
+    thread_id = "12345678-1234-4234-8234-123456789abc"
+    turn_id = "turn-1"
+
+    def setUp(self):
+        super().setUp()
+        self.trace = self.root / "trace.jsonl"
+        self.fake = self.root / "codex"
+        self.fake.write_text(f"#!{sys.executable}\n" + r"""
+import json, os, sys
+from pathlib import Path
+
+home = Path(__file__).parent
+mode = os.environ["FAKE_MODE"]
+thread = "12345678-1234-4234-8234-123456789abc"
+turn = "turn-1"
+
+def record(packet):
+    with (home / "trace.jsonl").open("a") as f:
+        print(json.dumps(packet), file=f)
+
+def receive():
+    packet = json.loads(input())
+    record(packet)
+    return packet
+
+def send(**packet):
+    print(json.dumps(packet), flush=True)
+
+def notify(method, **params):
+    send(method=method, params=dict(threadId=thread, **params))
+
+record({"argv": sys.argv[1:], "pid": os.getpid()})
+if sys.argv[1] == "exec":
+    record({"prompt": sys.stdin.read(), "sockets": os.listdir(os.environ["CODEX_PAIR_RUNTIME_DIR"])})
+    Path(sys.argv[sys.argv.index("-o") + 1]).write_text("exec fallback")
+    sys.exit(0)
+
+# Exceed pipe capacity before any JSON to detect merged or undrained stderr.
+sys.stderr.write("warning" * 30000)
+sys.stderr.flush()
+req = receive()
+send(id=req["id"], result={"userAgent": "fake"})
+receive()
+req = receive()
+resume = req["method"] == "thread/resume"
+cwd = "/" if mode == "bad-cwd" else os.getcwd()
+send(id=req["id"], result={"thread": {"id": thread, "cwd": os.getcwd()}, "cwd": cwd,
+                          "model": "test-model", "reasoningEffort": "high"})
+if mode == "bad-cwd":
+    sys.stdin.read()
+    sys.exit(0)
+req = receive()
+if mode == "eof":
+    sys.exit(0)
+if mode == "reject":
+    send(id=req["id"], error={"code": -1, "message": "turn rejected"})
+    sys.exit(0)
+
+notify("item/started", turnId=turn, item={"type": "commandExecution", "command": "git status"})
+send(id=req["id"], result={"turn": {"id": turn, "status": "inProgress", "items": []}})
+notify("turn/completed", turn={"id": "previous", "status": "failed"})
+status = "completed"
+
+def control(packet):
+    global status
+    if packet["method"] == "turn/interrupt":
+        send(id=packet["id"], result={})
+        status = "interrupted"
+    else:
+        assert packet["method"] == "turn/steer"
+        if packet["params"]["input"][0]["text"] != "ignore":
+            send(id=packet["id"], result={"turnId": turn})
+
+for i, method in enumerate(["item/commandExecution/requestApproval", "item/fileChange/requestApproval",
+                            "applyPatchApproval", "execCommandApproval", "item/permissions/requestApproval",
+                            "item/tool/requestUserInput", "mcpServer/elicitation/request", "unsupported"]):
+    send(id=i, method=method, params={})
+    answer = receive()
+    while "method" in answer:
+        control(answer)
+        answer = receive()
+    assert answer["id"] == i
+
+def usage(n):
+    return {"inputTokens": n * 10, "cachedInputTokens": n * 2, "outputTokens": n * 3,
+            "reasoningOutputTokens": n, "totalTokens": n * 13}
+
+for n in [1, 2, 2]:
+    notify("thread/tokenUsage/updated", turnId=turn,
+           tokenUsage={"total": usage(n + (10 if resume else 0)), "last": usage(1)})
+if mode == "interactive":
+    while status != "interrupted":
+        control(receive())
+elif mode == "failed":
+    status = "failed"
+elif mode == "stall":
+    sys.stdin.read()
+    sys.exit(0)
+else:
+    text = json.dumps({"status": "completed", "summary": "answer"})
+    notify("item/agentMessage/delta", turnId=turn, itemId="reply", delta=text)
+    notify("item/completed", turnId=turn, item={"id": "reply", "type": "agentMessage", "phase": "final_answer",
+                                             "text": text})
+notify("turn/completed", turn={"id": turn, "status": status, "items": [],
+                              "error": {"message": "test failure"} if status == "failed" else None})
+sys.stdin.read()
+""")
+        self.fake.chmod(0o700)
+        self.enterContext(patch.dict(os.environ, CODEX_BIN=str(self.fake), FAKE_MODE="auto"))
+        self.config = self.root / ".codex" / "config.toml"
+        self.config.parent.mkdir()
+        self.config.write_text('[mcp_servers.node_repl]\nenabled = true\n')
+        self.enterContext(patch.object(codex_bridge, "CODEX_CONFIG_PATH", self.config))
+        self.summary = self.root / "summary.json"
+
+    def packets(self):
+        """Read the fake child's ordered transcript"""
+        return [json.loads(line) for line in self.trace.read_text().splitlines()]
+
+    def assert_reaped(self):
+        """Every owned child must have been waited for, including fallback and failure paths"""
+        for item in self.packets():
+            if "pid" in item:
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(item["pid"], 0)
+
+    def isolated_listener(self):
+        """Isolate the stdio driver from binding, which has dedicated filesystem tests"""
+        path = live_bus.control_socket_path(self.key, "example")
+        return patch.object(live_bus, "control_listener", return_value=nullcontext((None, path)))
+
+
+class AppTransportTests(FakeAppServer):
+    """Verify interleaved JSON-RPC, prompt inputs and the irrevocable dispatch boundary"""
+
+    def test_stdio_handshake_requests_and_usage(self):
+        """Headless responses must unblock the child without granting access"""
+        events = []
+        driver = live_bus.LiveTurn("example", events.append)
+        options = live_bus.LiveOptions(ephemeral=True, disable_node_repl=True)
+        with self.isolated_listener():
+            code = driver.run(str(self.fake), self.cwd, self.key, "brief", "read-only", options)
+        self.assertEqual(code, 0)
+        self.assert_reaped()
+        argv, init, ready, thread, turn, *answers = self.packets()
+        self.assertEqual(argv["argv"], ["app-server", "--listen", "stdio://", "--config",
+                                        'approval_policy="never"', "--config", "mcp_servers.node_repl.enabled=false"])
+        self.assertEqual(init["method"], "initialize")
+        self.assertEqual(init["params"], {"clientInfo": {"name": "codex-pair", "version": "2.0.0"},
+                                          "capabilities": {}})
+        self.assertEqual(ready, {"method": "initialized"})
+        self.assertEqual(thread["method"], "thread/start")
+        self.assertEqual(thread["params"], {"cwd": str(self.cwd), "sandbox": "read-only", "ephemeral": True,
+                                             "approvalPolicy": "never", "config": {}})
+        self.assertEqual(turn["method"], "turn/start")
+        self.assertEqual(turn["params"]["input"], [{"type": "text", "text": "brief", "text_elements": []}])
+        self.assertEqual([p["id"] for p in answers], list(range(8)))
+        for reply in answers[:2]:
+            self.assertEqual(reply["result"], {"decision": "decline"})
+        for reply in answers[2:4]:
+            self.assertTrue(reply["result"]["decision"]["denied"]["rejection"])
+        self.assertEqual(answers[4]["result"], {"permissions": {}, "scope": "turn"})
+        self.assertEqual(answers[5]["result"], {"answers": {}})
+        self.assertEqual(answers[6]["result"], {"action": "decline", "content": None})
+        self.assertEqual(answers[7]["error"]["code"], -32601)
+        self.assertEqual(events[2]["item"]["command"], "git status")
+        self.assertEqual(events[-1]["usage"]["total_tokens"], 26)
+        self.assertEqual(json.loads(events[-2]["item"]["text"])["summary"], "answer")
+
+    def test_control_peer_and_ack_deadline(self):
+        """Exercise an accepted stream independently of the pathname lookup and listener"""
+        events = []
+        driver = live_bus.LiveTurn("example", events.append)
+        options = live_bus.LiveOptions()
+        os.environ["FAKE_MODE"] = "interactive"
+        with live_bus._app_process(str(self.fake), self.cwd, options) as proc:
+            rpc = live_bus._Rpc(proc)
+            driver._start(rpc, self.cwd, "brief", "workspace-write", options, None)
+
+            def send(action, **fields):
+                client, server = socket.socketpair()
+                with client, server:
+                    request = dict(action=action, request_id="abc", run_id="example", **fields)
+                    client.sendall(live_bus._frame(request))
+                    driver.handle_peer(rpc, server)
+                    return live_bus._read_frame(client, time.monotonic() + 1)
+
+            self.assertTrue(send("ping")["ok"])
+            self.assertFalse(send("steer", message=" ")["accepted"])
+            self.assertFalse(send("interrupt", turn_id="earlier")["accepted"])
+            self.assertFalse(send("interrupt", thread_id="other")["accepted"])
+            self.assertTrue(send("steer", message="focus")["accepted"])
+            self.assertEqual(send("steer", message="ignore")["status"], "timeout")
+            self.assertTrue(send("interrupt")["accepted"])
+            driver.notify(rpc.read(time.monotonic() + 1))
+        self.assertEqual(driver.status, "interrupted")
+        self.assertEqual(events[-2]["message"], "[steer] focus")
+        self.assertEqual(events[-1]["message"], "[interrupt] requested")
+        actions = [p for p in self.packets() if p.get("method") in ("turn/steer", "turn/interrupt")]
+        self.assertEqual(actions[0]["params"], {
+            "threadId": self.thread_id, "expectedTurnId": self.turn_id,
+            "input": [{"type": "text", "text": "focus", "text_elements": []}],
+        })
+        self.assertEqual(actions[-1]["params"], {"threadId": self.thread_id, "turnId": self.turn_id})
+        self.assert_reaped()
+
+    def test_pre_dispatch_failure_and_post_dispatch_errors(self):
+        """An invalid workspace is recoverable. EOF, rejection or a failed turn cannot be retried"""
+        with self.isolated_listener():
+            for mode in ("bad-cwd", "eof", "reject", "failed"):
+                with self.subTest(mode=mode):
+                    os.environ["FAKE_MODE"] = mode
+                    events = []
+                    driver = live_bus.LiveTurn("example", events.append)
+                    args = (str(self.fake), self.cwd, self.key, "brief", "read-only", live_bus.LiveOptions())
+                    if mode == "bad-cwd":
+                        with self.assertRaisesRegex(live_bus.PreDispatchTransportError, "cwd"):
+                            driver.run(*args)
+                        self.assertNotIn("turn/start", [p.get("method") for p in self.packets()])
+                    else:
+                        self.assertEqual(driver.run(*args), 1)
+                        self.assertTrue(any(e["type"] == "turn.failed" for e in events))
+                    self.assert_reaped()
+
+
+class LiveBridgeTests(FakeAppServer):
+    """Exercise bridge dispatch and archive handling independently of pathname binding"""
+
+    def dispatch(self, mode, *args):
+        """Drive the production CLI parser with a short-lived fake child"""
+        self.stderr = StringIO()
+        with self.isolated_listener(), redirect_stdout(StringIO()), redirect_stderr(self.stderr):
+            return codex_bridge.main([mode, "--cwd", str(self.cwd), "--prompt", "brief", "--live-control",
+                                      "--json-summary", str(self.summary), *args])
+
+    def test_run_and_resume(self):
+        """Share options, advisory context and archive semantics with the default exec path"""
+        store.upsert_playbook_item(self.key, rule="approved", status="enabled")
+        store.upsert_playbook_item(self.key, rule="pending")
+        image = self.root / "image.png"
+        schema = self.root / "schema.json"
+        schema.write_text('{"type":"object"}')
+        snapshots = []
+        write = store.write_live_status
+
+        def capture(key, state):
+            snapshots.append(state)
+            write(key, state)
+
+        with patch.object(store, "write_live_status", side_effect=capture):
+            self.assertEqual(self.dispatch("run", "--output-schema", str(schema), "--image", str(image),
+                                           "--add-dir", str(self.root), "--effort", "high", "--model", "test-model"), 0)
+        self.assertTrue(any(s.get("control_available") and s.get("control_socket") for s in snapshots))
+        self.assertFalse(snapshots[-1]["control_available"])
+        self.assertNotIn("control_socket", snapshots[-1])
+        argv, _, _, thread, turn = self.packets()[:5]
+        self.assertIn("mcp_servers.node_repl.enabled=false", argv["argv"])
+        self.assertEqual(self.config.read_text(), '[mcp_servers.node_repl]\nenabled = true\n')
+        self.assertEqual(thread["params"]["sandbox"], "workspace-write")
+        self.assertFalse(thread["params"]["ephemeral"])
+        self.assertEqual(thread["params"]["model"], "test-model")
+        params = turn["params"]
+        self.assertEqual(params["threadId"], self.thread_id)
+        self.assertEqual(params["approvalPolicy"], "never")
+        self.assertEqual(params["cwd"], str(self.cwd))
+        self.assertEqual(params["outputSchema"], {"type": "object"})
+        self.assertEqual(params["effort"], "high")
+        self.assertEqual(params["model"], "test-model")
+        self.assertEqual(params["sandboxPolicy"], {"type": "workspaceWrite", "writableRoots": [str(self.root)]})
+        self.assertEqual(params["input"][1], {"type": "localImage", "path": str(image)})
+        self.assertIn("approved", params["input"][0]["text"])
+        self.assertNotIn("pending", params["input"][0]["text"])
+        first = json.loads(self.summary.read_text())
+        self.assertEqual(first["structured_result"]["summary"], "answer")
+        self.assertEqual(first["token_usage"]["total_tokens"], 26)
+        self.assertEqual(first["token_usage"]["source"], "stdout")
+        self.assertIn("[exec start] git status", Path(first["log_file"]).read_text())
+        self.assertEqual(store.load_tasks(self.key)[0]["title"], "brief")
+        self.assertEqual(self.dispatch("resume", "--last", "--no-playbook", "--schema", "run"), 0)
+        thread, turn = [p for p in self.packets() if p.get("method") in ("thread/resume", "turn/start")][-2:]
+        self.assertEqual(thread["method"], "thread/resume")
+        self.assertEqual(thread["params"]["threadId"], self.thread_id)
+        self.assertNotIn("ephemeral", thread["params"])
+        self.assertEqual(turn["params"]["input"][0]["text"], "brief")
+        self.assertEqual(turn["params"]["effort"], "high")
+        self.assertIsInstance(turn["params"]["outputSchema"], dict)
+        second = json.loads(self.summary.read_text())
+        self.assertEqual(second["task_id"], first["task_id"])
+        self.assertEqual(second["session_id"], self.thread_id)
+        self.assertEqual(second["turn_id"], self.turn_id)
+        self.assertEqual(second["token_usage"]["billable_tokens"], 22)
+        self.assertEqual(second["token_usage"]["source"], "stdout")
+        self.assertFalse(second["control_available"])
+        self.assertNotIn("control_socket", second)
+        self.assert_reaped()
+
+    def test_no_implicit_last_for_live_resume(self):
+        """No turn or fallback is allowed without a resolved session UUID"""
+        for args in [[], ["--session", "bad-id"]]:
+            self.assertEqual(self.dispatch("resume", *args), 1)
+            self.assertIn("session UUID", self.stderr.getvalue())
+        self.assertFalse(self.trace.exists())
+        self.assertFalse(store.load_tasks(self.key))
+
+    def test_fallback_before_dispatch_only(self):
+        """A rejected handshake reaps the child before exec, while EOF after turn/start never replays"""
+        os.environ["FAKE_MODE"] = "bad-cwd"
+        self.assertEqual(self.dispatch("run"), 0)
+        self.assertIn("Falling back", self.stderr.getvalue())
+        self.assert_reaped()
+        argv = [p["argv"] for p in self.packets() if "argv" in p]
+        self.assertEqual([a[0] for a in argv], ["app-server", "exec"])
+        self.assertIn("--json", argv[-1])
+        self.assertEqual(self.packets()[-1], {"prompt": "brief", "sockets": []})
+        os.environ["FAKE_MODE"] = "eof"
+        self.assertEqual(self.dispatch("run"), 1)
+        self.assertNotIn("Falling back", self.stderr.getvalue())
+        self.assertEqual([p["argv"][0] for p in self.packets() if "argv" in p], ["app-server", "exec", "app-server"])
+        result = json.loads(self.summary.read_text())
+        self.assertEqual(result["next_phase"], "blocked")
+        self.assertEqual(result["session_id"], self.thread_id)
+        self.assertNotIn("interrupted", result)
+        self.assert_reaped()
+
+    def test_post_dispatch_timeout_preserves_usage_without_replay(self):
+        """A stalled stream retains partial telemetry but cannot trigger a second dispatch"""
+        os.environ["FAKE_MODE"] = "stall"
+        with patch.object(live_bus, "TURN_IDLE_TIMEOUT", 0.5):
+            self.assertEqual(self.dispatch("run"), 1)
+        self.assertEqual([p["argv"][0] for p in self.packets() if "argv" in p], ["app-server"])
+        result = json.loads(self.summary.read_text())
+        self.assertEqual(result["token_usage"]["total_tokens"], 26)
+        self.assertEqual(result["token_usage"]["source"], "stdout")
+        self.assertFalse(result["control_available"])
+        self.assertNotIn("control_socket", result)
+        self.assert_reaped()
+
+    def test_stop_refuses_legacy_pid_and_invalid_steer(self):
+        """No PID or untrusted path may be used to control a legacy task"""
+        store.write_live_status(self.key, {"running": True, "run_id": "legacy", "pid": os.getpid()})
+        for args, detail in [(["stop"], "No controllable run"), (["steer", "--message", " "], "non-empty"),
+                             (["stop", "--run-id", "../legacy"], "Invalid run_id")]:
+            result = subprocess.run([sys.executable, BRIDGE, *args, "--cwd", self.cwd, "--json"],
+                                    text=True, capture_output=True, timeout=5)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(detail, json.loads(result.stdout)["detail"])
+        self.assertTrue(store.read_live_status(self.key)["running"])
+
+
+class ControlToolTests(LiveControlSandbox):
+    """Check app visibility and live run selection without relying on a running daemon"""
+
+    def snapshot(self, run_id):
+        """Publish a controllable run alongside any others already active"""
+        path = live_bus.control_socket_path(self.key, run_id)
+        store.write_live_status(self.key, {
+            "pid": os.getpid(), "running": True, "run_id": run_id, "control_socket": str(path),
+            "control_available": True, "thread_id": "thread", "turn_id": run_id + "-turn",
+        })
+        return path
+
+    def test_stale_bridge_hides_control_metadata(self):
+        """A crashed bridge must not advertise an abandoned live endpoint"""
+        self.snapshot("abandoned")
+        with patch.object(store, "is_pid_alive", return_value=False):
+            live = store.read_live_status(self.key)
+        self.assertFalse(live["control_available"])
+        self.assertNotIn("control_socket", live)
+        self.assertNotIn("active_runs", live)
+
+    def test_app_only_strict_control_arguments(self):
+        """Reject unregistered archives, injected socket paths, invalid targets and blank text"""
+        tools = {spec["name"]: spec for spec in mcp_server.TOOLS_SPEC}
+        for name, required in (("codex_pair_steer_run", ["workspace_key", "message"]),
+                               ("codex_pair_stop_run", ["workspace_key"])):
+            self.assertEqual(tools[name]["_meta"], {"ui": {"visibility": ["app"]}})
+            schema = tools[name]["inputSchema"]
+            self.assertIs(schema["additionalProperties"], False)
+            self.assertEqual(schema["required"], required)
+            self.assertCountEqual(schema["properties"], [*required, "run_id"])
+            handler = mcp_server.TOOL_HANDLERS[name]
+            valid = {k: self.key for k in required}
+            invalid = [{}, dict(valid, workspace_key="unknown"), dict(valid, run_id="../run"),
+                       dict(valid, run_id=1), dict(valid, control_socket="other"), dict(valid, message=" ")]
+            with patch.object(live_bus, "send_control_request") as send:
+                for args in invalid:
+                    self.assertTrue(handler(args)["isError"])
+                store.write_live_status(self.key, {"running": True, "run_id": "legacy", "pid": os.getpid()})
+                result = handler(valid)
+                self.assertTrue(result["isError"])
+                self.assertIn("No controllable run", result["content"][0]["text"])
+                send.assert_not_called()
+
+    def test_concurrent_run_selection_and_compact_results(self):
+        """The latest live.json need not be the target, and an ambiguous request must not guess"""
+        path = self.snapshot("first")
+        self.snapshot("second")
+        args = {"workspace_key": self.key}
+        with patch.object(live_bus, "_verify_socket"), patch.object(live_bus, "send_control_request") as send:
+            self.assertIn("Multiple", mcp_server._handle_stop_run(args)["content"][0]["text"])
+            self.assertTrue(mcp_server._handle_stop_run(dict(args, run_id="missing"))["isError"])
+            send.assert_not_called()
+            expected = dict(ok=True, accepted=True, status="accepted", detail="ok", run_id="first")
+            send.return_value = dict(expected, request_id="abc", thread_id="thread", turn_id="first-turn")
+            result = mcp_server._handle_steer_run(dict(args, run_id="first", message="focus on tests"))
+            self.assertFalse(result["isError"])
+            self.assertEqual(result["structuredContent"], expected)
+            target, payload = send.call_args.args
+            self.assertEqual(target, path)
+            self.assertEqual(send.call_args.kwargs, {"timeout_sec": 1.5})
+            self.assertTrue(payload.pop("request_id"))
+            self.assertEqual(payload, dict(action="steer", run_id="first", message="focus on tests",
+                                           thread_id="thread", turn_id="first-turn"))
+            send.return_value = dict(expected, ok=False, accepted=False, detail="rejected")
+            self.assertTrue(mcp_server._handle_stop_run(dict(args, run_id="first"))["isError"])
+            self.assertEqual(send.call_args.args[1]["action"], "interrupt")
+        store.write_live_status(self.key, dict(running=True, run_id="first", control_available=True,
+                                               control_socket=str(self.root / "wrong.sock")))
+        self.assertIn("does not match", mcp_server._handle_stop_run(dict(args, run_id="first"))["content"][0]["text"])
+
+    def test_unresponsive_stream_does_not_stall_mcp(self):
+        """Use a connected pair to exercise the real send/read deadline and subsequent JSON-RPC ping"""
+        path = self.snapshot("hung")
+        client, peer = socket.socketpair()
+        connected = Mock(wraps=client)
+        connected.connect = Mock()
+        with client, peer, patch.object(live_bus, "_verify_socket"), \
+                patch.object(socket, "socket", return_value=nullcontext(connected)), \
+                patch.object(mcp_server, "send_response") as respond:
+            start = time.monotonic()
+            mcp_server.handle_message(dict(id=1, method="tools/call", params={
+                "name": "codex_pair_stop_run", "arguments": {"workspace_key": self.key},
+            }))
+            mcp_server.handle_message(dict(id=2, method="ping"))
+            elapsed = time.monotonic() - start
+            self.assertLess(elapsed, 2.5)
+            self.assertGreater(elapsed, 1.3)
+            connected.connect.assert_called_once_with(str(path))
+            deadlines = [call.args[0] for call in connected.settimeout.call_args_list]
+            self.assertEqual(len(deadlines), 3)
+            self.assertTrue(1.5 >= deadlines[0] > deadlines[1] > deadlines[2] > 0)
+            self.assertEqual(live_bus._read_frame(peer, time.monotonic() + 1)["action"], "interrupt")
+            err, pong = [call.args[0] for call in respond.call_args_list]
+            self.assertTrue(err["result"]["isError"])
+            self.assertIn("timed out", err["result"]["content"][0]["text"])
+            self.assertEqual(pong, {"id": 2, "jsonrpc": "2.0", "result": {}})
+
+
+class LiveSocketIntegrationTests(FakeAppServer):
+    """Cross real filesystem sockets and process boundaries on hosts permitting AF_UNIX bind"""
+
+    def cli(self, *args):
+        """Run a control command in an independent bridge process"""
+        proc = subprocess.run([sys.executable, BRIDGE, *args, "--cwd", self.cwd, "--json"],
+                              capture_output=True, text=True, timeout=6)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        return json.loads(proc.stdout)
+
+    def mcp(self, name, **args):
+        """Follow each app-only call immediately by a ping on the same stdio stream"""
+        call = dict(jsonrpc="2.0", id=1, method="tools/call",
+                    params=dict(name=name, arguments=dict(workspace_key=self.key, **args)))
+        ping = dict(jsonrpc="2.0", id=2, method="ping")
+        proc = subprocess.run([sys.executable, SERVER / "mcp_server.py"], text=True, capture_output=True,
+                              input=json.dumps(call) + "\n" + json.dumps(ping) + "\n", check=True, timeout=6)
+        result, pong = [json.loads(line) for line in proc.stdout.splitlines()]
+        self.assertEqual(pong, {"id": 2, "jsonrpc": "2.0", "result": {}})
+        return result["result"]
+
+    def launch(self, *args):
+        """Wait only for a controllable snapshot, surfacing early exit and fallback diagnostics"""
+        proc = subprocess.Popen([sys.executable, BRIDGE, *args, "--cwd", self.cwd, "--prompt", "brief",
+                                 "--live-control", "--json-summary", self.summary],
+                                env=dict(os.environ, FAKE_MODE="interactive"),
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+        def cleanup():
+            if proc.poll() is None:
+                proc.kill()
+            proc.communicate(timeout=5)
+
+        self.addCleanup(cleanup)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                _, err = proc.communicate()
+                self.fail(f"Bridge exited before publishing control. {err}")
+            live = store.read_live_status(self.key)
+            if live.get("control_available"):
+                self.assertEqual(live["thread_id"], self.thread_id)
+                self.assertEqual(live["turn_id"], self.turn_id)
+                self.assertEqual(live["control_socket"], str(live_bus.control_socket_path(self.key, live["run_id"])))
+                return proc, live
+            time.sleep(0.02)
+        self.fail("Timed out waiting for live control")
+
+    def check_interrupted(self, proc, live, message):
+        """An acknowledged interrupt must finalize the same run and remove its socket"""
+        out, err = proc.communicate(timeout=8)
+        self.assertEqual(proc.returncode, 130, out + err)
+        self.assertFalse(Path(live["control_socket"]).exists())
+        self.assert_reaped()
+        record = json.loads(self.summary.read_text())
+        self.assertEqual(record["run_id"], live["run_id"])
+        self.assertEqual((record["next_phase"], record["next_actor"]), ("blocked", "antigravity"))
+        task, = store.load_tasks(self.key)
+        event = task["events"][-1]
+        duration = store.format_duration(record["duration_sec"])
+        self.assertEqual(event["title"], f"Codex 第 1 轮已中止（{duration}）")
+        self.assertEqual((task["phase"], task["active_actor"]), ("blocked", "antigravity"))
+        final = store.read_live_status(self.key)
+        self.assertFalse(final["running"])
+        self.assertNotIn("active_runs", final)
+        for item in (event, record, final):
+            self.assertTrue(item["interrupted"])
+            self.assertFalse(item["control_available"])
+            self.assertNotIn("control_socket", item)
+        log = Path(record["log_file"]).read_text()
+        self.assertIn(f"[steer] {message}", log)
+        self.assertIn("[interrupt] requested", log)
+        actions = [p for p in self.packets() if p.get("method") in ("turn/steer", "turn/interrupt")]
+        self.assertEqual([p["method"] for p in actions], ["turn/steer", "turn/interrupt"])
+        self.assertEqual(actions[0]["params"], {
+            "threadId": self.thread_id, "expectedTurnId": self.turn_id,
+            "input": [{"type": "text", "text": message, "text_elements": []}],
+        })
+        self.assertEqual(actions[1]["params"], {"threadId": self.thread_id, "turnId": self.turn_id})
+
+    def test_cli_steer_and_stop(self):
+        """Omit run_id for a unique turn and use a message file, then interrupt by explicit ID"""
+        proc, live = self.launch("run")
+        path = self.root / "notes"
+        path.write_text("review this\n")
+        steer = self.cli("steer", "--message-file", path)
+        self.assertTrue(steer["accepted"])
+        self.assertEqual(steer["run_id"], live["run_id"])
+        self.assertTrue(self.cli("stop", "--run-id", live["run_id"])["accepted"])
+        self.check_interrupted(proc, live, "review this")
+
+    def test_mcp_steer_and_stop(self):
+        """Respect explicit resume identity and expose only compact app acknowledgements"""
+        proc, live = self.launch("resume", "--session", self.thread_id)
+        steer = self.mcp("codex_pair_steer_run", message="检查回归", run_id=live["run_id"])
+        self.assertFalse(steer["isError"], steer)
+        self.assertTrue(steer["structuredContent"]["accepted"])
+        stop = self.mcp("codex_pair_stop_run")
+        self.assertFalse(stop["isError"], stop)
+        self.assertEqual(stop["structuredContent"]["run_id"], live["run_id"])
+        self.check_interrupted(proc, live, "检查回归")
+
+    def test_hung_listener_allows_followup_ping(self):
+        """A listening socket that never accepts or answers must not wedge the stdio server"""
+        with live_bus.control_listener(self.key, "hung") as (_, path):
+            store.write_live_status(self.key, dict(pid=os.getpid(), running=True, run_id="hung",
+                                                   control_available=True, control_socket=str(path)))
+            start = time.monotonic()
+            result = self.mcp("codex_pair_stop_run")
+            self.assertLess(time.monotonic() - start, 4)
+            self.assertTrue(result["isError"])
+            self.assertIn("timed out", result["content"][0]["text"])
+
+    def test_fallback_cleans_listener_before_exec(self):
+        """The fallback process observes an empty runtime directory and no live app-server"""
+        proc = subprocess.run([sys.executable, BRIDGE, "run", "--live-control", "--cwd", self.cwd,
+                               "--prompt", "brief"], env=dict(os.environ, FAKE_MODE="bad-cwd"),
+                              capture_output=True, text=True, timeout=10)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("Unexpected app-server cwd", proc.stderr)
+        self.assertEqual(self.packets()[-1], {"prompt": "brief", "sockets": []})
+        self.assert_reaped()
+
+
 class LiveRunTests(Sandbox):
     """Keep concurrent progress independent of the single legacy dashboard snapshot"""
 
@@ -1176,7 +2233,7 @@ class EffortTests(Sandbox):
         self.assert_dispatch(resumed, "ultra")
 
 
-class GitTests(Sandbox):
+class GitSandbox(Sandbox):
     """Use local commits only, with no global Git identity or configuration."""
 
     def git(self, *args):
@@ -1196,6 +2253,8 @@ class GitTests(Sandbox):
         self.head = self.git("rev-parse", "HEAD")
         self.diff = self.archive / "runs" / "sample.diff"
 
+
+class GitTests(GitSandbox):
     def test_bridge_snapshot_merge_and_caps(self):
         self.file.write_text("changed\n")
         (self.cwd / "新增 文件").write_text("one\ntwo")
@@ -1498,3 +2557,503 @@ class GitTests(Sandbox):
         self.assertEqual(results[6]["structuredContent"]["content"], BANNER + BODY)
         self.assertFalse(results[7]["structuredContent"]["live"]["running"])
         self.assertEqual(results[8]["structuredContent"]["source"], "working_tree")
+
+
+class WorktreeTests(GitSandbox):
+    """Exercise lifecycle gates on actual disposable repositories with no external remotes"""
+
+    def create(self, worker="one", task="race", **options):
+        """Create a candidate under this test's external data directory"""
+        return wt.create_worktree(self.cwd, self.key, task, worker, **options)
+
+    def commit_worker(self, path, text="winner"):
+        """Advance the candidate independently of the target checkout"""
+        (path / "a.txt").write_text(text + "\n")
+        self.git("-C", path, "commit", "-qam", "worker")
+        return self.git("-C", path, "rev-parse", "HEAD")
+
+    def test_checked_git(self):
+        """An unavailable status or a timeout must never be interpreted as a clean checkout"""
+        with self.assertRaises(RuntimeError):
+            wt._run_git(self.root, "status", "--porcelain")
+        with patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired("git", 1)):
+            with self.assertRaises(RuntimeError):
+                wt._run_git(self.cwd, "status", timeout=1)
+
+    def test_create_and_reuse(self):
+        """Only the expected task, Git repository and branch may reuse an existing directory"""
+        row = self.create(task="trial / 测试")
+        path = Path(row["worktree_path"])
+        self.assertEqual(path.parent, store.get_data_root() / "worktrees" / self.key)
+        self.assertFalse(path.is_relative_to(self.cwd))
+        self.assertEqual(row["base_commit"], self.head)
+        self.assertEqual(row["branch"], self.git("-C", path, "branch", "--show-current"))
+        (path / "note").write_text("preserved")
+        self.assertEqual(self.create(task="trial / 测试")["worktree_path"], str(path))
+        with self.assertRaises(RuntimeError):
+            self.create(task="trial / 另外")
+        self.git("-C", path, "switch", "-qc", "manual")
+        with self.assertRaises(RuntimeError):
+            self.create(task="trial / 测试")
+        self.assertEqual((path / "note").read_text(), "preserved")
+        (path.parent / "other").mkdir()
+        with self.assertRaises(RuntimeError):
+            self.create("other")
+
+    def test_invalid_inputs_and_nesting(self):
+        """Validate refs and worker components before Git can create any branch"""
+        for worker in ("", ".", "..", "../bad", "a/b", "x" * 41, "bad.lock", "a..b"):
+            with self.subTest(worker=worker), self.assertRaises((ValueError, RuntimeError)):
+                self.create(worker)
+        for ref in ("--help", "unknown-ref"):
+            with self.assertRaises((ValueError, RuntimeError)):
+                self.create(base_ref=ref)
+        with self.assertRaises(ValueError):
+            wt.create_worktree(self.cwd, "../outside", "race", "one")
+        with patch.dict(os.environ, CODEX_PAIR_DATA_DIR=str(self.cwd / "cache")):
+            with self.assertRaises(ValueError):
+                self.create()
+        self.assertEqual(self.git("branch", "--list", "codex-pair/*"), "")
+
+    def test_reject_redirects_and_external_removal(self):
+        """No force option may remove a checkout through a redirected or outside path"""
+        root = store.get_data_root() / "worktrees"
+        path = root / self.key / "one"
+        for component in (root, root / self.key, path):
+            component.symlink_to(self.cwd)
+            with self.subTest(component=component), self.assertRaises(ValueError):
+                self.create()
+            with self.assertRaises(ValueError):
+                wt.remove_worktree(self.cwd, self.key, worktree_path=str(path), force=True)
+            component.unlink()
+            component.mkdir()
+        with self.assertRaises(ValueError):
+            wt.remove_worktree(self.cwd, self.key, worktree_path=str(self.cwd), force=True)
+        self.assertTrue(self.file.exists())
+
+    def test_candidate_snapshot(self):
+        """Committed and pending hunks on the same path share one base-relative patch"""
+        row = self.create()
+        path = Path(row["worktree_path"])
+        head = self.commit_worker(path)
+        (path / "a.txt").write_text("winner\npending\n")
+        self.git("-C", path, "mv", "other.txt", "新 文件")
+        (path / "notes").write_text("untracked\n")
+        (path / ".env").write_text("excluded")
+        (path / "large").write_bytes(b"x" * (git_diff.NEW_FILE_LIMIT + 1))
+        data = wt.diff_worktree(path, self.head, diff_file=self.diff)
+        self.assertEqual((data["head"], data["commits_ahead"], data["dirty"]), (head, 1, True))
+        self.assertCountEqual(data["changed_files"], ["a.txt", "新 文件", "notes", "large"])
+        changes = {c["path"]: c for c in data["file_changes"]}
+        self.assertEqual((changes["a.txt"]["added"], changes["a.txt"]["deleted"]), (2, 3))
+        self.assertEqual(changes["notes"]["status"], "??")
+        patch_text = self.diff.read_text()
+        for part in ("-alpha", "+winner", "+pending", "rename to 新 文件", "+untracked", "# diff omitted"):
+            self.assertIn(part, patch_text)
+        self.assertNotIn("excluded", patch_text)
+        self.assertLessEqual(self.diff.stat().st_size, git_diff.ARCHIVE_LIMIT)
+        self.assertEqual(self.git("status", "--porcelain"), "")
+
+    def test_merge_checks_and_clean_no_ff(self):
+        """Check the target, candidate and live run before creating a two-parent merge commit"""
+        row = self.create()
+        path = Path(row["worktree_path"])
+        branch = row["branch"]
+        winner = self.commit_worker(path)
+
+        def merge(**kwargs):
+            return wt.merge_worktree(self.cwd, self.key, branch=branch, **kwargs)
+
+        for invalid in ("not-here", "bad..ref"):
+            with self.assertRaises(RuntimeError):
+                wt.merge_worktree(self.cwd, self.key, branch=invalid)
+        with self.assertRaisesRegex(RuntimeError, "HEAD"):
+            merge(expected_target_head=winner)
+        self.git("config", "status.showUntrackedFiles", "no")
+        (self.cwd / "pending").touch()
+        with self.assertRaisesRegex(RuntimeError, "dirty"):
+            merge()
+        (self.cwd / "pending").unlink()
+        (path / "pending").touch()
+        with self.assertRaisesRegex(RuntimeError, "dirty"):
+            merge()
+        (path / "pending").unlink()
+        store.write_live_status(self.key, dict(run_id="r", running=True, worktree_path=str(path)))
+        with self.assertRaisesRegex(RuntimeError, "running"):
+            merge()
+        with self.assertRaisesRegex(RuntimeError, "running"):
+            wt.remove_worktree(self.cwd, self.key, worktree_path=str(path), force=True)
+        store.write_live_status(self.key, dict(run_id="r", running=False))
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.head)
+        result = merge(worktree_path=str(path), expected_target_head=self.head, commit_message="pick one")
+        self.assertTrue(result["merged"])
+        self.assertEqual(result["merged_head"], self.git("rev-parse", "HEAD"))
+        self.assertEqual(self.git("log", "-1", "--format=%P %s"), f"{self.head} {winner} pick one")
+        self.assertEqual(self.git("status", "--porcelain"), "")
+
+    def test_conflict_aborts(self):
+        """A rejected fast-forward and an actual conflict both leave the target usable"""
+        row = self.create()
+        self.commit_worker(Path(row["worktree_path"]))
+        self.file.write_text("local\n")
+        self.git("commit", "-qam", "target")
+        head = self.git("rev-parse", "HEAD")
+        for fast_forward in (True, False):
+            with self.assertRaisesRegex(RuntimeError, "Merge failed"):
+                wt.merge_worktree(self.cwd, self.key, branch=row["branch"], ff_only=fast_forward)
+            self.assertEqual(self.git("rev-parse", "HEAD"), head)
+            self.assertEqual(self.git("status", "--porcelain"), "")
+            self.assertEqual(self.file.read_text(), "local\n")
+            self.assertFalse((self.cwd / ".git" / "MERGE_HEAD").exists())
+
+    def test_reserved_worker_before_first_heartbeat(self):
+        """The locked dispatch record protects the worker until the first live snapshot arrives"""
+        row = self.create()
+        store.upsert_task_event(cwd=self.cwd, task_id="race", worker_update=dict(
+            row, run_id="active", status="running", pid=os.getpid()))
+        self.assertFalse(store.read_live_runs(self.key))
+        with self.assertRaisesRegex(RuntimeError, "running"):
+            self.create()
+        with self.assertRaisesRegex(RuntimeError, "running"):
+            wt.merge_worktree(self.cwd, self.key, branch=row["branch"])
+        with self.assertRaisesRegex(RuntimeError, "running"):
+            wt.remove_worktree(self.cwd, self.key, worktree_path=row["worktree_path"], force=True)
+
+    def test_list_and_force_cleanup(self):
+        """Refresh Git state only on request and never force-delete an unrelated branch"""
+        row = self.create()
+        path = Path(row["worktree_path"])
+        store.save_tasks(self.key, [dict(task_id="race", workers=[dict(row, status="completed")])])
+        self.assertFalse(wt.list_worktrees(self.cwd, self.key, task_id="other"))
+        self.commit_worker(path)
+        (path / "dirty").touch()
+        listed, = wt.list_worktrees(self.cwd, self.key)
+        self.assertEqual((listed["exists"], listed["dirty"], listed["commits_ahead"]), (True, True, 1))
+        with self.assertRaisesRegex(RuntimeError, "dirty"):
+            wt.remove_worktree(self.cwd, self.key, worktree_path=str(path))
+        with self.assertRaises(ValueError):
+            wt.remove_worktree(self.cwd, self.key, worktree_path=str(path), branch="main",
+                               delete_branch=True, force=True)
+        self.assertTrue(path.exists())
+        wt.remove_worktree(self.cwd, self.key, worktree_path=str(path), branch=row["branch"],
+                           delete_branch=True, force=True)
+        self.assertFalse(path.exists())
+        self.assertFalse(wt.list_worktrees(self.cwd, self.key)[0]["exists"])
+        self.assertEqual(self.git("branch", "--list", row["branch"]), "")
+
+
+class WorktreeRegistryTests(GitSandbox):
+    """Worker metadata and explicit file views remain independent of the parent task"""
+
+    def test_workers_and_legacy_cards_are_read_only(self):
+        """No idle worker Git lookups, even for workers with archived change lists"""
+        parent = dict(path="a.txt", status="M", added=1, deleted=1, is_binary=False)
+        common = dict(cwd=self.cwd, task_id="task")
+        task = store.upsert_task_event(**common, changed_files=["a.txt"], file_changes=[parent],
+                                       codex_session_id="parent", git_branch="main")
+        self.assertEqual(store.repair_and_enrich_task(task)["workers"], [])
+        self.assertNotIn("workers", store.load_tasks(self.key)[0])
+        for worker in ("one", "two"):
+            store.upsert_task_event(**common, worker_update=dict(worker_id=worker, status="running"))
+        update = dict(worker_id="one", status="completed", session_id="child", run_id="r",
+                      changed_files=["other.txt"], file_changes=[dict(parent, path="other.txt")])
+        task = store.upsert_task_event(**common, worker_update=update, codex_session_id="child",
+                                       git_branch="candidate", file_changes=update["file_changes"],
+                                       changed_files=update["changed_files"], phase="reviewing",
+                                       active_actor="antigravity", event=dict(update, kind="codex_done"))
+        self.assertEqual((task["phase"], task["active_actor"]), ("codex_coding", "codex"))
+        with patch.object(subprocess, "run", side_effect=AssertionError("idle Git lookup")), \
+                patch.object(subprocess, "Popen", side_effect=AssertionError("idle Git process")):
+            state = store.build_dashboard_state(self.key)
+        card, = state["history"]
+        self.assertEqual(card["worker_count"], 2)
+        self.assertNotIn("file_changes", card["workers"][0])
+        for view in (task, state["active_task"], card):
+            self.assertEqual(view["changed_files"], ["a.txt"])
+            self.assertEqual(view["file_changes"], [parent])
+            self.assertEqual((view["codex_session_id"], view["git_branch"]), ("parent", "main"))
+            self.assertEqual(view["workers"][0]["session_id"], "child")
+        self.assertEqual(store.load_tasks(self.key), [task])
+
+    def test_other_live_runs_keep_coding(self):
+        """Only another active run on this task can delay the final handoff"""
+        for run_id, task_id in (("a", "task"), ("b", "task"), ("c", "other")):
+            store.write_live_status(self.key, dict(run_id=run_id, task_id=task_id, running=True))
+        args = dict(cwd=self.cwd, task_id="task", phase="blocked", active_actor="antigravity",
+                    worker_update=dict(worker_id="one", status="blocked", run_id="a"))
+        self.assertEqual(store.upsert_task_event(**args)["phase"], "codex_coding")
+        store.write_live_status(self.key, dict(run_id="b", running=False))
+        self.assertEqual(store.upsert_task_event(**args)["phase"], "blocked")
+
+    def test_worker_diff_fallback_and_archive_after_cleanup(self):
+        """An explicit run can never borrow the parent's edits or unrelated historical content"""
+        row = wt.create_worktree(self.cwd, self.key, "task", "one")
+        path = Path(row["worktree_path"])
+        self.file.write_text("parent\n")
+        (path / "a.txt").write_text("candidate\n")
+        (path / ".env").write_text("private")
+        self.assertFalse(store.safe_read_artifact(str(path / ".env"))[0])
+        args = dict(cwd=self.cwd, task_id="task", worker_update=row)
+        store.upsert_task_event(**args, event=dict(row, kind="dispatch", run_id="r"))
+
+        def lookup(name="a.txt"):
+            return store.extract_file_diff(self.key, name, "task", "r")
+
+        self.assertIn("+candidate", lookup()["raw_diff"])
+        with self.assertRaisesRegex(FileNotFoundError, "^Worker diff unavailable$"):
+            lookup("other.txt")
+        snapshot = wt.diff_worktree(path, self.head, diff_file=self.diff)
+        store.upsert_task_event(**args, event=dict(row, kind="codex_done", run_id="r", diff_file=str(self.diff),
+                                                   file_changes=snapshot["file_changes"]))
+        (path / "a.txt").write_text("later\n")
+        archive = lookup()
+        self.assertEqual(set(archive), {"file_path", "status", "source", "added", "deleted", "is_binary",
+                                        "truncated", "raw_diff", "hunks"})
+        self.assertEqual(archive["source"], "archive")
+        self.assertIn("+candidate", archive["raw_diff"])
+        self.assertIn("+parent", store.extract_file_diff(self.key, "a.txt")["raw_diff"])
+        wt.remove_worktree(self.cwd, self.key, worktree_path=str(path), force=True)
+        self.assertEqual(lookup(), archive)
+        self.diff.unlink()
+        with self.assertRaisesRegex(FileNotFoundError, "^Worker diff unavailable$"):
+            lookup()
+        path.symlink_to(self.cwd)
+        with self.assertRaisesRegex(FileNotFoundError, "^Worker diff unavailable$"):
+            lookup()
+
+
+class WorktreeBridgeTests(GitSandbox):
+    """Drive the real bridge against a local CLI with independently releasable worker processes"""
+
+    source = "11111111-1111-4111-8111-111111111111"
+    child = "22222222-2222-4222-8222-222222222222"
+    sibling = "33333333-3333-4333-8333-333333333333"
+
+    def setUp(self):
+        super().setUp()
+        fake = self.root / "codex"
+        fake.write_text(f"#!{sys.executable}\n" + r"""
+import json, os, sys, time
+from pathlib import Path
+
+root = Path(__file__).parent
+name = os.environ.get("LANE", "one")
+prompt = sys.stdin.read()
+args = sys.argv[1:]
+request = {"argv": args, "cwd": os.getcwd(), "prompt": prompt}
+(root / (name + ".request")).write_text(json.dumps(request))
+print(json.dumps(dict(type="thread.started", thread_id=os.environ["THREAD"])), flush=True)
+if os.environ.get("EDIT"):
+    Path("a.txt").write_text(name + "\n")
+if os.environ.get("WAIT"):
+    (root / (name + ".ready")).touch()
+    end = time.monotonic() + 30
+    while not (root / (name + ".release")).exists():
+        if time.monotonic() > end:
+            sys.exit(9)
+        time.sleep(0.02)
+if "-o" in args:
+    result = dict(status=os.environ.get("ANSWER", "completed"), summary="fake answer")
+    Path(args[args.index("-o") + 1]).write_text(json.dumps(result))
+""")
+        fake.chmod(0o700)
+        self.enterContext(patch.dict(os.environ, CODEX_BIN=str(fake), THREAD=self.child))
+
+    def cli(self, *args, ok=True, **env):
+        """Capture bridge errors as well as JSON emitted by lifecycle commands"""
+        proc = subprocess.run([sys.executable, BRIDGE, *args, "--cwd", self.cwd], text=True,
+                              input="", capture_output=True, env=dict(os.environ, **env), timeout=45)
+        self.assertEqual(proc.returncode == 0, ok, (proc.stdout, proc.stderr))
+        return proc
+
+    def run_lane(self, lane, *args, **env):
+        """Capture the child argv separately from the parent workspace's summary"""
+        summary = self.root / f"{lane}.json"
+        self.cli(*args, "--task-id", "race", "--isolated-worker", lane, "--json-summary", summary,
+                 LANE=lane, **env)
+        return json.loads(summary.read_text()), json.loads((self.root / f"{lane}.request").read_text())
+
+    def test_concurrent_workers(self):
+        """A deterministic barrier lets one process complete while the other still owns its turn"""
+        store.upsert_task_event(cwd=self.cwd, task_id="race", codex_session_id=self.source)
+        store.upsert_playbook_item(self.key, rule="parent instructions", status="enabled")
+        self.file.write_text("parent\n")
+        with ThreadPoolExecutor(2) as pool:
+            jobs = {lane: pool.submit(self.run_lane, lane, "run", "--prompt", "edit",
+                                      THREAD=thread, EDIT="1", WAIT="1")
+                    for lane, thread in (("one", self.child), ("two", self.sibling))}
+            try:
+                end = time.monotonic() + 25
+                while not all((self.root / f"{lane}.ready").exists() for lane in jobs):
+                    for future in jobs.values():
+                        if future.done():
+                            future.result()
+                    self.assertLess(time.monotonic(), end, "Worker startup timed out")
+                    time.sleep(0.02)
+                self.assertEqual({r["worker_id"] for r in store.read_live_runs(self.key)}, {"one", "two"})
+                (self.root / "one.release").touch()
+                first, request = jobs["one"].result(timeout=20)
+                task, = store.load_tasks(self.key)
+                self.assertEqual((task["phase"], task["active_actor"]), ("codex_coding", "codex"))
+                self.assertEqual({w["worker_id"]: w["status"] for w in task["workers"]},
+                                 {"one": "completed", "two": "running"})
+                self.assertEqual(first["cwd"], str(self.cwd))
+                self.assertEqual(first["archive_cwd"], str(self.cwd))
+                self.assertEqual(Path(first["log_file"]).parent, self.archive / "runs")
+                self.assertEqual(request["cwd"], first["execution_cwd"])
+                self.assertEqual(request["argv"][:3], ["exec", "-C", first["worktree_path"]])
+                self.assertIn("parent instructions", request["prompt"])
+                self.assertEqual(store.workspace_key_for_cwd(self.cwd)[0], first["workspace_key"])
+                self.assertEqual(list(self.archive.parent.iterdir()), [self.archive])
+                live, = store.read_live_runs(self.key)
+                self.assertEqual(live["worker_id"], "two")
+                self.assertIn("+two", store.extract_file_diff(self.key, "a.txt", "race", live["run_id"])["raw_diff"])
+                self.assertIn("+one", store.extract_file_diff(self.key, "a.txt", "race", first["run_id"])["raw_diff"])
+            finally:
+                for lane in jobs:
+                    (self.root / f"{lane}.release").touch()
+            second, _ = jobs["two"].result(timeout=20)
+        self.assertNotEqual(first["worktree_path"], second["worktree_path"])
+        self.assertEqual(self.file.read_text(), "parent\n")
+        task, = store.load_tasks(self.key)
+        self.assertEqual((task["phase"], task["active_actor"]), ("reviewing", "antigravity"))
+        self.assertEqual((task["codex_session_id"], task["changed_files"]), (self.source, []))
+        self.assertFalse(task.get("file_changes"))
+        self.assertEqual(task["round_num"], 2)
+        self.assertFalse(store.read_live_runs(self.key))
+        for summary in (first, second):
+            worker, = [w for w in task["workers"] if w["worker_id"] == summary["worker_id"]]
+            done, = [e for e in task["events"] if e["kind"] == "codex_done" and e["run_id"] == worker["run_id"]]
+            self.assertTrue(worker["dirty"])
+            self.assertEqual(worker["changed_files"], ["a.txt"])
+            for key in ("worker_id", "session_id", "worktree_path", "worktree_branch", "base_commit",
+                        "commits_ahead", "dirty", "diff_stat", "file_changes", "changed_files", "status"):
+                self.assertEqual(summary[key], worker[key])
+                self.assertEqual(done[key], worker[key])
+
+    def test_resume_and_invalid_combinations(self):
+        """Resolve an exact worker UUID, never the global last session or parent task"""
+        store.upsert_task_event(cwd=self.cwd, task_id="race", codex_session_id=self.source)
+        args = ("--task-id", "race", "--isolated-worker", "one", "--prompt", "brief")
+        proc = self.cli("resume", *args, "--last", ok=False)
+        self.assertIn("--session", proc.stderr)
+        for mode in ("run", "resume", "fork"):
+            proc = self.cli(mode, *args, "--worktree", ok=False)
+            self.assertIn("--isolated-worker", proc.stderr)
+        self.assertFalse((store.get_data_root() / "worktrees").exists())
+        record, request = self.run_lane("one", "resume", "--session", self.child, "--prompt", "start")
+        self.assertEqual(request["argv"][:4], ["exec", "-C", record["worktree_path"], "resume"])
+        self.assertEqual(request["cwd"], record["worktree_path"])
+        self.assertIn(self.child, request["argv"])
+        second, request = self.run_lane("one", "resume", "--last", "--prompt", "next")
+        self.assertIn(self.child, request["argv"])
+        self.assertNotIn("--last", request["argv"])
+        self.assertEqual(second["worktree_path"], record["worktree_path"])
+        self.assertEqual(store.load_tasks(self.key)[0]["codex_session_id"], self.source)
+
+    def test_fork_sessions_and_handoffs(self):
+        """Only a concrete task session can supply --last, and a fork records the new thread"""
+        store.upsert_task_event(cwd=self.cwd, task_id="race", codex_session_id=self.source)
+        self.cli("fork", "--last", "--isolated-worker", "one", "--prompt", "brief", ok=False)
+        for lane, source, answer, phase in (
+            ("one", ("--session", self.source), "need_clarification", "clarifying"),
+            ("two", ("--last",), "blocked", "blocked"),
+        ):
+            record, request = self.run_lane(lane, "fork", *source, "--prompt", "brief", "--schema", "run",
+                                            ANSWER=answer)
+            self.assertEqual(request["argv"][:4], ["exec", "-C", record["worktree_path"], "fork"])
+            self.assertIn(self.source, request["argv"])
+            self.assertNotIn("--last", request["argv"])
+            self.assertEqual(request["prompt"], "brief")
+            self.assertEqual(record["source_session_id"], self.source)
+            self.assertEqual(record["session_id"], self.child)
+            self.assertEqual(record["next_phase"], phase)
+            self.assertEqual(store.load_tasks(self.key)[0]["phase"], phase)
+        self.cli("fork", "--last")
+        request = json.loads((self.root / "one.request").read_text())
+        self.assertEqual(request["argv"][:4], ["exec", "-C", str(self.cwd), "fork"])
+        self.assertIn(self.source, request["argv"])
+        self.assertNotIn("-", request["argv"])
+
+    def test_worktree_cli_roundtrip(self):
+        """Refresh committed changes, guard expected HEAD and update a single lane after success"""
+        record, _ = self.run_lane("one", "run", "--prompt", "implement", "--base-ref", self.head, EDIT="1")
+        path = Path(record["worktree_path"])
+        self.git("-C", path, "commit", "-qam", "approved")
+
+        def action(name, *args, ok=True):
+            worker = () if name == "list" else ("--worker", "one")
+            return json.loads(self.cli("worktree", name, *worker, "--task-id", "race", "--json", *args,
+                                       ok=ok).stdout)
+
+        row, = action("list")
+        self.assertEqual((row["dirty"], row["commits_ahead"], row["exists"]), (False, 1, True))
+        diff = action("diff")
+        self.assertEqual(diff["changed_files"], ["a.txt"])
+        self.assertIn("a.txt", diff["diff_stat"])
+        self.assertIn("error", action("merge", "--expected-head", "stale", ok=False))
+        self.assertEqual(store.load_tasks(self.key)[0]["workers"][0]["status"], "completed")
+        merged = action("merge", "--expected-head", self.head, "--ff-only")
+        self.assertEqual(merged["merged_head"], row["head"])
+        self.assertEqual(self.file.read_text(), "one\n")
+        self.assertEqual(store.load_tasks(self.key)[0]["workers"][0]["status"], "merged")
+        self.assertTrue(action("cleanup", "--delete-branch")["removed"])
+        self.assertFalse(path.exists())
+        self.assertEqual(store.load_tasks(self.key)[0]["workers"][0]["status"], "removed")
+        self.assertFalse(action("list")[0]["exists"])
+
+    def test_live_fork_and_pre_dispatch_fallback(self):
+        """Live control receives the child UUID and checkout, with no second fork on retry"""
+        summary = self.root / "summary.json"
+        args = ["fork", "--cwd", str(self.cwd), "--task-id", "race", "--isolated-worker", "one",
+                "--session", self.source, "--live-control", "--prompt", "next", "--json-summary", str(summary)]
+        with patch.object(live_bus.LiveTurn, "run", side_effect=live_bus.PreDispatchTransportError("offline")) as run, \
+                redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+            self.assertEqual(codex_bridge.main(args), 0)
+        record = json.loads(summary.read_text())
+        path = Path(record["worktree_path"])
+        self.assertEqual(run.call_args.args[1:4], (path, self.key, "next"))
+        self.assertEqual(run.call_args.args[6], self.child)
+        request = json.loads((self.root / "one.request").read_text())
+        self.assertEqual(request["argv"][:4], ["exec", "-C", str(path), "resume"])
+        self.assertIn(self.child, request["argv"])
+        self.assertNotIn(self.source, request["argv"])
+        self.assertEqual((record["mode"], record["session_id"]), ("fork", self.child))
+
+    def test_snapshot_failure_does_not_claim_clean_worker(self):
+        """Checked Git failures leave a blocked record instead of a phantom running worker"""
+        summary = self.root / "summary.json"
+        args = ["run", "--cwd", str(self.cwd), "--isolated-worker", "one", "--prompt", "edit",
+                "--json-summary", str(summary)]
+        with patch.object(wt, "diff_worktree", side_effect=RuntimeError("unavailable")), \
+                redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+            self.assertEqual(codex_bridge.main(args), 1)
+        row = json.loads(summary.read_text())
+        self.assertEqual(row["snapshot_error"], "unavailable")
+        self.assertIsNone(row["dirty"])
+        self.assertEqual(row["next_phase"], "blocked")
+        self.assertEqual(store.load_tasks(self.key)[0]["workers"][0]["status"], "failed")
+        self.assertEqual(store.read_live_runs(self.key), [])
+
+
+class WorktreeLiveTests(FakeAppServer, GitSandbox):
+    """Validate real app-server stdio requests independently of filesystem socket permissions"""
+
+    def test_run_and_resume_control_in_worker(self):
+        """Both the app-server child and each thread and turn must use the external checkout"""
+        for mode, method in (("run", "thread/start"), ("resume", "thread/resume")):
+            args = [mode, "--cwd", str(self.cwd), "--task-id", "race", "--isolated-worker", "live",
+                    "--prompt", "implement", "--live-control", "--json-summary", str(self.summary)]
+            with self.isolated_listener(), redirect_stdout(StringIO()):
+                self.assertEqual(codex_bridge.main(args), 0)
+            record = json.loads(self.summary.read_text())
+            self.assertEqual(record["cwd"], str(self.cwd))
+            self.assertEqual(record["workspace_key"], self.key)
+            self.assertEqual(record["session_id"], self.thread_id)
+            thread, turn = [p for p in self.packets() if p.get("method") in (method, "turn/start")][-2:]
+            self.assertEqual(thread["method"], method)
+            self.assertEqual(thread["params"]["cwd"], record["worktree_path"])
+            self.assertEqual(turn["params"]["cwd"], record["worktree_path"])
+            self.assertNotEqual(record["worktree_path"], str(self.cwd))
+        self.assertEqual(thread["params"]["threadId"], self.thread_id)
+        self.assert_reaped()

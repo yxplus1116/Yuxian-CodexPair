@@ -4,11 +4,12 @@ Use the [dispatch setup](../SKILL.md#4-prepare-and-dispatch) to write a brief in
 
 Start a fresh `run --schema run` for a new request or post-merge iteration. For continuations, pass `--session "$session"` with the coding session ID. Use `--last` only if that session is still the latest. Include `--schema run` on every coding resume.
 
-Keep local model and effort defaults for `run`, `resume`, `consult` and `review`. Pass `--model` or `--effort` (`-e`) only for explicit user overrides.
+Keep the model and effort defaults in `~/.codex/config.toml` for `run`, `resume`, `fork`, `consult` and `review`. Pass `--model` or `--effort` (`-e`) only for explicit user overrides.
+For isolated continuations, retain the parent `--cwd`, `--task-id`, `--isolated-worker` and pinned `--base-ref` on every coding or fix resume. Use the child's session UUID.
 
 ## Active Handoff Guardrail
 
-Append this block to Templates 1–5 and 9. The [run schema](schemas/run-output.schema.json) requires every field. Use empty arrays for inapplicable entries.
+Append this block to Templates 1–5, 9 and 10. The [run schema](schemas/run-output.schema.json) requires every field. Use empty arrays for inapplicable entries.
 
 ```text
 Stay within the approved scope. Never guess or silently change the contract.
@@ -213,7 +214,7 @@ Apply the Active Handoff Guardrail. Report the exact fix and regression results 
 
 ## Template 6 — Pre-Coding Plan Challenge (`consult`)
 
-Send once for standard Track B before approval. Use the default read-only sandbox and [consult schema](schemas/consult-output.schema.json).
+Send once automatically for standard Track B before approval. Repeat only on explicit user request in chat or the side pane, then return the revised plan for approval. Use the default read-only sandbox and [consult schema](schemas/consult-output.schema.json).
 
 ```markdown
 # Challenge the draft plan for <goal>
@@ -301,4 +302,31 @@ Use only the relevant evidence below.
 
 Complete <remaining action or confirmed fix>. Run <targeted regression and acceptance commands>.
 Apply the Active Handoff Guardrail. Identify any remaining gap in the JSON result.
+```
+
+---
+
+## Template 10 — Isolated Candidate / Fork Race (`run --isolated-worker` / `fork --isolated-worker`)
+
+After explicit approval, use the [managed worktree commands](../SKILL.md#4-prepare-and-dispatch) with `--schema run`.
+Give every candidate the same pinned base, constraints and checks. When forking, use the same baseline `--session`.
+Keep the Active Handoff Guardrail and add the UI guardrail for visual changes.
+
+```markdown
+# Candidate <worker ID> for <approved objective>
+
+Implement <strategy> against <pinned base SHA>. Preserve <contracts and invariants>.
+Allowed paths are <relative paths>. Protect <other paths and existing changes>.
+Verify the current checkout, branch and starting commit before editing. Stop on a mismatch.
+Stay inside your assigned worktree, even if earlier session messages mention the parent repository.
+Do not edit the parent or siblings, switch branches, merge, push or remove worktrees.
+Commit only if this brief explicitly authorizes it. Otherwise leave your changes available for review.
+
+Run <identical acceptance commands> from this checkout. Exercise <failure case> and check the final diff,
+including untracked files. Remove only your own temporary outputs and preserve the candidate changes.
+
+Apply the Active Handoff Guardrail. Return only the run schema JSON. In summary, identify the strategy,
+changed files, trade-offs, remaining uncommitted work and any authorized commit SHA. Put each exact
+command, result and supporting detail in verification. Record limitations in residual_risks.
+Use completed only for a verified candidate. Leave winner selection and integration to the host and user.
 ```

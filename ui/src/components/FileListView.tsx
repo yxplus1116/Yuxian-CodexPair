@@ -1,5 +1,5 @@
 import { FileCode2 } from "lucide-react";
-import type { FileStat, TaskRecord, TimelineEvent } from "../types";
+import type { FileStat, TaskRecord, TimelineEvent, Worker } from "../types";
 import { parseGitLine, type FileChange, type Tone } from "../utils/format";
 
 /** 旧归档未计数的文件保留未知状态 */
@@ -19,7 +19,9 @@ export function eventFiles(event: TimelineEvent): ChangedFile[] {
 }
 
 /** 优先使用包含未跟踪文件的结构化统计，旧轮次只从 Git 最后一行读取总数 */
-export function fileTotals(files: ChangedFile[], stat = ""): { count?: number; added?: number; deleted?: number } {
+export function fileTotals(files: Pick<ChangedFile, "added" | "deleted">[], stat = ""): {
+  count?: number; added?: number; deleted?: number;
+} {
   if (files.length && files.every(file => file.added != null && file.deleted != null)) {
     return {
       count: files.length,
@@ -37,8 +39,8 @@ export function fileTotals(files: ChangedFile[], stat = ""): { count?: number; a
   };
 }
 
-/** 合并历史字符串与 v3 统计，路径和顺序以任务级归档为准 */
-export function taskFiles(task: TaskRecord): ChangedFile[] {
+/** 按各自归档合并路径和统计，候选与父任务不能互相借用同名文件的状态 */
+export function taskFiles(task: TaskRecord | Worker): ChangedFile[] {
   const files = new Map<string, ChangedFile>();
   const stats = new Map(task.file_changes.filter(stat => stat.path && !stat.path.endsWith("/"))
     .map(stat => [stat.path, fileFromStat(stat)]));
@@ -51,7 +53,9 @@ export function taskFiles(task: TaskRecord): ChangedFile[] {
     }
     const row = parseGitLine(path, false);
     if (!row.path || row.path.endsWith("/")) continue;
-    legacy ??= new Map(task.events.flatMap(eventFiles).map(file => [file.path, file]));
+    const events = "events" in task ? task.events : [];
+    legacy ??= new Map(events.filter(event => !event.worker_id && !event.worktree_path)
+      .flatMap(eventFiles).map(file => [file.path, file]));
     files.set(row.path, legacy.get(row.path) ?? row);
   }
   for (const [path, stat] of stats) files.set(path, stat);

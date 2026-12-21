@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { History, Radio, RefreshCw } from "lucide-react";
-import type { View, Workspace } from "../types";
+import { BookMarked, History, Radio, RefreshCw } from "lucide-react";
+import type { PlaybookSummary, View, Workspace } from "../types";
 import { WorkspaceSelect } from "./WorkspaceSelect";
 import { BrandMark } from "./BrandMark";
 
@@ -9,6 +9,7 @@ interface HeaderProps {
   workspaces: Workspace[];
   workspace: string;
   count?: number;
+  summary?: PlaybookSummary;
   /** 包括当前筛选以外的后台运行任务 */
   anyRunning: boolean;
   view: View;
@@ -20,9 +21,12 @@ interface HeaderProps {
 
 /** 在侧栏与全屏视图保留相同的工作区和回放入口 */
 export function Header({
-  workspaces, workspace, count, anyRunning, view, refreshing, onWorkspace, onView, onRefresh,
+  workspaces, workspace, count, summary, anyRunning, view, refreshing, onWorkspace, onView, onRefresh,
 }: HeaderProps): JSX.Element {
   const [turn, setTurn] = useState(0);
+  const pending = summary?.pending_count ?? 0;
+  const notes = pending || summary?.enabled_count || 0;
+  const memoryLabel = notes ? `项目记忆，${notes} 条${pending ? "待审核" : "已启用"}` : "项目记忆";
   return (
     <header className="topbar">
       <div className="shell toolbar">
@@ -39,6 +43,10 @@ export function Header({
           </button>
           <button aria-label="历史回放" aria-pressed={view === "history"} onClick={() => onView("history")}>
             <History strokeWidth={1.75} /><span>历史回放</span>{count != null && <span className="count">{count}</span>}
+          </button>
+          <button aria-label={memoryLabel} title={memoryLabel} aria-pressed={view === "playbook"} onClick={() => onView("playbook")}>
+            <BookMarked strokeWidth={1.75} /><span>项目记忆</span>
+            {notes > 0 && <span className="count" data-tone={pending ? "amber" : undefined}>{notes}</span>}
           </button>
         </nav>
         <button className="icon refresh" aria-label="刷新看板" title="刷新看板" disabled={refreshing}

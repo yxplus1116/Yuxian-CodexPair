@@ -1,16 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { applyTheme, getState, host, readResult } from "./mcp";
-import { dashboardSchema, type DashboardState, type LiveStatus, type Workspace } from "./types";
+import { applyTheme, getState, host, readResult, textCapabilities } from "./mcp";
+import { dashboardSchema, type DashboardState, type HostCapabilities, type LiveStatus, type PlaybookSummary, type Workspace } from "./types";
 import type { Notify } from "./components/Feedback";
 
 /** 当前筛选和最近一次有效快照，手动刷新同时更新历史详情 */
 interface Dashboard {
   state: DashboardState | null;
+  capabilities: HostCapabilities;
   workspace: string;
   workspaces: Workspace[];
   error: string;
   refreshing: boolean;
   revision: number;
+  updateSummary: (key: string, summary: PlaybookSummary) => void;
   select: (workspace: string) => void;
   refresh: () => void;
 }
@@ -27,6 +29,7 @@ export function useDashboard(notify: Notify): Dashboard {
   const [workspace, setWorkspace] = useState("");
   const [error, setError] = useState("");
   const [connected, setConnected] = useState(false);
+  const [capabilities, setCapabilities] = useState<HostCapabilities>(() => textCapabilities());
   const [refreshing, setRefreshing] = useState(false);
   const [revision, setRevision] = useState(0);
   const request = useRef(0);
@@ -94,6 +97,7 @@ export function useDashboard(notify: Notify): Dashboard {
     void host.connect(undefined, { timeout: 10000 }).then(() => {
       if (disposed) return;
       applyTheme(host.getHostContext());
+      setCapabilities(textCapabilities(host.getHostCapabilities()));
       setConnected(true);
       if (!latest.current) void poll();
     }).catch(() => {
@@ -107,8 +111,14 @@ export function useDashboard(notify: Notify): Dashboard {
     };
   }, [poll, switchScope]);
 
+  /** 应用端读写后立即同步当前工作区角标，不把规则正文合入看板 */
+  const updateSummary = useCallback((key: string, summary: PlaybookSummary): void => {
+    setState(current => current?.active_workspace_key === key ? { ...current, playbook_summary: summary } : current);
+  }, []);
+
   return {
-    state, workspace, workspaces: latest.current?.workspaces ?? [], error, refreshing, revision,
+    state, capabilities, workspace, workspaces: latest.current?.workspaces ?? [], error, refreshing, revision,
+    updateSummary,
     select: (key: string): void => { switchScope(key); void poll(); },
     refresh: (): void => {
       if (!connected) window.location.reload();

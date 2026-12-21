@@ -1,5 +1,11 @@
 import { z } from "zod";
 
+/** 宿主分别授权文本消息和下轮上下文，连接前两者均关闭 */
+export interface HostCapabilities {
+  canSendMessage: boolean;
+  canUpdateContext: boolean;
+}
+
 /** 服务端可记录的流程阶段和参与者，空闲状态也用于实时重置 */
 const phase = z.enum([
   "planning", "consulting", "awaiting_approval", "codex_coding", "clarifying", "reviewing",
@@ -14,8 +20,48 @@ export type CollabMode = z.infer<typeof collabMode>;
 /** 旧归档缺省或置空的展示文本不影响其余记录的解析 */
 const optionalText = z.string().nullish().transform(value => value ?? "");
 
-/** 新版终端可直接提供逐轮明细，旧记录可能只有计费总量 */
 const count = z.number().int().nonnegative();
+
+/** 项目记忆的分类、审批状态及来源与工作区存储保持一致 */
+export const playbookCategory = z.enum(["convention", "command", "pitfall", "boundary"]);
+export const playbookStatus = z.enum(["pending", "enabled"]);
+export const playbookItemSchema = z.object({
+  id: z.string().min(1),
+  category: playbookCategory,
+  rule: z.string().min(1),
+  status: playbookStatus,
+  enabled: z.boolean(),
+  provenance: z.enum(["user", "model"]),
+  source_task_id: z.string().nullish(),
+  created_at: z.string(),
+  updated_at: z.string(),
+}).refine(item => item.enabled === (item.status === "enabled") && (!item.enabled || item.provenance === "user"));
+export type PlaybookItem = z.infer<typeof playbookItemSchema>;
+
+/** 轮询只带计数，规则正文仅在用户打开项目记忆时获取 */
+export const playbookSummarySchema = z.object({ enabled_count: count, pending_count: count, total_count: count });
+export type PlaybookSummary = z.infer<typeof playbookSummarySchema>;
+export const playbookResponseSchema = z.object({
+  workspace_key: z.string().min(1),
+  items: z.array(playbookItemSchema),
+  summary: playbookSummarySchema,
+  item: playbookItemSchema.optional(),
+  deleted: z.boolean().optional(),
+});
+export type PlaybookResponse = z.infer<typeof playbookResponseSchema>;
+
+/** 应用端保存时只提交可编辑字段，来源和审计时间由服务端维护 */
+export interface SavePlaybookParams {
+  workspace_key: string;
+  item_id?: string;
+  category: PlaybookItem["category"];
+  rule: string;
+  enabled?: boolean;
+  status?: PlaybookItem["status"];
+  source_task_id?: string;
+}
+
+/** 新版终端可直接提供逐轮明细，旧记录可能只有计费总量 */
 const tokenUsage = z.object({
   source: z.enum(["stdout", "rollout", "rollout+stdout"]).optional(),
   billable_tokens: count.optional(),
@@ -57,6 +103,50 @@ const fileChanges = z.array(z.object({
   path: z.string(), status: z.string(), added: count, deleted: count, is_binary: z.boolean(),
 })).default([]);
 export type FileStat = z.infer<typeof fileChanges>[number];
+const changedFiles = z.array(z.string()).nullish().transform(files => files ?? []);
+
+/** 候选工作区随运行归档，快照失败时提交数和改动状态均未知 */
+const workerFields = {
+  worktree_branch: z.string().nullish(),
+  worktree_path: z.string().nullish(),
+  base_commit: z.string().nullish(),
+  commits_ahead: count.nullish(),
+  dirty: z.boolean().nullish(),
+};
+
+/** 历史卡片只返回候选摘要，运行中也可能尚无文件统计 */
+export const workerSchema = z.object({
+  ...workerFields,
+  worker_id: z.string().min(1),
+  task_id: z.string().optional(),
+  workspace_key: z.string().optional(),
+  branch: z.string().nullish(),
+  base_ref: z.string().nullish(),
+  head: z.string().nullish(),
+  status: optionalText,
+  phase: phase.optional(),
+  pid: z.number().nullish(),
+  session_id: z.string().nullish(),
+  run_id: z.string().nullish(),
+  changed_files: changedFiles,
+  file_changes: fileChanges.nullable().transform(files => files ?? []),
+  diff_stat: optionalText,
+  diff_file: z.string().nullish(),
+  structured_status: z.string().nullish(),
+  created_at: z.string().nullish(),
+  updated_at: z.string().nullish(),
+});
+export type Worker = z.infer<typeof workerSchema>;
+
+/** 中止回执只确认请求已受理，未指定轮次的失败回执可能没有运行编号 */
+export const liveControlResultSchema = z.object({
+  ok: z.boolean(),
+  accepted: z.boolean(),
+  status: z.string(),
+  detail: z.string(),
+  run_id: z.string().nullable(),
+});
+export type LiveControlResult = z.infer<typeof liveControlResultSchema>;
 
 /** 单文件查询只允许归档键和相对路径，工作目录由服务端解析 */
 export const diffRequest = z.object({
@@ -87,6 +177,9 @@ export type FileDiff = z.infer<typeof diffSchema>;
 /** 派发与交差事件共用的归档路径和运行参数 */
 const runFields = {
   ...effortFields,
+  ...workerFields,
+  worker_id: z.string().nullish(),
+  interrupted: z.boolean().optional(),
   run_id: z.string().optional(),
   mode: z.string().nullish(),
   session_id: z.string().nullish(),
@@ -163,7 +256,9 @@ const taskBase = z.object({
   codex_model: z.string().nullish(),
   codex_effort: z.string().nullish(),
   git_branch: z.string().nullish(),
-  changed_files: z.array(z.string()).nullable().default([]).transform(files => files ?? []),
+  changed_files: changedFiles,
+  workers: z.array(workerSchema).optional(),
+  worker_count: count.optional(),
   summary: optionalText,
 });
 
@@ -186,6 +281,9 @@ export interface TaskCard extends z.infer<typeof cardSchema> {}
 /** 单轮快照和最近一次实时更新共用字段，避免递归包含其他运行 */
 const liveRun = z.object({
   ...runFields,
+  control_available: z.boolean().optional(),
+  thread_id: z.string().nullish(),
+  turn_id: z.string().nullish(),
   round_num: count.optional(),
   workspace_key: z.string().optional(),
   task_id: z.string().optional(),
@@ -221,6 +319,7 @@ export const dashboardSchema = z.object({
   server_time: z.string(),
   data_root: z.string(),
   active_workspace_key: z.string().nullable(),
+  playbook_summary: playbookSummarySchema.optional(),
   workspaces: z.array(workspaceSchema),
   live: liveSchema,
   live_log_tail: z.string(),
@@ -246,4 +345,4 @@ export const artifactSchema = z.object({ path: z.string(), content: z.string(), 
 export interface Artifact extends z.infer<typeof artifactSchema> {}
 
 /** 一级导航只在当前面板内保存 */
-export type View = "live" | "history";
+export type View = "live" | "history" | "playbook";

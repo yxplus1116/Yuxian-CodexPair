@@ -12,10 +12,11 @@ import json
 import os
 import re
 import sqlite3
+import stat
 import time
 import uuid
 from contextlib import closing, contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from itertools import accumulate
 from pathlib import Path
@@ -42,6 +43,11 @@ TOKEN_FIELDS = (
 )
 USAGE_FIELDS = TOKEN_FIELDS + ("uncached_input_tokens", "billable_tokens")
 COLLAB_MODES = ("standard", "council", "review")
+PLAYBOOK_CATEGORIES = ("convention", "command", "pitfall", "boundary")
+PLAYBOOK_STATUSES = ("pending", "enabled")
+PLAYBOOK_MAX_ITEMS = 30
+PLAYBOOK_MAX_BYTES = 16 * 1024
+PLAYBOOK_RULE_MAX_CHARS = 500
 CODEX_RUNNING_PHASES = ("consulting", "codex_coding", "cross_reviewing", "codex_fixing")
 OPEN_PHASES = (
     "planning", "consulting", "awaiting_approval", "codex_coding",
@@ -283,10 +289,14 @@ def _wall_duration(task: dict[str, Any]) -> float | None:
         return None  # Incomplete legacy timestamps cannot provide a trustworthy duration.
 
 
-def atomic_write_json(path: Path, data: Any) -> None:
+def atomic_write_json(path: Path, data: Any, *, max_bytes: int | None = None) -> None:
+    """Check bounded archives against the exact UTF-8 representation before creating a file"""
+    text = json.dumps(data, indent=2, ensure_ascii=False)
+    if max_bytes is not None and len(text.encode("utf-8")) > max_bytes:
+        raise ValueError(f"{path.name} exceeds {max_bytes} bytes")
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(f".tmp.{os.getpid()}.{uuid.uuid4().hex[:6]}")
-    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    tmp.write_text(text, encoding="utf-8", newline="\n" if max_bytes is not None else None)
     os.replace(tmp, path)
 
 
@@ -319,7 +329,8 @@ def _workspace_location(workspace_key: str) -> Path:
         raise ValueError("Invalid workspace_key")
     d = get_data_root() / "workspaces" / workspace_key
     if any(p.is_symlink() for p in (
-        d.parent, d, d / "meta.json", d / "tasks.json", d / "runs", d / ".lock", d / "live.json", d / "live_runs",
+        d.parent, d, d / "meta.json", d / "tasks.json", d / "playbook.json",
+        d / "runs", d / ".lock", d / "live.json", d / "live_runs",
     )):
         raise ValueError("Invalid workspace archive")
     return d
@@ -380,48 +391,245 @@ def load_tasks(workspace_key: str) -> list[dict[str, Any]]:
     return data if isinstance(data, list) else []
 
 
+def _validate_playbook_fields(
+    category: str, rule: str, status: str, provenance: str, source_task_id: str | None,
+) -> str:
+    """Validate editable fields and strip control characters while preserving tabs and line breaks"""
+    if category not in PLAYBOOK_CATEGORIES:
+        raise ValueError("Invalid playbook category")
+    if status not in PLAYBOOK_STATUSES:
+        raise ValueError("Invalid playbook status")
+    if provenance not in ("user", "model"):
+        raise ValueError("Invalid playbook provenance")
+    if source_task_id is not None and (
+        not isinstance(source_task_id, str) or re.search(r"[\ud800-\udfff]", source_task_id)
+    ):
+        raise ValueError("Invalid source_task_id")
+    if not isinstance(rule, str) or re.search(r"[\ud800-\udfff]", rule):
+        raise ValueError("Playbook rule must be a valid UTF-8 string")
+    rule = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", rule).strip()
+    if not rule or len(rule) > PLAYBOOK_RULE_MAX_CHARS:
+        raise ValueError(f"Playbook rule must contain 1 to {PLAYBOOK_RULE_MAX_CHARS} characters")
+    return rule
+
+
+def _validate_playbook_item(item: dict[str, Any]) -> None:
+    """Fail closed on corrupt records, especially conflicting approval and provenance fields"""
+    if not isinstance(item, dict) or not _valid_archive_key(item.get("id")):
+        raise ValueError("Invalid playbook item")
+    rule = _validate_playbook_fields(
+        item.get("category"), item.get("rule"), item.get("status"), item.get("provenance"),
+        item.get("source_task_id"),
+    )
+    enabled = item["status"] == "enabled"
+    if (rule != item["rule"] or item.get("enabled") is not enabled
+            or (enabled and item["provenance"] != "user")):
+        raise ValueError("Invalid playbook rule or approval")
+    for key in ("created_at", "updated_at"):
+        stamp = item.get(key)
+        if not isinstance(stamp, str) or datetime.fromisoformat(stamp).utcoffset() != timedelta(0):
+            raise ValueError(f"Invalid playbook {key}")
+
+
+def _read_playbook(path: Path) -> list[dict[str, Any]]:
+    """Treat only a missing file as empty for writers, so a proposal cannot replace a damaged archive"""
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    except FileNotFoundError:
+        return []
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > PLAYBOOK_MAX_BYTES:
+            raise ValueError("Invalid or oversized playbook.json")
+        raw = stream.read(PLAYBOOK_MAX_BYTES + 1)
+    if len(raw) > PLAYBOOK_MAX_BYTES:
+        raise ValueError("Oversized playbook.json")
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeError, json.JSONDecodeError, RecursionError) as exc:
+        raise ValueError("Malformed playbook.json") from exc
+    if (not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != 1
+            or not isinstance(data.get("items"), list) or len(data["items"]) > PLAYBOOK_MAX_ITEMS):
+        raise ValueError("Invalid playbook.json structure")
+    items = data["items"]
+    seen: set[str] = set()
+    for item in items:
+        _validate_playbook_item(item)
+        if item["id"] in seen:
+            raise ValueError("Duplicate playbook item_id")
+        seen.add(item["id"])
+    return items
+
+
+def load_playbook(workspace_key: str) -> list[dict[str, Any]]:
+    """Keep advisory reads optional while still rejecting unsafe workspace paths"""
+    path = _workspace_location(workspace_key) / "playbook.json"
+    try:
+        return _read_playbook(path)
+    except (OSError, ValueError):
+        return []
+
+
+def _save_playbook(path: Path, items: list[dict[str, Any]]) -> None:
+    """Persist the whole locked snapshot without evicting older approved notes"""
+    if len(items) > PLAYBOOK_MAX_ITEMS:
+        raise ValueError(f"Playbook cannot exceed {PLAYBOOK_MAX_ITEMS} items")
+    atomic_write_json(path, {"version": 1, "items": items}, max_bytes=PLAYBOOK_MAX_BYTES)
+
+
+def upsert_playbook_item(
+    workspace_key: str, *, item_id: str | None = None, category: str = "convention",
+    rule: str, status: str = "pending", provenance: str = "user", source_task_id: str | None = None,
+) -> dict[str, Any]:
+    """Save a user edit or queue a model proposal without altering any matching approved rule"""
+    rule = _validate_playbook_fields(category, rule, status, provenance, source_task_id)
+    if item_id is not None and not _valid_archive_key(item_id):
+        raise ValueError("Invalid playbook item_id")
+    with _workspace_lock(workspace_key):
+        path = workspace_dir(workspace_key) / "playbook.json"
+        items = _read_playbook(path)
+        existing = next((item for item in items if item["id"] == item_id), None)
+        if provenance == "model":
+            status = "pending"
+            normalized = " ".join(rule.split()).casefold()
+            for item in items:
+                if " ".join(item["rule"].split()).casefold() == normalized:
+                    return item
+            if existing and existing["enabled"]:
+                raise ValueError("Model proposals cannot overwrite enabled playbook rules")
+        if item_id is not None and existing is None:
+            raise ValueError("Unknown playbook item_id")
+
+        now = utc_now_iso()
+        if existing is None:
+            existing = {"id": f"pb-{uuid.uuid4().hex[:8]}", "created_at": now}
+            if any(item["id"] == existing["id"] for item in items):
+                raise ValueError("Playbook item_id collision, please retry")
+            items.append(existing)
+        existing.update(
+            category=category, rule=rule, status=status, enabled=status == "enabled",
+            provenance=provenance, updated_at=now,
+        )
+        if source_task_id is not None or "source_task_id" not in existing:
+            existing["source_task_id"] = source_task_id
+        _save_playbook(path, items)
+        return existing
+
+
+def delete_playbook_item(workspace_key: str, item_id: str) -> bool:
+    """Remove only the requested item and report whether it was present"""
+    if not _valid_archive_key(item_id):
+        raise ValueError("Invalid playbook item_id")
+    with _workspace_lock(workspace_key):
+        path = workspace_dir(workspace_key) / "playbook.json"
+        items = _read_playbook(path)
+        remaining = [item for item in items if item["id"] != item_id]
+        if len(remaining) == len(items):
+            return False
+        _save_playbook(path, remaining)
+        return True
+
+
+def playbook_counts(items: list[dict[str, Any]]) -> dict[str, int]:
+    """Count approvals from the same snapshot returned to the caller"""
+    enabled = sum(item["status"] == "enabled" for item in items)
+    return {"enabled_count": enabled, "pending_count": len(items) - enabled, "total_count": len(items)}
+
+
+def summarize_playbook(workspace_key: str) -> dict[str, int]:
+    """Expose only workspace-level counts to dashboard readers"""
+    return playbook_counts(load_playbook(workspace_key))
+
+
+def format_playbook_bullet(item: dict[str, Any]) -> str:
+    """Keep a multiline note within one bullet in both MCP listings and dispatched prompts"""
+    rule = " ".join(item["rule"].splitlines())
+    return f"- [{item['category']}] {rule}"
+
+
+def format_playbook_prompt(workspace_key: str, *, max_chars: int = 3000) -> str:
+    """Append only whole approved notes, keeping each within its own advisory bullet"""
+    header = (
+        "## Workspace Playbook (Advisory Project Conventions)\n"
+        "The following user-approved workspace notes are advisory context. "
+        "Explicit task guardrails and verified repository facts always take precedence."
+    )
+    block = header
+    for item in load_playbook(workspace_key):
+        if item["status"] != "enabled":
+            continue
+        bullet = "\n" + format_playbook_bullet(item)
+        if len(block) + len(bullet) > max_chars:
+            break
+        block += bullet
+    return block if block != header else ""
+
+
+def _archived_diff(runs_dir: Path, location: str, name: str,
+                   change: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Read one bounded archive section, including relative paths from older bridges"""
+    try:
+        candidate = Path(location)
+        if not candidate.is_absolute():
+            candidate = (runs_dir if candidate.parent == Path(".") else runs_dir.parent) / candidate
+        archive = candidate.resolve()
+        if archive.parent == runs_dir and archive.suffix == ".diff" and archive.is_file():
+            section = git_diff.archived_section(archive, name)
+            if section:
+                return git_diff.parse_patch(name, section, "archive", change=change)
+    except (OSError, RuntimeError, TypeError, ValueError):
+        return None  # The caller may still have a validated checkout
+    return None
+
+
 def extract_file_diff(
     workspace_key: str, file_path: str, task_id: str | None = None, run_id: str | None = None,
 ) -> dict[str, Any]:
-    """Use fresh Git for a running task, keeping explicit round requests archive-first."""
+    """Replay explicit worker runs only from their archive or their own registered checkout"""
     cwd = _workspace_cwd(workspace_key)
-    git_diff.checked_path(cwd, file_path)
-    if run_id is None:
-        live = read_live_status(workspace_key)
-        if live.get("running") and (task_id is None or task_id == live.get("task_id")):
-            return git_diff.current_or_committed(cwd, file_path, {})
     runs_dir = (_workspace_location(workspace_key) / "runs").resolve()
+    if run_id is None:
+        git_diff.checked_path(cwd, file_path)
+        live = read_live_status(workspace_key)
+        if (live.get("running") and not live.get("worker_id")
+                and (task_id is None or task_id == live.get("task_id"))):
+            return git_diff.current_or_committed(cwd, file_path, {})
     fallback = None
     committed = None
     for task in load_tasks(workspace_key):
         if task_id is not None and task.get("task_id") != task_id:
             continue
         for run in reversed(task.get("events") or []):
-            if run.get("kind") != "codex_done" or (run_id is not None and run.get("run_id") != run_id):
+            if run_id is not None and run.get("run_id") != run_id:
                 continue
+            isolated = bool(run.get("worker_id") or run.get("worktree_path"))
+            if (isolated and run_id is None) or (not isolated and run.get("kind") != "codex_done"):
+                continue
+            # Worker archives remain readable even if the parent path has since changed type
+            if run_id is not None:
+                git_diff.checked_path(runs_dir if isolated else cwd, file_path)
             changes = run.get("file_changes") or []
             change = next((c for c in changes if c.get("path") == file_path), None)
+            if run.get("diff_file") and (isolated or not changes or change):
+                view = _archived_diff(runs_dir, run["diff_file"], file_path, change)
+                if view:
+                    return view
+                if change and not isolated:
+                    # Never substitute an older patch for a snapshot that hit its budget
+                    return git_diff.current_or_committed(cwd, file_path, run)
+            if isolated:
+                # The manager also uses this module's workspace registry
+                if __package__:
+                    from . import worktree_mgr
+                else:
+                    import worktree_mgr
+                return worktree_mgr.worker_file_diff(cwd, workspace_key, task, run, file_path)
             if fallback is None and (run_id or change):
                 fallback = run
             if committed is None and run.get("git_head_before") != run.get("git_head_after"):
                 committed = run
-            if not run.get("diff_file") or (changes and not change):
-                continue
-            section = b""
-            try:
-                candidate = Path(run["diff_file"])
-                if not candidate.is_absolute():
-                    candidate = (runs_dir if candidate.parent == Path(".") else runs_dir.parent) / candidate
-                archive = candidate.resolve()
-                if archive.parent == runs_dir and archive.suffix == ".diff" and archive.is_file():
-                    section = git_diff.archived_section(archive, file_path)
-            except (OSError, RuntimeError, TypeError, ValueError):
-                pass
-            if section:
-                return git_diff.parse_patch(file_path, section, "archive", change=change)
-            if change:
-                # The latest matching snapshot may have hit its budget. Never substitute an older patch.
-                return git_diff.current_or_committed(cwd, file_path, run)
+    if run_id is not None:
+        git_diff.checked_path(cwd, file_path)
     return git_diff.current_or_committed(cwd, file_path, fallback or committed or {})
 
 
@@ -485,22 +693,27 @@ def read_live_runs(workspace_key: str) -> list[dict[str, Any]]:
     directory = _workspace_location(workspace_key) / "live_runs"
     if not directory.is_dir():
         return []
-    runs = []
     with _workspace_lock(workspace_key):
-        for path in directory.glob("*.json"):
-            if path.is_symlink() or not _valid_archive_key(path.stem):
-                continue
-            run = read_json(path, None)
-            if not isinstance(run, dict):
-                continue
-            pid = run.get("pid")
-            if not run.get("running") or (pid is not None and not is_pid_alive(pid)):
-                path.unlink(missing_ok=True)
-                continue
-            if (run.get("run_id") != path.stem or not isinstance(run.get("started_epoch", 0), (int, float))
-                    or not isinstance(run.get("updated_at", ""), str)):
-                continue
-            runs.append(run)
+        return _read_live_runs_locked(directory)
+
+
+def _read_live_runs_locked(directory: Path) -> list[dict[str, Any]]:
+    """Share live-run checks with task completion under the same workspace lock"""
+    runs = []
+    for path in directory.glob("*.json"):
+        if path.is_symlink() or not _valid_archive_key(path.stem):
+            continue
+        run = read_json(path, None)
+        if not isinstance(run, dict):
+            continue
+        pid = run.get("pid")
+        if not run.get("running") or (pid is not None and not is_pid_alive(pid)):
+            path.unlink(missing_ok=True)
+            continue
+        if (run.get("run_id") != path.stem or not isinstance(run.get("started_epoch", 0), (int, float))
+                or not isinstance(run.get("updated_at", ""), str)):
+            continue
+        runs.append(run)
     return sorted(runs, key=lambda run: (run.get("started_epoch", 0), run.get("updated_at", "")))
 
 
@@ -527,6 +740,10 @@ def read_live_status(workspace_key: str) -> dict[str, Any]:
             live["running"] = False
             live["stale_process_exited"] = True
             live["active_actor"] = "idle"
+    if not live.get("running") and "control_available" in live:
+        # A crashed bridge cannot clear its own last published control endpoint
+        live["control_available"] = False
+        live.pop("control_socket", None)
     active_runs = read_live_runs(workspace_key)
     if active_runs:
         live["active_runs"] = active_runs
@@ -549,6 +766,35 @@ def _merge_file_changes(
         by_path = {c["path"]: c for c in task.get("file_changes") or []}
         by_path.update((c["path"], c) for c in changes)
         task["file_changes"] = list(by_path.values())
+
+
+def new_task_id() -> str:
+    """Allocate the task identity before creating a branch or writing its first event"""
+    return f"{datetime.now().strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
+
+
+def _update_worker(task: dict[str, Any], update: dict[str, Any], event: dict[str, Any] | None,
+                   directory: Path) -> None:
+    """Merge one lane under the task lock and let the last finishing run hand off the task"""
+    wid = update.get("worker_id")
+    if not _valid_archive_key(wid) or len(wid) > 40:
+        raise ValueError("Invalid worker_id")
+    workers = task.setdefault("workers", [])
+    worker = next((w for w in workers if w["worker_id"] == wid), None)
+    if worker is None:
+        worker = {"worker_id": wid}
+        workers.append(worker)
+    elif (update.get("status") == "running" and worker.get("status") == "running"
+          and worker.get("run_id") != update.get("run_id") and is_pid_alive(worker.get("pid"))):
+        raise RuntimeError("Worker is already running")
+    worker.update(update)
+    if worker.get("status") == "running":
+        return
+    run_id = (event or {}).get("run_id") or worker.get("run_id")
+    if (any(other is not worker and other.get("status") == "running" for other in workers)
+            or any(run.get("task_id") == task["task_id"] and run["run_id"] != run_id
+                   for run in _read_live_runs_locked(directory / "live_runs"))):
+        task.update(phase="codex_coding", active_actor="codex", finished_at=None)
 
 
 def upsert_task_event(
@@ -574,12 +820,16 @@ def upsert_task_event(
     changed_files: list[str] | None = None,
     file_changes: list[dict[str, Any]] | None = None,
     event: dict[str, Any] | None = None,
+    worker_update: dict[str, Any] | None = None,
     start_new_task: bool = False,
 ) -> dict[str, Any]:
     """Create or update a task record and optionally append a timeline event."""
     if collab_mode is not None and collab_mode not in COLLAB_MODES:
         raise ValueError("Invalid collab_mode")
-    wkey, _wdir, meta = ensure_workspace(cwd)
+    if worker_update is not None:
+        # A candidate is not the parent checkout or its continuation session
+        codex_session_id = git_branch = None
+    wkey, wdir, meta = ensure_workspace(cwd)
     with _workspace_lock(wkey):
         tasks = load_tasks(wkey)
         now = utc_now_iso()
@@ -598,7 +848,7 @@ def upsert_task_event(
                 target = tasks.pop(0)
 
         if target is None:
-            new_id = task_id or f"{datetime.now().strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
+            new_id = task_id or new_task_id()
             target = {
                 "task_id": new_id,
                 "workspace_key": wkey,
@@ -664,9 +914,14 @@ def upsert_task_event(
         # Omitted dashboard updates preserve an existing preference; "default" clears it.
         level = target.get("effort_override") if effort_override is None else effort_override
         target.update(effort_settings(level))
-        _merge_file_changes(target, changed_files, file_changes)
+        if worker_update is None:
+            _merge_file_changes(target, changed_files, file_changes)
+        else:
+            _update_worker(target, worker_update, event, wdir)
         if event:
             ev = dict(event)
+            if worker_update is not None:
+                ev.setdefault("worker_id", worker_update["worker_id"])
             if increment_round:
                 ev["round_num"] = target["round_num"]
                 if isinstance(ev.get("title"), str):
@@ -749,6 +1004,8 @@ def safe_read_artifact(file_path: str, max_chars: int = 120000) -> tuple[bool, s
         return False, "Invalid path", False
     if root not in target.parents and target != root:
         return False, "Access denied: path is outside Codex Pair archive directory", False
+    if target.is_relative_to(root / "worktrees"):
+        return False, "Access denied: worker files are not archives", False
     if not target.is_file():
         return False, "Artifact file not found", False
     text = target.read_text(encoding="utf-8", errors="replace")
@@ -850,7 +1107,7 @@ def repair_and_enrich_task(
 ) -> dict[str, Any]:
     """Build a repaired read view without rewriting old tasks or their nested events."""
     events = [dict(event) for event in task.get("events") or []]
-    view = dict(task, events=events)
+    view = dict(task, events=events, workers=[dict(w) for w in task.get("workers") or []])
     view["collab_mode"] = task.get("collab_mode") or "standard"
     view.update(effort_settings(task.get("effort_override")))
     sessions: dict[str, list[dict[str, Any]]] = {}
@@ -865,7 +1122,7 @@ def repair_and_enrich_task(
         for key in ("model", "effort", "session_id"):
             if key in log:
                 run[key] = log[key]
-            if run.get(key):
+            if run.get(key) and not (run.get("worker_id") or run.get("worktree_path")):
                 view["codex_" + key] = run[key]
         usage = run.get("token_usage") or {}
         if "billable_tokens" in log and usage.get("billable_tokens") != log["billable_tokens"]:
@@ -882,7 +1139,8 @@ def repair_and_enrich_task(
             cwd = _workspace_cwd(task["workspace_key"])
         except (OSError, RuntimeError, ValueError):
             pass  # Keep archived status data even if the workspace has moved.
-    view["file_changes"] = git_diff.legacy_changes(view, cwd)
+    parent_events = [e for e in events if not (e.get("worker_id") or e.get("worktree_path"))]
+    view["file_changes"] = git_diff.legacy_changes(dict(view, events=parent_events), cwd)
     view["model_usage"] = compute_model_usage(view)
     view["total_billable_tokens"] = sum(row.get("billable_tokens", 0) for row in view["model_usage"])
     view["wall_duration_sec"] = _wall_duration(view)
@@ -934,6 +1192,10 @@ def _task_card(task: dict[str, Any]) -> dict[str, Any]:
         "changed_files": (task.get("changed_files") or [])[:25],
         "file_changes": task["file_changes"][:25],
         "summary": task.get("summary") or "",
+        "worker_count": len(task["workers"]),
+        "workers": [{k: w[k] for k in ("worker_id", "run_id", "session_id", "status", "branch",
+                                       "worktree_branch", "worktree_path", "commits_ahead", "dirty") if k in w}
+                    for w in task["workers"]],
         "event_count": len(events),
         "codex_run_count": len(codex_runs),
         "dispatch_count": dispatch_count,
@@ -1019,7 +1281,7 @@ def build_dashboard_state(filter_workspace_key: str | None = None) -> dict[str, 
     active_task_view = None
     if active_view:
         active_task_view = dict(active_view)
-        if (active_wkey and live.get("running")
+        if (active_wkey and live.get("running") and not live.get("worker_id")
                 and (not live.get("task_id") or live["task_id"] == active_view.get("task_id"))):
             try:
                 changes = git_diff.live_changes(_workspace_cwd(active_wkey))
@@ -1027,7 +1289,7 @@ def build_dashboard_state(filter_workspace_key: str | None = None) -> dict[str, 
                 changes = []  # Keep the archived view if the workspace is temporarily unavailable.
             if changes:
                 _merge_file_changes(active_task_view, [c["path"] for c in changes], changes)
-        if not live.get("running") and live.get("task_id") == active_view.get("task_id"):
+        if not live.get("running") and not live.get("worker_id") and live.get("task_id") == active_view.get("task_id"):
             for key in ("model", "effort", "session_id"):
                 if key in live and active_view.get("codex_" + key):
                     live[key] = active_view["codex_" + key]
@@ -1043,6 +1305,7 @@ def build_dashboard_state(filter_workspace_key: str | None = None) -> dict[str, 
         "server_time": utc_now_iso(),
         "data_root": str(get_data_root()),
         "active_workspace_key": active_wkey,
+        "playbook_summary": summarize_playbook(active_wkey) if active_wkey else playbook_counts([]),
         "workspaces": workspaces,
         "live": live,
         "live_log_tail": live_log_tail,

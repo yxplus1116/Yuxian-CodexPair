@@ -1,4 +1,10 @@
-import type { CollabMode, Phase, TokenUsage } from "../types";
+import type { CollabMode, Phase, TaskRecord, TokenUsage } from "../types";
+
+/** 对话操作同时携带可读项目名、唯一任务键和对应事件，避免同名任务混淆 */
+export function taskReference(task: TaskRecord, eventId?: string): string {
+  const identity = `workspace_name=${task.workspace_name} · workspace_key=${task.workspace_key} · task_id=${task.task_id}`;
+  return eventId ? `${identity} · event_id=${eventId}` : identity;
+}
 
 /** 同一语义色用于徽标、节点及时间轴 */
 export type Tone = "blue" | "green" | "amber" | "red" | "neutral";

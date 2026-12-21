@@ -3,22 +3,20 @@ name: codex-pair
 description: >-
   Use for /codex-pair or requests to pair Antigravity with local Codex CLI on
   fixes, features, refactoring, upgrades, root-cause investigation or independent
-  review. Plan and verify the work in Antigravity, delegate implementation to
-  Codex and keep the side-pane dashboard in sync.
+  review. Plan and verify in Antigravity, delegate implementation to Codex,
+  coordinate approved worktree races and keep the side pane in sync.
 ---
 
-# Codex Pair orchestration
+# Codex Pair 2.0 orchestration
 
 ## 1. Ownership and preflight
 
-Antigravity owns discovery, the plan, decisions within the approved scope, independent verification and the final report.
+Antigravity owns discovery, planning, in-scope decisions, independent verification and the final report.
 Delegate **all production edits, refactoring, fixes and test authoring** to local Codex via the [bridge](scripts/codex_bridge.py).
 Edit directly only at the user's explicit request or with their approval for a manual fallback after a failed bridge check.
 
-You may inspect code and Git state, manage authorized branches and commits, write temporary briefs or requested design docs,
-call host tools, and run tests, builds, linters and independent verification scripts.
-
-Run the health check once per conversation.
+You may inspect Git and code, manage authorized branches and commits, write temporary briefs or requested design docs,
+use host tools and run independent checks, tests, builds and linters. Run the health check once per conversation.
 
 ```bash
 bridge="$HOME/.gemini/config/plugins/codex-pair/skills/codex-pair/scripts/codex_bridge.py"
@@ -28,7 +26,7 @@ python3 "$bridge" check
 - Inspect `git status --short`, the branch and relevant diffs before dispatch. Preserve user edits and list pre-existing
   dirty paths under **Do Not Touch**. A read-only review can inspect these paths.
 - For Track B implementation on a clean `main` or `master`, create a scoped branch or confirm the user's branch preference.
-- **Local defaults apply to `run`, `resume`, `consult` and `review`.** Inherit model and reasoning effort from
+- **Local defaults apply to `run`, `resume`, `fork`, `consult` and `review`.** Inherit model and reasoning effort from
   `~/.codex/config.toml`. Never edit it or hardcode a lower effort for consultation or review.
 - Only pass `--model <model>` or `--effort <level>` (`-e`) on explicit user request. Honor task-specific slash-command
   or natural-language overrides. Let the installed CLI validate the level. `none` is a literal level.
@@ -40,9 +38,9 @@ python3 "$bridge" check
 
 ## 2. Choose the route
 
-Inspect the relevant code, tests and acceptance criteria. Default to `standard`.
-Interpret `--mode` on `/codex-pair` in Antigravity. Pass the selected value as `--collab-mode` to the bridge
-and `collab_mode` to MCP. Track describes scope and approval requirements, independently of mode.
+Inspect the relevant code, tests and acceptance criteria. Interpret `/codex-pair --mode` in Antigravity.
+Only `standard` (default), `council` and `review` are valid for bridge `--collab-mode` and MCP `collab_mode`.
+Map host-only `race` to `standard` with isolated worker metadata (Section 4). Track governs scope and approval.
 Open the task in the dashboard (Section 3) before the first dispatch.
 
 ### Standard · Track A — small and clear
@@ -60,16 +58,18 @@ Use `track_b` for large features, refactoring, upgrades, migrations, high-risk c
 2. **One automatic read-only consultation.** Send Template 6 via `consult` before presenting the plan.
    Its defaults are `read-only` and [consult-output.schema.json](references/schemas/consult-output.schema.json).
    Check the verdict, risks, counter-proposals, reusable code pointers and open questions against the repository.
-3. **One decision authority.** Antigravity synthesizes verified findings into a Consensus Plan. Cap pre-coding
-   consultation at **1 round**. Put unresolved architectural choices, options and a recommendation to the user.
+3. **One decision authority.** Antigravity synthesizes verified findings into a Consensus Plan. Limit automatic
+   consultation to **1 round**. Put unresolved architectural choices, options and a recommendation to the user.
    Cover goals and exclusions, design, compatibility and rollback, ordered testable milestones, allowed and
    protected paths, exact verification commands and risks.
 4. Call `open_codex_pair` with `phase: "awaiting_approval"`, `active_actor: "user"` and `event_kind: "plan"`.
    Present the plan and **STOP for user approval**. A favorable Codex verdict grants no permission to edit.
-5. After approval, record it once. Start implementation with `run --schema run` on the same task.
+5. Only an explicit user request in chat or the side pane authorizes an extra read-only `consult` round.
+   Update the plan and wait for approval again. Neither a revision request nor re-consultation implies approval.
+6. After approval, record it once. Start standard implementation with `run --schema run` on the same task.
    Execute one approved milestone at a time using Templates 3–4. Verify, resolve findings and checkpoint
-   before resuming the next slice. Parallelize only explicitly approved disjoint work in isolated worktrees
-   (`run --schema run --worktree`).
+   before resuming the next slice. Outside an approved race, parallelize only explicitly approved disjoint
+   work in isolated worktrees. Native `run --schema run --worktree` is separate from managed candidates.
 
 ### `/codex-pair --mode council` — root cause or architecture
 
@@ -99,8 +99,8 @@ the appropriate implementation track, using a verified coding session or a fresh
 
 When available, use `open_codex_pair` at host transitions. Start once with `start_new_task: true`, absolute `cwd`,
 `title`, `track` (`track_a` or `track_b`), `collab_mode` (`standard`, `council` or `review`) and the planning row below.
-Save the returned `task_id`. Send it and `cwd` on updates, plus `milestone` when applicable. Include a brief `summary`,
-`event_title` and readable `event_detail` with decisions or evidence. Supply `antigravity_model` only if known.
+Reuse the confirmed `task_id` and `cwd`. Include `milestone` when applicable, `summary`, `event_title` and readable
+`event_detail` with decisions or evidence. Supply `antigravity_model` only if known.
 
 | Host transition | `phase` | `active_actor` | `event_kind` |
 | --- | --- | --- | --- |
@@ -113,9 +113,26 @@ Save the returned `task_id`. Send it and `cwd` on updates, plus `milestone` when
 | Escalate a blocker | `blocked` | `user` | `blocked` |
 
 The bridge records `consulting` / `consult`, `codex_coding` / `dispatch`, `cross_reviewing` / `cross_review`
-and `codex_fixing` / `review_fix`, then `codex_done` and the next phase. Avoid duplicate events and mid-run updates.
-It requests native `--json` JSONL by default, streams readable logs and live hints, and aggregates per-turn token
+and `codex_fixing` / `review_fix`, then the internal `codex_done` event and next phase. Never submit that event via MCP.
+Avoid duplicate events and mid-run updates. The bridge streams readable logs and live hints and aggregates per-turn token
 breakdowns when available. Structured answers are archived as `<run_id>.result.json` for the side-pane viewer.
+
+### Interactive side-pane controls
+
+In **Codex Pair**, users can approve, revise or request another consultation, answer clarifications and
+attach or send inline Diff comments where the host supports these actions. Match the workspace, task and
+event before acting. Recheck commented lines against the indicated run. A draft alone grants no permission.
+Users also curate Playbook rules and steer or stop controllable runs. The app-only tools
+`codex_pair_steer_run` and `codex_pair_stop_run` work in both the side pane and global view.
+
+### Workspace Playbook
+
+Use `codex_pair_playbook` with absolute `cwd` and `action: "list"` for enabled rules and the pending count.
+The bridge appends approved notes as advisory context on prompt-based dispatches. Verified project facts and
+explicit constraints take precedence. Use `--no-playbook` to opt out. Native scope-only `review` is untouched.
+At close, propose at most one or two reusable, verified lessons when warranted. Send each with `cwd`,
+`action: "propose"`, `rule`, `category` (`convention`, `command`, `pitfall` or `boundary`) and optional `source_task_id`.
+New model proposals remain `pending` until the user approves them in the side pane. Never self-approve or store secrets.
 
 ## 4. Prepare and dispatch
 
@@ -129,7 +146,7 @@ Include the Active Handoff Guardrail in **every** implementation or fix brief. F
 Use shell redirection under `~/.cache/antigravity-codex-bridge/tmp/`. Never use `write_file` for `/tmp/*.md`.
 Run the setup and **one** selected dispatch in the same shell so the exit trap removes the brief.
 Set `bridge` as above, `repo` to the absolute workspace, `task` to the recorded task ID, `title` to the stable title
-and `mode` to the selected mode. Without MCP, choose a unique `--task-id` for a new request and reuse it
+and `mode` to the mapped bridge mode. Without MCP, choose a unique `--task-id` for a new request and reuse it
 across dispatches. Omitting it can attach work to an unrelated recent task.
 
 ```bash
@@ -143,7 +160,6 @@ BRIEF
 ```
 
 **Plan challenge or council.** Use `standard` for Track B or `council` for independent investigation.
-
 ```bash
 python3 "$bridge" consult --cwd "$repo" --task-id "$task" --title "$title" \
   --collab-mode "$mode" --prompt-file "$brief"
@@ -151,7 +167,6 @@ python3 "$bridge" consult --cwd "$repo" --task-id "$task" --title "$title" \
 
 **Implementation.** Start a fresh coding session for a new request, post-merge iteration or explicit reset.
 Carry only relevant decisions and pointers. Aim for 20K–40K tokens of context across related turns.
-
 ```bash
 python3 "$bridge" run --schema run --cwd "$repo" --task-id "$task" --title "$title" \
   --collab-mode "$mode" --prompt-file "$brief"
@@ -160,27 +175,76 @@ python3 "$bridge" run --schema run --cwd "$repo" --task-id "$task" --title "$tit
 **Continuation.** Save the coding `session_id` as `session` separately from consultation and review IDs.
 Use `--last` only after verifying that the latest session belongs to the intended task and role.
 Always specify the phase. Use `codex_coding` for a resolution or next milestone, `codex_fixing` for a verified fix.
-
 ```bash
 python3 "$bridge" resume --phase codex_coding --schema run --session "$session" \
   --cwd "$repo" --task-id "$task" --title "$title" --prompt-file "$brief"
 ```
 
 **Reverse review.** Replace the scope as needed. For a scope-only review omit the brief setup and `--prompt-file`.
-
 ```bash
 python3 "$bridge" review --collab-mode review --uncommitted --cwd "$repo" \
   --task-id "$task" --title "$title" --prompt-file "$brief"
 ```
 
-- `--no-json` requests the plain-text stream on all four dispatch commands. It does not disable the output schema.
-- `run` and `resume` have no schema by default. Pass `--schema run` every time for the
+- The default transport is native `codex exec --json` (JSONL). Bridge `--no-json` requests plain text from exec and leaves schemas intact.
+- `run`, `resume` and `fork` have no schema by default. Pass `--schema run` every time for the
   [run contract](references/schemas/run-output.schema.json). These commands and `consult` accept `--image`.
   Schema options are mutually exclusive. `--output-schema <PATH>` selects a custom contract and `--no-schema`
   disables the default contract. `review` accepts neither a schema nor `--image`.
 - Use `run_command` with `WaitMsBeforeAsync: 10000` and `NotificationTimeoutSeconds: 300`.
   When backgrounded, notify the user in one sentence, finish any independent preparation and yield for automatic wakeup.
   Never poll in a loop. On a 300s notification check `manage_task{status}` once and allow progressing work to finish.
+
+### Live control
+
+When mid-turn guidance or interruption is desired, add `--live-control` to `run` or `resume --session "$session"`
+with an explicit UUID. A per-run `codex app-server` and short Unix socket exist only during the turn, with zero idle overhead.
+Fallback to exec is allowed only before dispatch. Never replay a possibly dispatched prompt after a transport failure.
+In another shell choose only the requested action. Use the parent workspace and verify the active `run_id` before sending.
+- `python3 "$bridge" steer --cwd "$repo" --run-id "$run_id" --message "Keep the existing API" --json`
+- `python3 "$bridge" stop --cwd "$repo" --run-id "$run_id" --json`
+
+Use `--run-id` for concurrent controllable runs. Send 1–4000 nonblank characters via `--message` or `--message-file <PATH>`.
+Require both `ok` and `accepted`. On uncertainty, check `detail` and live state before retrying. A stop requests graceful
+interruption. Wait for the actual result, inspect partial edits and respect the blocked handoff. Never signal a PID.
+
+### `/codex-pair --mode race` and managed parallel worktrees
+
+Obtain **explicit user approval** for competing overlapping implementations, scope and comparison criteria before dispatch.
+Keep one parent `cwd` and task with `collab_mode: "standard"`. Pin `base_ref` to a shared commit SHA and record the
+baseline brief and consultation session UUID. Uncommitted parent edits do not travel with the base.
+Use Template 10 with a distinct brief and fresh worker ID per candidate. Choose one command per lane.
+
+```bash
+python3 "$bridge" run --cwd "$repo" --task-id "$task" --collab-mode standard \
+  --isolated-worker "$worker" --base-ref "$base_ref" --schema run --prompt-file "$brief"
+```
+Alternatively, fork each strategy from the same verified baseline session.
+```bash
+python3 "$bridge" fork --session "$consult_session" --cwd "$repo" --task-id "$task" --collab-mode standard \
+  --isolated-worker "$worker" --base-ref "$base_ref" --schema run --prompt-file "$brief"
+```
+
+Never combine `--isolated-worker` with `--worktree`. Save each child `session_id`, `worker_id`, `run_id` and `worktree_path`.
+For fixes and handoffs, use the continuation command with the child UUID, same parent task and explicit phase.
+Retain `--isolated-worker "$worker" --base-ref "$base_ref"`. Never resume the source or a sibling.
+Inspect each lane from the parent, including uncommitted and untracked changes.
+
+```bash
+python3 "$bridge" worktree list --cwd "$repo" --task-id "$task" --json
+python3 "$bridge" worktree diff --cwd "$repo" --task-id "$task" --worker "$worker" --json
+```
+
+Use the candidate's diff viewer or inspect the actual patch in its checkout. The CLI diff reports statistics.
+Independently run the same acceptance checks in each checkout. Compare risks and trade-offs.
+Require user approval of the winning commit and merge. If uncommitted, first obtain explicit permission to commit.
+Recheck the winner's exact tip and clean, idle checkout. Verify the target branch is clean and still at the reviewed
+target SHA. `--expected-head` guards the **target**. Stop on drift or conflict and revalidate after merging.
+`python3 "$bridge" worktree merge --cwd "$repo" --task-id "$task" --worker "$winner" --expected-head "$target_sha"`
+
+Preserve other worktrees unless cleanup is explicitly authorized. For an idle, reviewed, clean loser use
+`python3 "$bridge" worktree cleanup --cwd "$repo" --task-id "$task" --worker "$loser"`.
+Keep its branch by default. Never use `--force` to discard unreviewed dirty work.
 
 ## 5. Act on the handoff
 
@@ -190,7 +254,7 @@ Exit 0 alone proves only process success. Check the working tree for partial edi
 - Nonzero exit or `next_phase: blocked` (including `status: blocked`) takes precedence. Stop automatic dispatch,
   diagnose from logs and the report, record the blocker and escalate with the missing decision or prerequisite.
 - Successful `consult` returns to `planning`. Successful `review` returns to `reviewing`.
-  For `run` and `resume`, independently review `completed` in `reviewing`. Investigate missing or invalid
+  For `run`, `resume` and `fork`, independently review `completed` in `reviewing`. Investigate missing or invalid
   expected output before accepting any result.
 - For `next_phase: clarifying`, group related questions into one reply. Cap clarification handoffs at
   **2 per milestone** across all three statuses. On a further request, stop and escalate as `blocked`.
