@@ -23,6 +23,7 @@ SERVER_DIR = Path(__file__).resolve().parent
 PLUGIN_ROOT = SERVER_DIR.parent
 sys.path.insert(0, str(SERVER_DIR))
 
+import live_bus  # noqa: E402
 import pair_store  # noqa: E402
 
 
@@ -232,6 +233,34 @@ TOOLS_SPEC: list[dict[str, Any]] = [
                 "workspace_key": {"type": "string"},
             },
             "required": ["workspace_key"],
+        },
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
+    {
+        "name": "codex_pair_steer_run",
+        "title": "Steer Active Codex Run",
+        "description": "App-only guidance for a running turn started with --live-control.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "workspace_key": {"type": "string"},
+                "message": {"type": "string", "minLength": 1, "maxLength": live_bus.MESSAGE_LIMIT},
+                "run_id": {"type": "string"},
+            },
+            "required": ["workspace_key", "message"],
+            "additionalProperties": False,
+        },
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
+    {
+        "name": "codex_pair_stop_run",
+        "title": "Interrupt Active Codex Run",
+        "description": "App-only request to gracefully interrupt a turn started with --live-control.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"workspace_key": {"type": "string"}, "run_id": {"type": "string"}},
+            "required": ["workspace_key"],
+            "additionalProperties": False,
         },
         "_meta": {"ui": {"visibility": ["app"]}},
     },
@@ -500,21 +529,56 @@ def _handle_reset_live(args: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _validate_playbook_args(name: str, args: dict[str, Any]) -> None:
-    """Enforce the flat playbook schemas even when a client bypasses MCP input validation"""
+def _validate_flat_args(name: str, args: dict[str, Any], subject: str) -> None:
+    """Check required fields, types, enums and extra keys even if a client skips validation"""
     schema = next(tool["inputSchema"] for tool in TOOLS_SPEC if tool["name"] == name)
     if not isinstance(args, dict):
-        raise ValueError("Expected playbook arguments as an object")
+        raise ValueError(f"Expected {subject} arguments as an object")
     for key in schema["required"]:
         if key not in args:
             raise ValueError(f"Missing {key}")
     for key, value in args.items():
         field = schema["properties"].get(key)
         if field is None:
-            raise ValueError(f"Unexpected playbook argument {key!r}")
+            raise ValueError(f"Unexpected {subject} argument {key!r}")
         expected = bool if field["type"] == "boolean" else str
         if not isinstance(value, expected) or ("enum" in field and value not in field["enum"]):
             raise ValueError(f"Invalid {key}")
+
+
+def _handle_control(name: str, action: str, args: dict[str, Any]) -> dict[str, Any]:
+    """Resolve only registered runs and keep socket addresses out of MCP results"""
+    try:
+        _validate_flat_args(name, args, "live control")
+        reply = live_bus.control_run(args["workspace_key"], action, run_id=args.get("run_id"),
+                                     message=args.get("message"))
+        data = {k: reply[k] for k in ("ok", "accepted", "status", "detail", "run_id")}
+    except (ValueError, OSError, RuntimeError) as exc:
+        if isinstance(exc, TimeoutError):
+            detail = "Live control timed out. Check the run before retrying."
+        elif isinstance(exc, OSError):
+            detail = "Cannot connect to the live control socket. Check that the run is active."
+        else:
+            detail = str(exc)
+        data = {"ok": False, "accepted": False, "status": "error", "detail": detail,
+                "run_id": args.get("run_id") if isinstance(args, dict) else None}
+    return {"content": [{"type": "text", "text": data["detail"]}], "structuredContent": data,
+            "isError": not (data["ok"] and data["accepted"])}
+
+
+def _handle_steer_run(args: dict[str, Any]) -> dict[str, Any]:
+    """Forward a user's mid-turn instructions through the verified run socket"""
+    return _handle_control("codex_pair_steer_run", "steer", args)
+
+
+def _handle_stop_run(args: dict[str, Any]) -> dict[str, Any]:
+    """Request interruption of the selected turn without sending a process signal"""
+    return _handle_control("codex_pair_stop_run", "interrupt", args)
+
+
+def _validate_playbook_args(name: str, args: dict[str, Any]) -> None:
+    """Require registered archives for workspace-key playbook tools"""
+    _validate_flat_args(name, args, "playbook")
     if "workspace_key" in args:
         # Only the cwd-based tool registers workspaces. App edits target a registered archive.
         pair_store._workspace_cwd(args["workspace_key"])
@@ -608,6 +672,8 @@ TOOL_HANDLERS = {
     "codex_pair_get_file_diff": _handle_get_file_diff,
     "codex_pair_get_artifact": _handle_get_artifact,
     "codex_pair_reset_live": _handle_reset_live,
+    "codex_pair_steer_run": _handle_steer_run,
+    "codex_pair_stop_run": _handle_stop_run,
     "codex_pair_get_playbook": _handle_get_playbook,
     "codex_pair_save_playbook_item": _handle_save_playbook_item,
     "codex_pair_delete_playbook_item": _handle_delete_playbook_item,

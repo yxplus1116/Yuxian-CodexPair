@@ -32,6 +32,7 @@ PLUGIN_ROOT = SCRIPT_DIR.parents[2]
 sys.path.insert(0, str(PLUGIN_ROOT / "server"))
 
 import git_diff  # noqa: E402
+import live_bus  # noqa: E402
 import pair_store  # noqa: E402
 
 
@@ -300,7 +301,10 @@ class CodexStream:
         if event is None or not isinstance(event.get("type"), str):
             clean = self.plain.feed(line)
             return line, _extract_live_hint(clean)
+        return self.feed_event(event)
 
+    def feed_event(self, event: dict[str, Any]) -> tuple[str, str | None]:
+        """Accept normalized events from both the exec JSON and app-server transports"""
         kind = event["type"]
         message = ""
         hint = None
@@ -515,9 +519,12 @@ def _archive_answer(last_file: Path, fallback: str) -> tuple[str, dict[str, Any]
 
 def _handoff(
     phase: str, mode: str, round_num: int, exit_code: int, duration_sec: float, status: str | None,
+    *, interrupted: bool = False,
 ) -> tuple[str, str, str]:
     """Return the next phase, timeline title and host action, giving process failures precedence"""
     duration = pair_store.format_duration(duration_sec)
+    if interrupted:
+        return ("blocked", f"Codex 第 {round_num} 轮已中止（{duration}）", "Codex 本轮已中止，等待 Antigravity 跟进")
     if exit_code:
         return ("blocked", f"Codex 第 {round_num} 轮异常退出（exit {exit_code}，{duration}）",
                 f"Codex 执行失败（exit {exit_code}），等待 Antigravity 诊断")
@@ -615,6 +622,7 @@ def _run_codex_process(
     resuming: bool = False,
     fallback_session_id: str | None = None,
     summary_json_path: str | None = None,
+    live_options: live_bus.LiveOptions | None = None,
 ) -> int:
     """Archive one dispatch and publish its actual handoff after the CLI exits"""
     wkey, wdir, _meta = pair_store.ensure_workspace(cwd)
@@ -690,10 +698,11 @@ def _run_codex_process(
     t0 = time.monotonic()
     output = CodexStream()
 
-    def _runtime_fields() -> dict[str, Any]:
+    def _runtime_fields(running: bool = False) -> dict[str, Any]:
         """Use the same detected CLI identity for live state, history and the JSON summary"""
         return {
             **run_fields, **settings,
+            **(turn.metadata(running) if turn else {}),
             "round_num": current_round,
             "session_id": output.session_id or output.plain.header.get("session_id") or fallback_session_id,
             "model": output.plain.header.get("model", detected_model),
@@ -704,17 +713,48 @@ def _run_codex_process(
     def _publish_live(running: bool, action: str, live_phase: str = phase) -> None:
         """Publish only the current run and remove its snapshot on handoff"""
         pair_store.write_live_status(wkey, {
-            **_runtime_fields(),
+            **_runtime_fields(running),
             "running": running, "pid": os.getpid() if running else None,
             "task_id": active_task_id, "phase": live_phase,
             "active_actor": "codex" if running else "antigravity",
             "started_epoch": started_epoch, "last_action": action,
         })
 
+    def _live_event(event: dict[str, Any]) -> None:
+        """Reuse exec's log and archive formats, publishing control only for an identified turn"""
+        if event["type"] == "thread.started":
+            for field in ("model", "effort"):
+                if isinstance(event.get(field), str):
+                    output.plain.header[field] = event[field]
+        if event["type"] == "control":
+            message, hint = event["message"] + "\n", event["hint"]
+        else:
+            message, hint = output.feed_event(event)
+        if message:
+            print(message, end="", flush=True)
+            log.write(message)
+            log.flush()
+        if hint or event["type"] == "turn.started":
+            _publish_live(True, hint or "Codex 正在执行本轮任务")
+
+    turn = live_bus.LiveTurn(run_id, _live_event) if live_options else None
     exit_code = 1
     try:
-        exit_code = _stream_cli(final_cmd, cwd, stdin_prompt, log_file, output,
-                                lambda hint: _publish_live(True, hint))
+        use_exec = turn is None
+        if turn and live_options:
+            assert stdin_prompt is not None
+            _publish_live(True, "正在启动 Codex app-server...")
+            try:
+                with log_file.open("w", encoding="utf-8") as log:
+                    exit_code = turn.run(cmd[0], cwd, wkey, stdin_prompt, sandbox, live_options,
+                                         fallback_session_id, rollout_before)
+            except live_bus.PreDispatchTransportError as exc:
+                print(f"Live control unavailable before dispatch ({exc}). Falling back to codex exec.",
+                      file=sys.stderr)
+                use_exec = True
+        if use_exec:
+            exit_code = _stream_cli(final_cmd, cwd, stdin_prompt, log_file, output,
+                                    lambda hint: _publish_live(True, hint))
     finally:
         duration_sec = round(time.monotonic() - t0, 1)
         detail, structured = _archive_answer(last_message_file, output.final_answer)
@@ -735,6 +775,7 @@ def _run_codex_process(
 
         next_phase, codex_title, summary = _handoff(
             phase, mode, current_round, exit_code, duration_sec, structured.get("structured_status"),
+            interrupted=bool(runtime.get("interrupted")),
         )
         next_actor = "antigravity"
         completed = {
@@ -776,7 +817,8 @@ def _print_result(record: dict[str, Any], git_after: dict[str, Any]) -> None:
     """Report key artifact paths and actionable questions without dumping the raw result"""
     exit_code = record["exit_code"]
     print("\n=== CODEX PAIR BRIDGE RESULT ===")
-    print(f"status           : {'ok' if exit_code == 0 else 'failed'} (exit {exit_code})")
+    status = "interrupted" if record.get("interrupted") else "ok" if exit_code == 0 else "failed"
+    print(f"status           : {status} (exit {exit_code})")
     for key in ("task_id", "workspace_key", "mode", "cwd", "sandbox"):
         print(f"{key:17}: {record[key]}")
     print(f"model / effort   : {record['model'] or '?'} / {record['effort'] or '?'}")
@@ -886,12 +928,28 @@ def cmd_dispatch(args: argparse.Namespace) -> int:
         cmd.append("--ephemeral")
     if args.skip_git_repo_check or not is_git_repo(cwd):
         cmd.append("--skip-git-repo-check")
-    for extra_dir in getattr(args, "add_dir", None) or []:
-        cmd.extend(["--add-dir", str(Path(extra_dir).resolve())])
-    for img in getattr(args, "image", None) or []:
-        cmd.extend(["-i", str(Path(img).resolve())])
+    writable_roots = tuple(str(Path(d).resolve()) for d in getattr(args, "add_dir", None) or [])
+    images = tuple(str(Path(img).resolve()) for img in getattr(args, "image", None) or [])
+    for extra_dir in writable_roots:
+        cmd.extend(["--add-dir", extra_dir])
+    for img in images:
+        cmd.extend(["-i", img])
     if resuming:
         cmd.append(target_session or "--last")
+
+    live_options = None
+    if getattr(args, "live_control", False):
+        if resuming and (not isinstance(target_session, str) or not re.fullmatch(
+                r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", target_session)):
+            print("Error: resume --live-control requires a resolved session UUID. Provide --session.",
+                  file=sys.stderr)
+            return 1
+        live_options = live_bus.LiveOptions(
+            model=args.model, effort=pair_store.effort_settings(cli_effort)["effort_override"],
+            schema=schema, images=images, writable_roots=writable_roots,
+            ephemeral=getattr(args, "ephemeral", False), worktree=getattr(args, "worktree", False),
+            disable_node_repl=bool(cfg.get("has_node_repl_mcp")),
+        )
 
     return _run_codex_process(
         mode="exec" if args.command == "run" else args.command,
@@ -913,7 +971,30 @@ def cmd_dispatch(args: argparse.Namespace) -> int:
         resuming=resuming,
         fallback_session_id=target_session,
         summary_json_path=args.json_summary,
+        live_options=live_options,
     )
+
+
+def cmd_control(args: argparse.Namespace) -> int:
+    """Address a verified live turn without falling back to process signals"""
+    try:
+        workspace_key, _, _ = pair_store.workspace_key_for_cwd(args.cwd)
+        message = None
+        if args.command == "steer":
+            message = args.message
+            if args.message_file is not None:
+                with Path(args.message_file).expanduser().open(encoding="utf-8") as source:
+                    message = source.read(live_bus.MESSAGE_LIMIT + 1)
+        result = live_bus.control_run(workspace_key, "steer" if args.command == "steer" else "interrupt",
+                                      run_id=args.run_id, message=message)
+    except (ValueError, OSError, RuntimeError) as exc:
+        result = {"ok": False, "accepted": False, "status": "error", "detail": str(exc), "run_id": args.run_id}
+    success = result["ok"] and result["accepted"]
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False))
+    else:
+        print(result["detail"], file=sys.stdout if success else sys.stderr)
+    return 0 if success else 1
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -932,6 +1013,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_sess.add_argument("--limit", type=int, default=10, help="Max tasks to display")
     p_sess.add_argument("--json", action="store_true", help="Output JSON")
     p_sess.set_defaults(func=cmd_sessions)
+
+    for name, help_text in (("steer", "Send guidance to a running turn"), ("stop", "Interrupt a running turn")):
+        control = sub.add_parser(name, help=help_text)
+        control.add_argument("--cwd", default=".", help="Registered workspace directory")
+        control.add_argument("--run-id", help="Required when multiple runs are controllable")
+        control.add_argument("--json", action="store_true", help="Output JSON acknowledgement")
+        if name == "steer":
+            source = control.add_mutually_exclusive_group(required=True)
+            source.add_argument("--message", help="Additional instructions")
+            source.add_argument("--message-file", help="Read additional instructions from a UTF-8 file")
+        control.set_defaults(func=cmd_control)
 
     def add_common_dispatch_args(p: argparse.ArgumentParser) -> None:
         """Share only flags supported by both native review and prompt-driven execution"""
@@ -967,6 +1059,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_run = sub.add_parser("run", help="Start a new non-interactive Codex implementation session")
     add_execution_args(p_run)
+    p_run.add_argument("--live-control", action="store_true", help="Allow steering or interrupting this turn")
     p_run.add_argument("--worktree", action="store_true", help="Run inside a managed Git worktree")
     p_run.add_argument("--add-dir", action="append", help="Additional writable directory(ies)")
     p_run.add_argument("--ephemeral", action="store_true", help="Do not persist Codex session files")
@@ -974,6 +1067,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_resume = sub.add_parser("resume", help="Resume an existing Codex session for review fixes or follow-up")
     add_execution_args(p_resume)
+    p_resume.add_argument("--live-control", action="store_true", help="Allow steering or interrupting this turn")
     p_resume.add_argument(
         "--phase", choices=("codex_coding", "codex_fixing", "consulting", "cross_reviewing"), default="codex_fixing",
         help="Phase for this continuation (default: codex_fixing)",

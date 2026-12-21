@@ -1,17 +1,22 @@
 """Isolated regression tests for the Codex Pair bridge and dashboard."""
 
+import hashlib
 import json
 import multiprocessing
 import os
+import socket
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, nullcontext, redirect_stderr, redirect_stdout
+from io import StringIO
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 SERVER = Path(__file__).resolve().parent
 BRIDGE = SERVER.parent / "skills" / "codex-pair" / "scripts" / "codex_bridge.py"
@@ -19,6 +24,7 @@ sys.path.insert(0, str(SERVER))
 sys.path.insert(0, str(BRIDGE.parent))
 
 import pair_store as store
+import live_bus
 import mcp_server
 import git_diff
 import codex_bridge
@@ -1087,6 +1093,677 @@ class OpenPairTests(Sandbox):
             self.assertNotIn("result_preview", event)
             self.assertNotIn("result_truncated", event)
         self.assertNotIn("result_preview", store.load_tasks(self.key)[0]["events"][0])
+
+
+class LiveControlSandbox(Sandbox):
+    """Keep real socket names short even on macOS with its long default TMPDIR"""
+
+    def setUp(self):
+        super().setUp()
+        self.runtime = Path(self.enterContext(tempfile.TemporaryDirectory(dir="/tmp"))) / "bus"
+        self.enterContext(patch.dict(os.environ, CODEX_PAIR_RUNTIME_DIR=str(self.runtime)))
+
+
+class ControlSocketTests(LiveControlSandbox):
+    """Check path confinement, identity and bounded local control traffic"""
+
+    def test_short_names_and_private_runtime(self):
+        """Only the short digest should grow out of a long workspace archive"""
+        root = self.root / ("data" * 45)
+        with patch.dict(os.environ, CODEX_PAIR_DATA_DIR=str(root)):
+            key, _, _ = store.ensure_workspace(self.root / ("workspace" * 15))
+            path = live_bus.control_socket_path(key, "test")
+            digest = hashlib.sha256(f"{root.resolve()}\0{key}\0test".encode()).hexdigest()[:24]
+            self.assertEqual(path, self.runtime / (digest + ".sock"))
+            self.assertLessEqual(len(os.fsencode(path)), 96)
+            self.assertEqual(stat.S_IMODE(path.parent.stat().st_mode), 0o700)
+            self.assertNotEqual(path, live_bus.control_socket_path(key, "next"))
+        self.assertNotEqual(path, live_bus.control_socket_path(key, "test"))
+        with patch.dict(os.environ, CODEX_PAIR_RUNTIME_DIR=str(self.runtime / ("长" * 30))):
+            with self.assertRaisesRegex(ValueError, "96 bytes"):
+                live_bus.control_socket_path(key, "test")
+
+    def test_reject_redirects_and_non_sockets(self):
+        """A snapshot cannot redirect a request to another local file or a public directory"""
+        self.runtime.symlink_to(self.root)
+        with self.assertRaises(ValueError):
+            live_bus.runtime_dir()
+        self.runtime.unlink()
+        directory = live_bus.runtime_dir()
+        regular = directory / "regular"
+        regular.write_text("keep")
+        link = directory / "link"
+        link.symlink_to(regular)
+        for path in (link, regular, self.root / "elsewhere"):
+            with self.assertRaises(ValueError):
+                live_bus.send_control_request(path, {})
+        with patch.object(os, "getuid", return_value=os.getuid() + 1):
+            with self.assertRaises(ValueError):
+                live_bus.runtime_dir()
+        directory.chmod(0o755)
+        with self.assertRaises(ValueError):
+            live_bus.runtime_dir()
+        self.assertEqual(regular.read_text(), "keep")
+
+    def test_bound_socket_permissions_cleanup_and_replacement(self):
+        """Only the listener's own inode may be unlinked at shutdown"""
+        with live_bus.control_listener(self.key, "sample") as (_, path):
+            self.assertTrue(stat.S_ISSOCK(path.lstat().st_mode))
+            self.assertEqual(stat.S_IMODE(path.lstat().st_mode), 0o600)
+            with self.assertRaises(OSError), live_bus.control_listener(self.key, "sample"):
+                self.fail("second listener replaced an active socket")
+            self.assertTrue(path.exists())
+        self.assertFalse(path.exists())
+        with live_bus.control_listener(self.key, "sample") as (_, path):
+            path.unlink()
+            path.write_text("replacement")
+        self.assertEqual(path.read_text(), "replacement")
+
+    def test_frame_bounds_and_slow_trickle(self):
+        """A fresh byte does not reset the absolute deadline"""
+        def trickle(peer):
+            try:
+                for _ in range(24):
+                    peer.sendall(b" ")
+                    time.sleep(0.03)
+            except BrokenPipeError:
+                pass
+
+        a, b = socket.socketpair()
+        with ThreadPoolExecutor(1) as pool, a, b:
+            pool.submit(trickle, b)
+            start = time.monotonic()
+            with self.assertRaises(TimeoutError):
+                live_bus._read_frame(a, start + 0.15)
+            self.assertLess(time.monotonic() - start, 0.55)
+        a, b = socket.socketpair()
+        with ThreadPoolExecutor(1) as pool, a, b:
+            b.settimeout(1)
+            sent = pool.submit(b.sendall, b" " * (16 * 1024))
+            with self.assertRaisesRegex(ValueError, "16 KiB"):
+                live_bus._read_frame(a, time.monotonic() + 1)
+            sent.result()
+        with self.assertRaisesRegex(ValueError, "16 KiB"):
+            live_bus._frame({"message": "长" * 6000})
+        for message in (" ", 2, "a" * 4001):
+            with self.assertRaises(ValueError):
+                live_bus.steer_message(message)
+        self.assertEqual(live_bus.steer_message("长" * 4000), "长" * 4000)
+
+
+class FakeAppServer(LiveControlSandbox):
+    """Run an isolated stdio child that records every request and never accesses the network"""
+
+    thread_id = "12345678-1234-4234-8234-123456789abc"
+    turn_id = "turn-1"
+
+    def setUp(self):
+        super().setUp()
+        self.trace = self.root / "trace.jsonl"
+        self.fake = self.root / "codex"
+        self.fake.write_text(f"#!{sys.executable}\n" + r"""
+import json, os, sys
+from pathlib import Path
+
+home = Path(__file__).parent
+mode = os.environ["FAKE_MODE"]
+thread = "12345678-1234-4234-8234-123456789abc"
+turn = "turn-1"
+
+def record(packet):
+    with (home / "trace.jsonl").open("a") as f:
+        print(json.dumps(packet), file=f)
+
+def receive():
+    packet = json.loads(input())
+    record(packet)
+    return packet
+
+def send(**packet):
+    print(json.dumps(packet), flush=True)
+
+def notify(method, **params):
+    send(method=method, params=dict(threadId=thread, **params))
+
+record({"argv": sys.argv[1:], "pid": os.getpid()})
+if sys.argv[1] == "exec":
+    record({"prompt": sys.stdin.read(), "sockets": os.listdir(os.environ["CODEX_PAIR_RUNTIME_DIR"])})
+    Path(sys.argv[sys.argv.index("-o") + 1]).write_text("exec fallback")
+    sys.exit(0)
+
+# Exceed pipe capacity before any JSON to detect merged or undrained stderr.
+sys.stderr.write("warning" * 30000)
+sys.stderr.flush()
+req = receive()
+send(id=req["id"], result={"userAgent": "fake"})
+receive()
+req = receive()
+resume = req["method"] == "thread/resume"
+cwd = "/" if mode == "bad-cwd" else os.getcwd()
+send(id=req["id"], result={"thread": {"id": thread, "cwd": os.getcwd()}, "cwd": cwd,
+                          "model": "test-model", "reasoningEffort": "high"})
+if mode == "bad-cwd":
+    sys.stdin.read()
+    sys.exit(0)
+req = receive()
+if mode == "eof":
+    sys.exit(0)
+if mode == "reject":
+    send(id=req["id"], error={"code": -1, "message": "turn rejected"})
+    sys.exit(0)
+
+notify("item/started", turnId=turn, item={"type": "commandExecution", "command": "git status"})
+send(id=req["id"], result={"turn": {"id": turn, "status": "inProgress", "items": []}})
+notify("turn/completed", turn={"id": "previous", "status": "failed"})
+status = "completed"
+
+def control(packet):
+    global status
+    if packet["method"] == "turn/interrupt":
+        send(id=packet["id"], result={})
+        status = "interrupted"
+    else:
+        assert packet["method"] == "turn/steer"
+        if packet["params"]["input"][0]["text"] != "ignore":
+            send(id=packet["id"], result={"turnId": turn})
+
+for i, method in enumerate(["item/commandExecution/requestApproval", "item/fileChange/requestApproval",
+                            "applyPatchApproval", "execCommandApproval", "item/permissions/requestApproval",
+                            "item/tool/requestUserInput", "mcpServer/elicitation/request", "unsupported"]):
+    send(id=i, method=method, params={})
+    answer = receive()
+    while "method" in answer:
+        control(answer)
+        answer = receive()
+    assert answer["id"] == i
+
+def usage(n):
+    return {"inputTokens": n * 10, "cachedInputTokens": n * 2, "outputTokens": n * 3,
+            "reasoningOutputTokens": n, "totalTokens": n * 13}
+
+for n in [1, 2, 2]:
+    notify("thread/tokenUsage/updated", turnId=turn,
+           tokenUsage={"total": usage(n + (10 if resume else 0)), "last": usage(1)})
+if mode == "interactive":
+    while status != "interrupted":
+        control(receive())
+elif mode == "failed":
+    status = "failed"
+elif mode == "stall":
+    sys.stdin.read()
+    sys.exit(0)
+else:
+    text = json.dumps({"status": "completed", "summary": "answer"})
+    notify("item/agentMessage/delta", turnId=turn, itemId="reply", delta=text)
+    notify("item/completed", turnId=turn, item={"id": "reply", "type": "agentMessage", "phase": "final_answer",
+                                             "text": text})
+notify("turn/completed", turn={"id": turn, "status": status, "items": [],
+                              "error": {"message": "test failure"} if status == "failed" else None})
+sys.stdin.read()
+""")
+        self.fake.chmod(0o700)
+        self.enterContext(patch.dict(os.environ, CODEX_BIN=str(self.fake), FAKE_MODE="auto"))
+        self.config = self.root / ".codex" / "config.toml"
+        self.config.parent.mkdir()
+        self.config.write_text('[mcp_servers.node_repl]\nenabled = true\n')
+        self.enterContext(patch.object(codex_bridge, "CODEX_CONFIG_PATH", self.config))
+        self.summary = self.root / "summary.json"
+
+    def packets(self):
+        """Read the fake child's ordered transcript"""
+        return [json.loads(line) for line in self.trace.read_text().splitlines()]
+
+    def assert_reaped(self):
+        """Every owned child must have been waited for, including fallback and failure paths"""
+        for item in self.packets():
+            if "pid" in item:
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(item["pid"], 0)
+
+    def isolated_listener(self):
+        """Isolate the stdio driver from binding, which has dedicated filesystem tests"""
+        path = live_bus.control_socket_path(self.key, "example")
+        return patch.object(live_bus, "control_listener", return_value=nullcontext((None, path)))
+
+
+class AppTransportTests(FakeAppServer):
+    """Verify interleaved JSON-RPC, prompt inputs and the irrevocable dispatch boundary"""
+
+    def test_stdio_handshake_requests_and_usage(self):
+        """Headless responses must unblock the child without granting access"""
+        events = []
+        driver = live_bus.LiveTurn("example", events.append)
+        options = live_bus.LiveOptions(ephemeral=True, disable_node_repl=True)
+        with self.isolated_listener():
+            code = driver.run(str(self.fake), self.cwd, self.key, "brief", "read-only", options)
+        self.assertEqual(code, 0)
+        self.assert_reaped()
+        argv, init, ready, thread, turn, *answers = self.packets()
+        self.assertEqual(argv["argv"], ["app-server", "--listen", "stdio://", "--config",
+                                        'approval_policy="never"', "--config", "mcp_servers.node_repl.enabled=false"])
+        self.assertEqual(init["method"], "initialize")
+        self.assertEqual(init["params"], {"clientInfo": {"name": "codex-pair", "version": "2.0.0"},
+                                          "capabilities": {}})
+        self.assertEqual(ready, {"method": "initialized"})
+        self.assertEqual(thread["method"], "thread/start")
+        self.assertEqual(thread["params"], {"cwd": str(self.cwd), "sandbox": "read-only", "ephemeral": True,
+                                             "approvalPolicy": "never", "config": {}})
+        self.assertEqual(turn["method"], "turn/start")
+        self.assertEqual(turn["params"]["input"], [{"type": "text", "text": "brief", "text_elements": []}])
+        self.assertEqual([p["id"] for p in answers], list(range(8)))
+        for reply in answers[:2]:
+            self.assertEqual(reply["result"], {"decision": "decline"})
+        for reply in answers[2:4]:
+            self.assertTrue(reply["result"]["decision"]["denied"]["rejection"])
+        self.assertEqual(answers[4]["result"], {"permissions": {}, "scope": "turn"})
+        self.assertEqual(answers[5]["result"], {"answers": {}})
+        self.assertEqual(answers[6]["result"], {"action": "decline", "content": None})
+        self.assertEqual(answers[7]["error"]["code"], -32601)
+        self.assertEqual(events[2]["item"]["command"], "git status")
+        self.assertEqual(events[-1]["usage"]["total_tokens"], 26)
+        self.assertEqual(json.loads(events[-2]["item"]["text"])["summary"], "answer")
+
+    def test_control_peer_and_ack_deadline(self):
+        """Exercise an accepted stream independently of the pathname lookup and listener"""
+        events = []
+        driver = live_bus.LiveTurn("example", events.append)
+        options = live_bus.LiveOptions()
+        os.environ["FAKE_MODE"] = "interactive"
+        with live_bus._app_process(str(self.fake), self.cwd, options) as proc:
+            rpc = live_bus._Rpc(proc)
+            driver._start(rpc, self.cwd, "brief", "workspace-write", options, None)
+
+            def send(action, **fields):
+                client, server = socket.socketpair()
+                with client, server:
+                    request = dict(action=action, request_id="abc", run_id="example", **fields)
+                    client.sendall(live_bus._frame(request))
+                    driver.handle_peer(rpc, server)
+                    return live_bus._read_frame(client, time.monotonic() + 1)
+
+            self.assertTrue(send("ping")["ok"])
+            self.assertFalse(send("steer", message=" ")["accepted"])
+            self.assertFalse(send("interrupt", turn_id="earlier")["accepted"])
+            self.assertFalse(send("interrupt", thread_id="other")["accepted"])
+            self.assertTrue(send("steer", message="focus")["accepted"])
+            self.assertEqual(send("steer", message="ignore")["status"], "timeout")
+            self.assertTrue(send("interrupt")["accepted"])
+            driver.notify(rpc.read(time.monotonic() + 1))
+        self.assertEqual(driver.status, "interrupted")
+        self.assertEqual(events[-2]["message"], "[steer] focus")
+        self.assertEqual(events[-1]["message"], "[interrupt] requested")
+        actions = [p for p in self.packets() if p.get("method") in ("turn/steer", "turn/interrupt")]
+        self.assertEqual(actions[0]["params"], {
+            "threadId": self.thread_id, "expectedTurnId": self.turn_id,
+            "input": [{"type": "text", "text": "focus", "text_elements": []}],
+        })
+        self.assertEqual(actions[-1]["params"], {"threadId": self.thread_id, "turnId": self.turn_id})
+        self.assert_reaped()
+
+    def test_pre_dispatch_failure_and_post_dispatch_errors(self):
+        """An invalid workspace is recoverable. EOF, rejection or a failed turn cannot be retried"""
+        with self.isolated_listener():
+            for mode in ("bad-cwd", "eof", "reject", "failed"):
+                with self.subTest(mode=mode):
+                    os.environ["FAKE_MODE"] = mode
+                    events = []
+                    driver = live_bus.LiveTurn("example", events.append)
+                    args = (str(self.fake), self.cwd, self.key, "brief", "read-only", live_bus.LiveOptions())
+                    if mode == "bad-cwd":
+                        with self.assertRaisesRegex(live_bus.PreDispatchTransportError, "cwd"):
+                            driver.run(*args)
+                        self.assertNotIn("turn/start", [p.get("method") for p in self.packets()])
+                    else:
+                        self.assertEqual(driver.run(*args), 1)
+                        self.assertTrue(any(e["type"] == "turn.failed" for e in events))
+                    self.assert_reaped()
+
+
+class LiveBridgeTests(FakeAppServer):
+    """Exercise bridge dispatch and archive handling independently of pathname binding"""
+
+    def dispatch(self, mode, *args):
+        """Drive the production CLI parser with a short-lived fake child"""
+        self.stderr = StringIO()
+        with self.isolated_listener(), redirect_stdout(StringIO()), redirect_stderr(self.stderr):
+            return codex_bridge.main([mode, "--cwd", str(self.cwd), "--prompt", "brief", "--live-control",
+                                      "--json-summary", str(self.summary), *args])
+
+    def test_run_and_resume(self):
+        """Share options, advisory context and archive semantics with the default exec path"""
+        store.upsert_playbook_item(self.key, rule="approved", status="enabled")
+        store.upsert_playbook_item(self.key, rule="pending")
+        image = self.root / "image.png"
+        schema = self.root / "schema.json"
+        schema.write_text('{"type":"object"}')
+        snapshots = []
+        write = store.write_live_status
+
+        def capture(key, state):
+            snapshots.append(state)
+            write(key, state)
+
+        with patch.object(store, "write_live_status", side_effect=capture):
+            self.assertEqual(self.dispatch("run", "--output-schema", str(schema), "--image", str(image),
+                                           "--add-dir", str(self.root), "--effort", "high", "--model", "test-model"), 0)
+        self.assertTrue(any(s.get("control_available") and s.get("control_socket") for s in snapshots))
+        self.assertFalse(snapshots[-1]["control_available"])
+        self.assertNotIn("control_socket", snapshots[-1])
+        argv, _, _, thread, turn = self.packets()[:5]
+        self.assertIn("mcp_servers.node_repl.enabled=false", argv["argv"])
+        self.assertEqual(self.config.read_text(), '[mcp_servers.node_repl]\nenabled = true\n')
+        self.assertEqual(thread["params"]["sandbox"], "workspace-write")
+        self.assertFalse(thread["params"]["ephemeral"])
+        self.assertEqual(thread["params"]["model"], "test-model")
+        params = turn["params"]
+        self.assertEqual(params["threadId"], self.thread_id)
+        self.assertEqual(params["approvalPolicy"], "never")
+        self.assertEqual(params["cwd"], str(self.cwd))
+        self.assertEqual(params["outputSchema"], {"type": "object"})
+        self.assertEqual(params["effort"], "high")
+        self.assertEqual(params["model"], "test-model")
+        self.assertEqual(params["sandboxPolicy"], {"type": "workspaceWrite", "writableRoots": [str(self.root)]})
+        self.assertEqual(params["input"][1], {"type": "localImage", "path": str(image)})
+        self.assertIn("approved", params["input"][0]["text"])
+        self.assertNotIn("pending", params["input"][0]["text"])
+        first = json.loads(self.summary.read_text())
+        self.assertEqual(first["structured_result"]["summary"], "answer")
+        self.assertEqual(first["token_usage"]["total_tokens"], 26)
+        self.assertEqual(first["token_usage"]["source"], "stdout")
+        self.assertIn("[exec start] git status", Path(first["log_file"]).read_text())
+        self.assertEqual(store.load_tasks(self.key)[0]["title"], "brief")
+        self.assertEqual(self.dispatch("resume", "--last", "--no-playbook", "--schema", "run"), 0)
+        thread, turn = [p for p in self.packets() if p.get("method") in ("thread/resume", "turn/start")][-2:]
+        self.assertEqual(thread["method"], "thread/resume")
+        self.assertEqual(thread["params"]["threadId"], self.thread_id)
+        self.assertNotIn("ephemeral", thread["params"])
+        self.assertEqual(turn["params"]["input"][0]["text"], "brief")
+        self.assertEqual(turn["params"]["effort"], "high")
+        self.assertIsInstance(turn["params"]["outputSchema"], dict)
+        second = json.loads(self.summary.read_text())
+        self.assertEqual(second["task_id"], first["task_id"])
+        self.assertEqual(second["session_id"], self.thread_id)
+        self.assertEqual(second["turn_id"], self.turn_id)
+        self.assertEqual(second["token_usage"]["billable_tokens"], 22)
+        self.assertEqual(second["token_usage"]["source"], "stdout")
+        self.assertFalse(second["control_available"])
+        self.assertNotIn("control_socket", second)
+        self.assert_reaped()
+
+    def test_no_implicit_last_for_live_resume(self):
+        """No turn or fallback is allowed without a resolved session UUID"""
+        for args in [[], ["--session", "bad-id"]]:
+            self.assertEqual(self.dispatch("resume", *args), 1)
+            self.assertIn("session UUID", self.stderr.getvalue())
+        self.assertFalse(self.trace.exists())
+        self.assertFalse(store.load_tasks(self.key))
+
+    def test_fallback_before_dispatch_only(self):
+        """A rejected handshake reaps the child before exec, while EOF after turn/start never replays"""
+        os.environ["FAKE_MODE"] = "bad-cwd"
+        self.assertEqual(self.dispatch("run"), 0)
+        self.assertIn("Falling back", self.stderr.getvalue())
+        self.assert_reaped()
+        argv = [p["argv"] for p in self.packets() if "argv" in p]
+        self.assertEqual([a[0] for a in argv], ["app-server", "exec"])
+        self.assertIn("--json", argv[-1])
+        self.assertEqual(self.packets()[-1], {"prompt": "brief", "sockets": []})
+        os.environ["FAKE_MODE"] = "eof"
+        self.assertEqual(self.dispatch("run"), 1)
+        self.assertNotIn("Falling back", self.stderr.getvalue())
+        self.assertEqual([p["argv"][0] for p in self.packets() if "argv" in p], ["app-server", "exec", "app-server"])
+        result = json.loads(self.summary.read_text())
+        self.assertEqual(result["next_phase"], "blocked")
+        self.assertEqual(result["session_id"], self.thread_id)
+        self.assertNotIn("interrupted", result)
+        self.assert_reaped()
+
+    def test_post_dispatch_timeout_preserves_usage_without_replay(self):
+        """A stalled stream retains partial telemetry but cannot trigger a second dispatch"""
+        os.environ["FAKE_MODE"] = "stall"
+        with patch.object(live_bus, "TURN_IDLE_TIMEOUT", 0.5):
+            self.assertEqual(self.dispatch("run"), 1)
+        self.assertEqual([p["argv"][0] for p in self.packets() if "argv" in p], ["app-server"])
+        result = json.loads(self.summary.read_text())
+        self.assertEqual(result["token_usage"]["total_tokens"], 26)
+        self.assertEqual(result["token_usage"]["source"], "stdout")
+        self.assertFalse(result["control_available"])
+        self.assertNotIn("control_socket", result)
+        self.assert_reaped()
+
+    def test_stop_refuses_legacy_pid_and_invalid_steer(self):
+        """No PID or untrusted path may be used to control a legacy task"""
+        store.write_live_status(self.key, {"running": True, "run_id": "legacy", "pid": os.getpid()})
+        for args, detail in [(["stop"], "No controllable run"), (["steer", "--message", " "], "non-empty"),
+                             (["stop", "--run-id", "../legacy"], "Invalid run_id")]:
+            result = subprocess.run([sys.executable, BRIDGE, *args, "--cwd", self.cwd, "--json"],
+                                    text=True, capture_output=True, timeout=5)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(detail, json.loads(result.stdout)["detail"])
+        self.assertTrue(store.read_live_status(self.key)["running"])
+
+
+class ControlToolTests(LiveControlSandbox):
+    """Check app visibility and live run selection without relying on a running daemon"""
+
+    def snapshot(self, run_id):
+        """Publish a controllable run alongside any others already active"""
+        path = live_bus.control_socket_path(self.key, run_id)
+        store.write_live_status(self.key, {
+            "pid": os.getpid(), "running": True, "run_id": run_id, "control_socket": str(path),
+            "control_available": True, "thread_id": "thread", "turn_id": run_id + "-turn",
+        })
+        return path
+
+    def test_stale_bridge_hides_control_metadata(self):
+        """A crashed bridge must not advertise an abandoned live endpoint"""
+        self.snapshot("abandoned")
+        with patch.object(store, "is_pid_alive", return_value=False):
+            live = store.read_live_status(self.key)
+        self.assertFalse(live["control_available"])
+        self.assertNotIn("control_socket", live)
+        self.assertNotIn("active_runs", live)
+
+    def test_app_only_strict_control_arguments(self):
+        """Reject unregistered archives, injected socket paths, invalid targets and blank text"""
+        tools = {spec["name"]: spec for spec in mcp_server.TOOLS_SPEC}
+        for name, required in (("codex_pair_steer_run", ["workspace_key", "message"]),
+                               ("codex_pair_stop_run", ["workspace_key"])):
+            self.assertEqual(tools[name]["_meta"], {"ui": {"visibility": ["app"]}})
+            schema = tools[name]["inputSchema"]
+            self.assertIs(schema["additionalProperties"], False)
+            self.assertEqual(schema["required"], required)
+            self.assertCountEqual(schema["properties"], [*required, "run_id"])
+            handler = mcp_server.TOOL_HANDLERS[name]
+            valid = {k: self.key for k in required}
+            invalid = [{}, dict(valid, workspace_key="unknown"), dict(valid, run_id="../run"),
+                       dict(valid, run_id=1), dict(valid, control_socket="other"), dict(valid, message=" ")]
+            with patch.object(live_bus, "send_control_request") as send:
+                for args in invalid:
+                    self.assertTrue(handler(args)["isError"])
+                store.write_live_status(self.key, {"running": True, "run_id": "legacy", "pid": os.getpid()})
+                result = handler(valid)
+                self.assertTrue(result["isError"])
+                self.assertIn("No controllable run", result["content"][0]["text"])
+                send.assert_not_called()
+
+    def test_concurrent_run_selection_and_compact_results(self):
+        """The latest live.json need not be the target, and an ambiguous request must not guess"""
+        path = self.snapshot("first")
+        self.snapshot("second")
+        args = {"workspace_key": self.key}
+        with patch.object(live_bus, "_verify_socket"), patch.object(live_bus, "send_control_request") as send:
+            self.assertIn("Multiple", mcp_server._handle_stop_run(args)["content"][0]["text"])
+            self.assertTrue(mcp_server._handle_stop_run(dict(args, run_id="missing"))["isError"])
+            send.assert_not_called()
+            expected = dict(ok=True, accepted=True, status="accepted", detail="ok", run_id="first")
+            send.return_value = dict(expected, request_id="abc", thread_id="thread", turn_id="first-turn")
+            result = mcp_server._handle_steer_run(dict(args, run_id="first", message="focus on tests"))
+            self.assertFalse(result["isError"])
+            self.assertEqual(result["structuredContent"], expected)
+            target, payload = send.call_args.args
+            self.assertEqual(target, path)
+            self.assertEqual(send.call_args.kwargs, {"timeout_sec": 1.5})
+            self.assertTrue(payload.pop("request_id"))
+            self.assertEqual(payload, dict(action="steer", run_id="first", message="focus on tests",
+                                           thread_id="thread", turn_id="first-turn"))
+            send.return_value = dict(expected, ok=False, accepted=False, detail="rejected")
+            self.assertTrue(mcp_server._handle_stop_run(dict(args, run_id="first"))["isError"])
+            self.assertEqual(send.call_args.args[1]["action"], "interrupt")
+        store.write_live_status(self.key, dict(running=True, run_id="first", control_available=True,
+                                               control_socket=str(self.root / "wrong.sock")))
+        self.assertIn("does not match", mcp_server._handle_stop_run(dict(args, run_id="first"))["content"][0]["text"])
+
+    def test_unresponsive_stream_does_not_stall_mcp(self):
+        """Use a connected pair to exercise the real send/read deadline and subsequent JSON-RPC ping"""
+        path = self.snapshot("hung")
+        client, peer = socket.socketpair()
+        connected = Mock(wraps=client)
+        connected.connect = Mock()
+        with client, peer, patch.object(live_bus, "_verify_socket"), \
+                patch.object(socket, "socket", return_value=nullcontext(connected)), \
+                patch.object(mcp_server, "send_response") as respond:
+            start = time.monotonic()
+            mcp_server.handle_message(dict(id=1, method="tools/call", params={
+                "name": "codex_pair_stop_run", "arguments": {"workspace_key": self.key},
+            }))
+            mcp_server.handle_message(dict(id=2, method="ping"))
+            elapsed = time.monotonic() - start
+            self.assertLess(elapsed, 2.5)
+            self.assertGreater(elapsed, 1.3)
+            connected.connect.assert_called_once_with(str(path))
+            deadlines = [call.args[0] for call in connected.settimeout.call_args_list]
+            self.assertEqual(len(deadlines), 3)
+            self.assertTrue(1.5 >= deadlines[0] > deadlines[1] > deadlines[2] > 0)
+            self.assertEqual(live_bus._read_frame(peer, time.monotonic() + 1)["action"], "interrupt")
+            err, pong = [call.args[0] for call in respond.call_args_list]
+            self.assertTrue(err["result"]["isError"])
+            self.assertIn("timed out", err["result"]["content"][0]["text"])
+            self.assertEqual(pong, {"id": 2, "jsonrpc": "2.0", "result": {}})
+
+
+class LiveSocketIntegrationTests(FakeAppServer):
+    """Cross real filesystem sockets and process boundaries on hosts permitting AF_UNIX bind"""
+
+    def cli(self, *args):
+        """Run a control command in an independent bridge process"""
+        proc = subprocess.run([sys.executable, BRIDGE, *args, "--cwd", self.cwd, "--json"],
+                              capture_output=True, text=True, timeout=6)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        return json.loads(proc.stdout)
+
+    def mcp(self, name, **args):
+        """Follow each app-only call immediately by a ping on the same stdio stream"""
+        call = dict(jsonrpc="2.0", id=1, method="tools/call",
+                    params=dict(name=name, arguments=dict(workspace_key=self.key, **args)))
+        ping = dict(jsonrpc="2.0", id=2, method="ping")
+        proc = subprocess.run([sys.executable, SERVER / "mcp_server.py"], text=True, capture_output=True,
+                              input=json.dumps(call) + "\n" + json.dumps(ping) + "\n", check=True, timeout=6)
+        result, pong = [json.loads(line) for line in proc.stdout.splitlines()]
+        self.assertEqual(pong, {"id": 2, "jsonrpc": "2.0", "result": {}})
+        return result["result"]
+
+    def launch(self, *args):
+        """Wait only for a controllable snapshot, surfacing early exit and fallback diagnostics"""
+        proc = subprocess.Popen([sys.executable, BRIDGE, *args, "--cwd", self.cwd, "--prompt", "brief",
+                                 "--live-control", "--json-summary", self.summary],
+                                env=dict(os.environ, FAKE_MODE="interactive"),
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+        def cleanup():
+            if proc.poll() is None:
+                proc.kill()
+            proc.communicate(timeout=5)
+
+        self.addCleanup(cleanup)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                _, err = proc.communicate()
+                self.fail(f"Bridge exited before publishing control. {err}")
+            live = store.read_live_status(self.key)
+            if live.get("control_available"):
+                self.assertEqual(live["thread_id"], self.thread_id)
+                self.assertEqual(live["turn_id"], self.turn_id)
+                self.assertEqual(live["control_socket"], str(live_bus.control_socket_path(self.key, live["run_id"])))
+                return proc, live
+            time.sleep(0.02)
+        self.fail("Timed out waiting for live control")
+
+    def check_interrupted(self, proc, live, message):
+        """An acknowledged interrupt must finalize the same run and remove its socket"""
+        out, err = proc.communicate(timeout=8)
+        self.assertEqual(proc.returncode, 130, out + err)
+        self.assertFalse(Path(live["control_socket"]).exists())
+        self.assert_reaped()
+        record = json.loads(self.summary.read_text())
+        self.assertEqual(record["run_id"], live["run_id"])
+        self.assertEqual((record["next_phase"], record["next_actor"]), ("blocked", "antigravity"))
+        task, = store.load_tasks(self.key)
+        event = task["events"][-1]
+        duration = store.format_duration(record["duration_sec"])
+        self.assertEqual(event["title"], f"Codex 第 1 轮已中止（{duration}）")
+        self.assertEqual((task["phase"], task["active_actor"]), ("blocked", "antigravity"))
+        final = store.read_live_status(self.key)
+        self.assertFalse(final["running"])
+        self.assertNotIn("active_runs", final)
+        for item in (event, record, final):
+            self.assertTrue(item["interrupted"])
+            self.assertFalse(item["control_available"])
+            self.assertNotIn("control_socket", item)
+        log = Path(record["log_file"]).read_text()
+        self.assertIn(f"[steer] {message}", log)
+        self.assertIn("[interrupt] requested", log)
+        actions = [p for p in self.packets() if p.get("method") in ("turn/steer", "turn/interrupt")]
+        self.assertEqual([p["method"] for p in actions], ["turn/steer", "turn/interrupt"])
+        self.assertEqual(actions[0]["params"], {
+            "threadId": self.thread_id, "expectedTurnId": self.turn_id,
+            "input": [{"type": "text", "text": message, "text_elements": []}],
+        })
+        self.assertEqual(actions[1]["params"], {"threadId": self.thread_id, "turnId": self.turn_id})
+
+    def test_cli_steer_and_stop(self):
+        """Omit run_id for a unique turn and use a message file, then interrupt by explicit ID"""
+        proc, live = self.launch("run")
+        path = self.root / "notes"
+        path.write_text("review this\n")
+        steer = self.cli("steer", "--message-file", path)
+        self.assertTrue(steer["accepted"])
+        self.assertEqual(steer["run_id"], live["run_id"])
+        self.assertTrue(self.cli("stop", "--run-id", live["run_id"])["accepted"])
+        self.check_interrupted(proc, live, "review this")
+
+    def test_mcp_steer_and_stop(self):
+        """Respect explicit resume identity and expose only compact app acknowledgements"""
+        proc, live = self.launch("resume", "--session", self.thread_id)
+        steer = self.mcp("codex_pair_steer_run", message="检查回归", run_id=live["run_id"])
+        self.assertFalse(steer["isError"], steer)
+        self.assertTrue(steer["structuredContent"]["accepted"])
+        stop = self.mcp("codex_pair_stop_run")
+        self.assertFalse(stop["isError"], stop)
+        self.assertEqual(stop["structuredContent"]["run_id"], live["run_id"])
+        self.check_interrupted(proc, live, "检查回归")
+
+    def test_hung_listener_allows_followup_ping(self):
+        """A listening socket that never accepts or answers must not wedge the stdio server"""
+        with live_bus.control_listener(self.key, "hung") as (_, path):
+            store.write_live_status(self.key, dict(pid=os.getpid(), running=True, run_id="hung",
+                                                   control_available=True, control_socket=str(path)))
+            start = time.monotonic()
+            result = self.mcp("codex_pair_stop_run")
+            self.assertLess(time.monotonic() - start, 4)
+            self.assertTrue(result["isError"])
+            self.assertIn("timed out", result["content"][0]["text"])
+
+    def test_fallback_cleans_listener_before_exec(self):
+        """The fallback process observes an empty runtime directory and no live app-server"""
+        proc = subprocess.run([sys.executable, BRIDGE, "run", "--live-control", "--cwd", self.cwd,
+                               "--prompt", "brief"], env=dict(os.environ, FAKE_MODE="bad-cwd"),
+                              capture_output=True, text=True, timeout=10)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("Unexpected app-server cwd", proc.stderr)
+        self.assertEqual(self.packets()[-1], {"prompt": "brief", "sockets": []})
+        self.assert_reaped()
 
 
 class LiveRunTests(Sandbox):

@@ -712,6 +712,10 @@ def read_live_status(workspace_key: str) -> dict[str, Any]:
             live["running"] = False
             live["stale_process_exited"] = True
             live["active_actor"] = "idle"
+    if not live.get("running") and "control_available" in live:
+        # A crashed bridge cannot clear its own last published control endpoint
+        live["control_available"] = False
+        live.pop("control_socket", None)
     active_runs = read_live_runs(workspace_key)
     if active_runs:
         live["active_runs"] = active_runs
