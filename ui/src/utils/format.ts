@@ -1,4 +1,4 @@
-import type { CollabMode, Phase, TaskRecord, TokenUsage } from "../types";
+import type { CollabDepth, CollabMode, Phase, TaskRecord, TokenUsage } from "../types";
 
 /** 对话操作同时携带可读项目名、唯一任务键和对应事件，避免同名任务混淆 */
 export function taskReference(task: TaskRecord, eventId?: string): string {
@@ -39,11 +39,20 @@ export const collabModes: Record<CollabMode, string> = {
   standard: "标准协作", council: "双模型会诊", review: "反向审查",
 };
 
+/** 任务标题和历史卡片共用协作深度文案与语义色 */
+export const collabDepthsMeta: Record<CollabDepth, StatusMeta> = {
+  fast: { label: "极速", tone: "neutral" },
+  pair: { label: "结对", tone: "blue" },
+  deep: { label: "深度", tone: "amber" },
+  critical: { label: "关键", tone: "red" },
+};
+
 const structuredStatuses = new Map<string, StatusMeta>([
   ["agree", { label: "同意方案", tone: "green" }],
   ["agree_with_changes", { label: "建议调整", tone: "amber" }],
   ["challenge", { label: "提出异议", tone: "red" }],
   ["completed", { label: "已完成", tone: "green" }],
+  ["request_review", { label: "骨架审查", tone: "blue" }],
   ["need_clarification", { label: "待澄清", tone: "amber" }],
   ["proposal_deviation", { label: "方案偏差", tone: "amber" }],
   ["need_external_help", { label: "请求协助", tone: "blue" }],

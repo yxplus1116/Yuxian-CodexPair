@@ -10,7 +10,7 @@ import { CodexSpecs, ModelUsagePanel } from "./ModelUsagePanel";
 import { Notice } from "./Feedback";
 import { taskFiles } from "./FileListView";
 import { FileChangesSection } from "./FileDiffWorkbench";
-import { PhaseBadge, TaskHeading } from "./TaskHeading";
+import { DepthBadge, PhaseBadge, TaskHeading } from "./TaskHeading";
 import { TimelineList } from "./TimelineList";
 import { WorkerLanes } from "./WorkerLanes";
 
@@ -131,6 +131,7 @@ function HistoryCard({ card, selected, onOpen }: { card: TaskCard; selected: boo
       <strong>{card.title}</strong>
       <span className="wrap history-meta">
         <span><Folder strokeWidth={1.75} />{card.workspace_name}</span>
+        <DepthBadge depth={card.collab_depth} />
         {card.git_branch && <span><GitBranch strokeWidth={1.75} />{card.git_branch}</span>}
         <span><Repeat strokeWidth={1.75} />轮次 {card.round_num}</span>
         {count > 0 && <span className="chip file-count" title={capped ? `至少 ${count} 个文件，完整数量见详情` : "改动文件"}>

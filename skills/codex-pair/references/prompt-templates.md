@@ -1,10 +1,11 @@
-# Codex Pair Task Brief Templates
+# Codex Pair 2.1 Task Brief Templates
 
 Use the [dispatch setup](../SKILL.md#4-prepare-and-dispatch) to write a brief in `~/.cache/antigravity-codex-bridge/tmp/` and send it through the [bridge](../scripts/codex_bridge.py). Replace placeholders with repository facts and exact checks. Keep only the relevant sections.
 
 Start a fresh `run --schema run` for a new request or post-merge iteration. For continuations, pass `--session "$session"` with the coding session ID. Use `--last` only if that session is still the latest. Include `--schema run` on every coding resume.
 
 Keep the model and effort defaults in `~/.codex/config.toml` for `run`, `resume`, `fork`, `consult` and `review`. Pass `--model` or `--effort` (`-e`) only for explicit user overrides.
+Antigravity announces the depth and records it via `open_codex_pair` field `collab_depth` or `--collab-depth` (`fast`, `pair`, `deep`, `critical`). Omit depth on resume to preserve it. Every Track B plan still needs approval.
 For isolated continuations, retain the parent `--cwd`, `--task-id`, `--isolated-worker` and pinned `--base-ref` on every coding or fix resume. Use the child's session UUID.
 
 ## Active Handoff Guardrail
@@ -13,17 +14,28 @@ Append this block to Templates 1–5, 9 and 10. The [run schema](schemas/run-out
 
 ```text
 Stay within the approved scope. Never guess or silently change the contract.
-If you hit a blocker, stop before the disputed change. Return JSON with the appropriate status.
+Stop before any disputed change. Return JSON with the appropriate status.
+- completed — use only after completing the requested work and reporting verification.
+- request_review — only if planned, pause once at the skeleton checkpoint before bulk edits.
+  In summary, identify the interface, changed paths, checks, open risks and what remains.
 - need_clarification — put ambiguous requirements or boundary conflicts in questions
   with id, topic, question, options and recommended.
-- proposal_deviation — for a flawed or infeasible spec, give planned, proposed_or_actual
-  and reason in deviations. Wait for a decision before applying the alternative.
+- proposal_deviation — challenge a flawed spec or disputed finding before acting on it.
+  Each deviations item needs planned, proposed_or_actual, reason, evidence (an array
+  of concrete file:line references or repro commands with observed results) and
+  requires_user_decision (true for scope, contract or business choices, false for
+  in-scope technical adjustments). Wait for adjudication before applying an alternative.
 - need_external_help — in capability_requests give type (web_search, browser_verify or
   design_decision), query and context for missing live docs, browser evidence or a decision.
 - blocked — explain any other hard blocker and the prerequisite for proceeding.
-Group related requests. Use completed only when the work is complete. Include a summary,
-residual_risks and verification entries with command, result (pass, fail or not_run) and detail.
+Group related requests. Preserve verified fixes and disclose partial edits.
+Include summary, residual_risks and verification entries
+with command, result (pass, fail or not_run) and detail.
 ```
+
+Antigravity must read the full `result_file` before adjudicating, including every `deviations[].evidence` and `deviations[].requires_user_decision`. Previews may omit items. Escalate scope or contract changes even if misflagged. In a race, inspect each lane's own report before acceptance.
+
+While Codex works, Antigravity may trace callers, prepare private boundary cases outside the repository, list browser checks or capture a stable pre-change baseline. Keep preparation read-only. Avoid polling, concurrent code edits and mid-run dashboard updates.
 
 For routine UI work also append this guardrail. Antigravity handles live visual verification.
 
@@ -107,6 +119,7 @@ Apply the Active Handoff Guardrail. Include changed files and verification evide
 ## Template 3 — Large Refactoring Milestone
 
 Use `run --schema run` for the first approved slice and `resume --phase codex_coding --schema run` for later slices.
+Keep the optional checkpoint only if review of one interface can prevent widespread rework. Continue after review with Template 9 via `resume --phase codex_coding --schema run`.
 
 ```markdown
 # Milestone <N>/<Total>: <slice title>
@@ -132,6 +145,10 @@ This slice ONLY covers Milestone <N>: <exact incremental deliverable>.
 - Compatibility / migration bridge (if strangler pattern): <adapter/re-export details>
 - Error handling & concurrency/performance invariants: <explicit constraints>
 
+## Optional skeleton checkpoint (once this milestone)
+Implement and check <interface and one representative caller>. Return request_review
+before migrating the remaining callers. Identify compatibility risks and wait for review.
+
 ## Definition of Done
 1. Update/add tests verifying both preserved legacy behavior and new structure.
 2. Run and pass:
@@ -146,6 +163,7 @@ This slice ONLY covers Milestone <N>: <exact incremental deliverable>.
 ## Template 4 — Dependency / Framework Upgrade
 
 Use `run --schema run` for the first approved slice and `resume --phase codex_coding --schema run` for later slices.
+Keep the optional checkpoint only for a risky migration boundary. After review, use Template 9 with `resume --phase codex_coding --schema run`.
 
 ```markdown
 # Upgrade Slice <N>/<Total>: <package/framework> <old_ver> -> <new_ver>
@@ -169,6 +187,10 @@ Upgrade `<target>` and migrate affected code/config cleanly while keeping the pr
 - Check config/CI/test runner compatibility (`<config_files>`).
 - Note any unavoidable deprecations or follow-up items in the final report.
 
+## Optional skeleton checkpoint (once this milestone)
+Verify <compatibility adapter> against <one representative call site> and return
+request_review with the result and rollback implications before migrating the rest.
+
 ## Definition of Done
 1. `<install / lockfile update command if permitted, or state if offline/pre-installed>`
 2. `<build + typecheck command>`
@@ -182,8 +204,10 @@ Include upgraded versions, migrated call sites and verification in the JSON resu
 
 ## Template 5 — Independent Review Fix (`resume --phase codex_fixing --schema run`)
 
+This dispatch counts as a fix round even if Codex disputes a finding. Antigravity verifies the evidence independently, resolves technical issues within scope and waits for user approval of any scope or contract change.
+
 ```markdown
-# Code Review Findings — Fix Required
+# Review findings for <milestone>
 
 Independent review of the previous changes found the following issue(s):
 
@@ -191,15 +215,30 @@ Independent review of the previous changes found the following issue(s):
 - **Location**: `<path/to/file>:<line>` (`<symbol_name>`)
 - **Minimal Repro / Evidence**:
   <exact input, failing test, or diff observation>
-- **Root Cause & Expected Behavior**:
-  <why current code fails and exact behavior required>
+- **Expected Behavior and Suspected Cause**:
+  <agreed requirement and the host's explanation to test>
 - **Required Regression Test**:
-  Add a test in `<test_file>` covering this exact scenario.
+  For a confirmed fix, add a test in `<test_file>` covering this exact scenario.
 
 (Repeat for other confirmed findings as needed.)
 
+## Layer 3 Reverse QA
+Reproduce each finding before editing. Trace the caller and compare observed behavior
+with the approved contract. Report the outcome for each finding by ID.
+
+- Confirmed and safe to fix — make the scoped fix and show the failing and passing checks.
+- Confirmed with side effects — stop before a risky fix. Use proposal_deviation with
+  evidence of the side effect and a safer alternative.
+- Disproved — use proposal_deviation with the exact counterexample, caller and observed
+  result. Explain why the proposed fix is unnecessary or harmful.
+- Inconclusive — report attempted inputs and missing conditions. A failed reproduction
+  alone disproves nothing. Use need_clarification for missing facts or blocked for a hard limit.
+- Missing external capability — use need_external_help and specify the evidence needed.
+- Conflicting requirements — use need_clarification and identify which decision changes the outcome.
+
 ## Guardrails
-- Fix only the listed issues and add regression tests. Avoid unrelated refactors.
+- Preserve verified fixes. List partial edits, pending findings and untouched paths in summary.
+- Fix only confirmed issues and add regression tests. Avoid unrelated refactors.
 - Do NOT modify protected files: `<protected_files>`.
 
 ## Verification
@@ -207,14 +246,20 @@ Re-run:
 - `<targeted test command>`
 - `<full test / lint / build command>`
 
-Apply the Active Handoff Guardrail. Report the exact fix and regression results in JSON.
+Apply the Active Handoff Guardrail. Include reproduction and regression results in verification.
 ```
 
 ---
 
-## Template 6 — Pre-Coding Plan Challenge (`consult`)
+## Template 6 — Pre-Coding Planning (`consult`)
 
 Send once automatically for standard Track B before approval. Repeat only on explicit user request in chat or the side pane, then return the revised plan for approval. Use the default read-only sandbox and [consult schema](schemas/consult-output.schema.json).
+
+Choose one opening and append the shared response instructions. For independent drafts start a fresh `consult` without `--session` or `--last`. Keep the title neutral and add `--no-playbook` if approved notes would reveal a preferred solution. Retain binding constraints explicitly.
+
+### A. Antigravity-led draft challenge
+
+For product changes, new user flows or UI, Antigravity drafts the intended experience first.
 
 ```markdown
 # Challenge the draft plan for <goal>
@@ -224,12 +269,55 @@ The draft proposes <milestones and design>. Preserve <contracts, protected paths
 
 Look for a concrete case that breaks the plan. Check compatibility, failure recovery and
 reusable code. Cite files and symbols. Recommend the smallest change that addresses each risk.
+```
+
+### B. Codex-led internals draft
+
+For performance, database work, legacy refactors or deep internals, send only neutral requirements and invariants. Antigravity then challenges the draft against product behavior, UX, documentation and public contracts.
+
+```markdown
+# Plan <required outcome>
+
+The requirements are <observable outcomes>. Preserve <invariants and resource limits>.
+Trace callers and data flow independently. In summary, propose the smallest viable
+design, ordered milestones, verification steps and rollback. Cite reusable code.
+```
+
+### C. Dual-blind independent plans
+
+For high-risk architecture or major refactors, Antigravity records a private plan first. Withhold it from Codex, including in dashboard text and shared files. After the independent response, compare both plans by assumption, migration step, failure mode and test. Resolve differences with the matrix below.
+
+```markdown
+# Independently plan <required outcome>
+
+Given <neutral requirements and invariants>, derive a design from the repository.
+In summary, state assumptions, boundaries, milestones, migration and rollback.
+Identify a failure that would invalidate the design and how to test for it.
+```
+
+### Shared response instructions
+
+```markdown
+Read only. Do not edit files. Assess the draft or, for an independent plan, the
+feasibility of the requested outcome under the stated constraints. Cite file:line evidence.
 
 Return a verdict of agree, agree_with_changes or challenge and a concise summary.
 Include risks (severity high/medium/low, area, detail), counter_proposals (topic, proposal,
 rationale), open_questions (question, options, recommended) and reusable_code_pointers.
 Use empty arrays where applicable. Reserve open questions for decisions the code cannot settle.
 ```
+
+### Disagreement Resolution Matrix
+
+| Dispute | Evidence and decision |
+| --- | --- |
+| Code behavior | Trace a caller to the disputed branch and run a minimal repro. |
+| Performance | Benchmark baseline and candidate with comparable inputs, environment and metrics. |
+| Architecture | Compare compatibility, migration, rollback and operating cost. |
+| UI | Use `browser` to check the same steps and viewport. Relay DOM findings and available screenshots. |
+| Business rule | Give the user the options, consequences and recommendation. Wait for their decision. |
+
+Limit technical exchanges to two evidence rounds per issue. Stay within the stricter budgets of one automatic consultation, one council rebuttal, two clarification handoffs per milestone and three review-fix rounds per milestone or issue. The matrix grants no extra dispatches. Escalate unresolved decisions with the evidence and remaining gap.
 
 ---
 
@@ -276,6 +364,7 @@ If no concrete defect is supported, say so and state what remains unverified. Do
 
 Use the [same-shell setup](../SKILL.md#4-prepare-and-dispatch) with the coding session and select one command.
 For clarification, a proposal decision, web evidence or a requested browser check, continue coding.
+For `request_review` in `reviewing`, inspect the skeleton, its callers and tests, then record the verdict as `review`. Continue the same coding session with `resume --phase codex_coding --schema run`. This leaves `fix_rounds` unchanged. Use Template 5 for an actual defect.
 Add `--image "<SCREENSHOT_PATH>"` when relaying a captured screenshot.
 
 ```bash
@@ -283,7 +372,7 @@ python3 "$bridge" resume --phase codex_coding --schema run --session "$session" 
   --cwd "$repo" --task-id "$task" --title "$title" --prompt-file "$brief"
 ```
 
-For a confirmed visual defect found during independent review, use a fix round. Omit `--image` if no screenshot is available.
+For a confirmed visual defect found during independent review, use a fix round with Template 5's Layer 3 Reverse QA. Omit `--image` if no screenshot is available.
 
 ```bash
 python3 "$bridge" resume --phase codex_fixing --schema run --image "<SCREENSHOT_PATH>" \
@@ -295,6 +384,7 @@ python3 "$bridge" resume --phase codex_fixing --schema run --image "<SCREENSHOT_
 
 Keep <approved scope and protected paths>. Resume from <last verified step>.
 Use only the relevant evidence below.
+- Skeleton review — <verified interface, evidence, decision and approved remaining callers>.
 - Question <id> or proposal <topic> — <answer or accept/reject decision, authority and rationale>.
 - Web search — <source and version>, <verified fact>, <specific implication for this code>.
 - Browser — <route, viewport and steps>, <expected vs observed>, <DOM and console errors>,
@@ -306,9 +396,9 @@ Apply the Active Handoff Guardrail. Identify any remaining gap in the JSON resul
 
 ---
 
-## Template 10 — Isolated Candidate / Fork Race (`run --isolated-worker` / `fork --isolated-worker`)
+## Template 10 — Isolated Candidate / Fork Race
 
-After explicit approval, use the [managed worktree commands](../SKILL.md#4-prepare-and-dispatch) with `--schema run`.
+After explicit approval, use the [managed worktree commands](../SKILL.md#4-prepare-and-dispatch) with `--schema run` and a distinct `--isolated-worker "$worker"` for each `run` or `fork`.
 Give every candidate the same pinned base, constraints and checks. When forking, use the same baseline `--session`.
 Keep the Active Handoff Guardrail and add the UI guardrail for visual changes.
 

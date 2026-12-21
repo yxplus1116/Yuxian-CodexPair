@@ -138,6 +138,9 @@ function badgeTone(phase: Phase, active: boolean, codex: boolean): Tone {
 /** 卡片主标题概括交接状态，副文案提示下一步 */
 type StandbyCopy = [title: string, context: string];
 
+/** 编码和返工期间宿主只做验证准备，回传后再执行检查 */
+const verificationPrep: StandbyCopy = ["已下发施工单，准备独立验证", "核对调用关系与边界场景，待回传后执行复验"];
+
 /** 终态缺少归档正文时只提示可查看的记录，不推测执行结果 */
 const standbyCopy: Record<Phase, { antigravity: StandbyCopy; codex: StandbyCopy }> = {
   planning: {
@@ -153,7 +156,7 @@ const standbyCopy: Record<Phase, { antigravity: StandbyCopy; codex: StandbyCopy 
     codex: ["等待方案确认，随即实施", "确认后将按既定分支与约束直接编写代码并运行自动化验证"],
   },
   codex_coding: {
-    antigravity: ["已下发施工单，静候编码", "收到代码改动后将自动执行独立审查、构建校验与边界测试"],
+    antigravity: verificationPrep,
     codex: ["正在准备本轮编码", "本机进程启动后，这里将同步编码进度"],
   },
   clarifying: {
@@ -165,7 +168,7 @@ const standbyCopy: Record<Phase, { antigravity: StandbyCopy; codex: StandbyCopy 
     codex: ["正在准备反向审查", "将检查指定范围内的代码改动和回归风险"],
   },
   codex_fixing: {
-    antigravity: ["已反馈审查意见，静候修复", "修复完成后将立即执行回归复验，确认全部问题闭环"],
+    antigravity: verificationPrep,
     codex: ["正在准备本轮修复", "本机进程启动后，这里将同步修复进度"],
   },
   reviewing: {
@@ -302,7 +305,7 @@ export interface StageProps {
   onReplay: (task: TaskKey) => void;
 }
 
-/** 协商只采用最新请求之后的宿主回复，避免将上一轮方案或审查当成本轮回答 */
+/** 协商和审查只采用最新回传之后的宿主回复，避免沿用上一轮意见 */
 function hostActivity(phase: Phase, task: DashboardState["active_task"], active: boolean): string {
   if (phase === "done" || phase === "blocked") return readableSummary(task?.summary);
   if (phase === "awaiting_approval") {
@@ -322,17 +325,28 @@ function hostActivity(phase: Phase, task: DashboardState["active_task"], active:
     if (latest?.structured_status === "proposal_deviation") return "Codex 提出方案调整，等待 Antigravity 确认";
     return "Codex 请求澄清，等待 Antigravity 回复";
   }
-  const kind = phase === "planning" ? "plan" : "review";
-  const latest = task?.events.slice().reverse().find(item => item.actor === "antigravity" && item.kind === kind);
-  return readableSummary(latest?.detail) || readableSummary(latest?.title)
-    || (phase === "planning" ? "正在分析代码库，梳理需求与实施范围" : "正在独立审查本轮改动与测试结果");
+  if (phase === "reviewing") {
+    const latest = task?.events.slice().reverse().find(item =>
+      item.kind === "codex_done" || (item.actor === "antigravity" && item.kind === "review"));
+    if (latest?.kind === "codex_done" && latest.structured_status === "request_review") {
+      return "Codex 请求提前审查关键骨架，等待 Antigravity 核查";
+    }
+    if (latest?.kind === "review") {
+      const review = readableSummary(latest.detail) || readableSummary(latest.title);
+      if (review) return review;
+    }
+    return "正在独立审查本轮改动与测试结果";
+  }
+  const plan = task?.events.slice().reverse().find(item => item.actor === "antigravity" && item.kind === "plan");
+  return readableSummary(plan?.detail) || readableSummary(plan?.title) || "正在分析代码库，梳理需求与实施范围";
 }
 
-/** 协商时省略桥接器生成的状态行，让卡片优先显示问题和请求正文 */
+/** 省略桥接器生成的状态行，让卡片优先显示协商、骨架审查或交付正文 */
 function codexActivity(phase: Phase, live: LiveStatus, last?: TimelineEvent): string {
   if (live.running) return live.last_action.trim() || phases[phase].label;
-  if (!last || (phase !== "clarifying" && phase !== "done")) return "";
-  const detail = last.structured_status ? last.detail.replace(/^\*\*(?:状态|结论)\*\* .*\n+/, "") : last.detail;
+  const skeleton = phase === "reviewing" && last?.structured_status === "request_review";
+  if (!last || (phase !== "clarifying" && phase !== "done" && !skeleton)) return "";
+  const detail = last.structured_status ? last.detail.replace(/^\*\*(?:状态|结论)\*\* .*?(?:\r?\n|$)/, "") : last.detail;
   const summary = last.structured_result?.summary;
   return readableSummary(detail) || readableSummary(typeof summary === "string" ? summary : last.last_message_preview);
 }
