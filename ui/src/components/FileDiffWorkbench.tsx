@@ -46,6 +46,10 @@ interface WorkbenchProps {
   task: TaskRecord;
   files: ChangedFile[];
   runId?: string;
+  /** 仅用于编辑器和路径复制，不能参与差异请求或批注键 */
+  openBasePath?: string;
+  /** 仅存统计的归档不能从 Git 摘要推断文件路径 */
+  diffStat?: string;
   live?: boolean;
   revision?: string | number;
 }
@@ -90,7 +94,7 @@ function DiffHeader({ diff, cwd }: { diff: FileDiff; cwd: string }): JSX.Element
 }
 
 /** 刷新期间保留当前补丁和编辑器，卸载和重试后忽略上一次响应 */
-function Viewer({ task, path, runId, split, revision, reload, live, jump }: Omit<WorkbenchProps, "files"> & {
+function Viewer({ task, path, runId, split, revision, reload, live, jump, openBasePath }: Omit<WorkbenchProps, "files"> & {
   path: string; split: boolean; reload: number; jump?: DraftJump;
 }): JSX.Element {
   const { workspace_key, task_id } = task;
@@ -134,13 +138,24 @@ function Viewer({ task, path, runId, split, revision, reload, live, jump }: Omit
   return <div className="diff-content" ref={content}>
     {failed && <p className="diff-warning wrap" role="alert">刷新失败，仍显示上次差异
       <button className="link" onClick={retryLoad}>重试</button></p>}
-    <DiffHeader diff={diff} cwd={task.cwd} />
+    <DiffHeader diff={diff} cwd={openBasePath ?? task.cwd} />
     <DiffView diff={diff} split={split} file={file} />
   </div>;
 }
 
+/** 跨轮批注和时间轴也要按实际运行定位工作区，已清理的候选仅允许阅读归档 */
+function editorBase(task: TaskRecord, runId?: string): string {
+  if (!runId) return task.cwd;
+  const event = task.events.find(row => row.run_id === runId);
+  const worker = task.workers?.find(row => row.run_id === runId || row.worker_id === event?.worker_id);
+  if (worker) return worker.status === "removed" ? "" : worker.worktree_path ?? "";
+  return event?.worker_id || event?.worktree_path ? "" : task.cwd;
+}
+
 /** 草稿跳转可临时查看其他轮次；手动选择文件后回到原工作台范围 */
-export function FileDiffWorkbench({ task, files, runId: baseRun, revision, live = false }: WorkbenchProps): JSX.Element {
+export function FileDiffWorkbench({
+  task, files, runId: baseRun, revision, live = false, openBasePath, diffStat,
+}: WorkbenchProps): JSX.Element {
   const { drafts, setDrafts } = useReview();
   const root = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
@@ -186,7 +201,9 @@ export function FileDiffWorkbench({ task, files, runId: baseRun, revision, live 
     <DraftBar task={task} onJump={({ id, file_path, run_id }) => {
       setFilter("all"); setQuery(""); setSelected(file_path); setJump({ id, file_path, run_id });
     }} />
-    {!files.length && !jump ? <div className="empty"><FolderOpen strokeWidth={1.75} />当前任务暂无改动文件</div> : <>
+    {!files.length && !jump ? (diffStat
+      ? <div className="diff-stat"><pre tabIndex={0} aria-label="Git 变更统计">{diffStat}</pre></div>
+      : <div className="empty"><FolderOpen strokeWidth={1.75} />当前任务暂无改动文件</div>) : <>
       <div className="diff-toolbar">
         <div className="row diff-total"><FileCode2 strokeWidth={1.75} />共 {files.length} 个文件
           <Delta {...totals} />
@@ -226,6 +243,7 @@ export function FileDiffWorkbench({ task, files, runId: baseRun, revision, live 
         }} />
         {path && <div className="viewer" key={JSON.stringify([task.workspace_key, task.task_id, runId ?? "", path])}>
           <Viewer task={task} path={path} runId={runId} split={split} revision={revision} live={live}
+            openBasePath={runId === baseRun && openBasePath ? openBasePath : editorBase(task, runId)}
             reload={reload} jump={jump} />
         </div>}
       </div>}

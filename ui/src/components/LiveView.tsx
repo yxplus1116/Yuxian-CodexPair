@@ -14,6 +14,7 @@ import { MarkdownView } from "./MarkdownView";
 import { TerminalLogView } from "./TerminalLogView";
 import { TimelineList, TimelineSort, type TimelineJump } from "./TimelineList";
 import { TimelineOverviewTrigger } from "./TimelineOverview";
+import { WorkerLanes } from "./WorkerLanes";
 
 const examples = [
   "/codex-pair 帮我排查并修复当前项目里的一个 Bug",
@@ -151,6 +152,8 @@ export function LiveView(props: StageProps & { revision: number }): JSX.Element 
   }
   return <>
     <CollaborationStage {...props} state={state} />
+    {state.active_task && <WorkerLanes key={JSON.stringify(["workers", workspace, state.active_task.task_id])}
+      task={state.active_task} revision={props.revision} />}
     <Inspector revision={props.revision} key={JSON.stringify([workspace, state.active_task?.task_id ?? live.task_id])} state={state} />
   </>;
 }

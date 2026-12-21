@@ -9,7 +9,7 @@ import { useHoverPanel } from "../useOverlay";
 import { fmtDuration, phases, readableSummary, type Tone } from "../utils/format";
 import { CodexSpecs } from "./ModelUsagePanel";
 import { TaskHeading } from "./TaskHeading";
-import { ControlBar } from "./ControlBar";
+import { ControlBar, LiveRunControls } from "./ControlBar";
 
 /** 交接方向与状态共用任务阶段，审批中不传输信号 */
 const signals: Record<Phase, { icon: LucideIcon; label: string }> = {
@@ -375,6 +375,8 @@ export function CollaborationStage({ state, onReplay, canSendMessage }: StagePro
           <CodexSpecs rows={rows} model={model} effort={effort} override={override} />
         </Agent>
       </div>
+      {workspace && <LiveRunControls key={JSON.stringify([workspace, task?.task_id])}
+        workspace={workspace} taskId={task?.task_id} live={latest} />}
       {canSendMessage && task && task.phase === phase && <ControlBar task={task} />}
     </section>
   );

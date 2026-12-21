@@ -1,8 +1,8 @@
 import { App, applyDocumentTheme, applyHostStyleVariables, type McpUiHostContext } from "@modelcontextprotocol/ext-apps/app-with-deps";
 import { z } from "zod";
 import {
-  artifactSchema, dashboardSchema, diffRequest, diffSchema, playbookResponseSchema, taskSchema,
-  type HostCapabilities, type PlaybookResponse, type SavePlaybookParams,
+  artifactSchema, dashboardSchema, diffRequest, diffSchema, liveControlResultSchema, playbookResponseSchema, taskSchema,
+  type HostCapabilities, type LiveControlResult, type PlaybookResponse, type SavePlaybookParams,
   type Artifact, type DashboardState, type DiffRequest, type FileDiff, type TaskKey, type TaskRecord,
 } from "./types";
 
@@ -66,8 +66,8 @@ export function applyTheme(context?: McpUiHostContext): void {
 export function readResult<T>(result: unknown, schema: z.ZodType<T, z.ZodTypeDef, unknown>): T {
   const envelope = z.object({ isError: z.boolean().optional(), structuredContent: z.unknown() }).parse(result);
   if (envelope.isError) {
-    const failure = z.object({ error: z.string() }).safeParse(envelope.structuredContent);
-    throw new Error(failure.success ? failure.data.error : "工具调用失败");
+    const failure = z.object({ error: z.string().optional(), detail: z.string().optional() }).safeParse(envelope.structuredContent);
+    throw new Error(failure.data?.error || failure.data?.detail || "工具调用失败");
   }
   const data = schema.safeParse(envelope.structuredContent);
   if (!data.success) throw new Error("返回的数据格式异常，请刷新重试");
@@ -81,6 +81,30 @@ export async function getState(workspace: string): Promise<DashboardState> {
     arguments: workspace ? { workspace_key: workspace } : {},
   }, { timeout: 12000 });
   return readResult(result, dashboardSchema);
+}
+
+/** 两种视图均通过应用工具直达当前轮次，只有匹配的受理回执才能清空草稿 */
+async function controlRun(
+  name: "codex_pair_stop_run" | "codex_pair_steer_run",
+  args: { workspace_key: string; message?: string }, run_id?: string,
+): Promise<LiveControlResult> {
+  const result = await host.callServerTool({
+    name, arguments: run_id === undefined ? { ...args } : { ...args, run_id },
+  }).catch(() => { throw new Error("未收到操作回执，请先核对运行状态再重试"); });
+  const reply = readResult(result, liveControlResultSchema);
+  if (!reply.ok || !reply.accepted) throw new Error(reply.detail || "本轮未接受请求，请核对运行状态");
+  if (!reply.run_id || (run_id !== undefined && reply.run_id !== run_id)) throw new Error("回执与所选运行不一致，请刷新核对");
+  return reply;
+}
+
+/** 向选中的运行补充指引，不经过宿主对话 */
+export function steerRun(workspace_key: string, message: string, run_id?: string): Promise<LiveControlResult> {
+  return controlRun("codex_pair_steer_run", { workspace_key, message }, run_id);
+}
+
+/** 仅请求优雅中止，实际结束以服务端快照为准 */
+export function stopRun(workspace_key: string, run_id?: string): Promise<LiveControlResult> {
+  return controlRun("codex_pair_stop_run", { workspace_key }, run_id);
 }
 
 /** 校验读写返回的工作区身份，拒绝把其他项目的约定显示在当前列表 */

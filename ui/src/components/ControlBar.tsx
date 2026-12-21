@@ -1,8 +1,10 @@
 import { createContext, useContext, useState, type ReactNode } from "react";
-import { Check, CheckCircle2, MessageSquareText, RefreshCw, Send } from "lucide-react";
-import { sendChatMessage } from "../mcp";
-import type { TaskRecord } from "../types";
+import { Check, CheckCircle2, ChevronsUpDown, CircleStop, MessageSquareText, RefreshCw, Send } from "lucide-react";
+import { sendChatMessage, steerRun, stopRun } from "../mcp";
+import type { LiveStatus, TaskRecord } from "../types";
+import { useListbox } from "../useListbox";
 import { taskReference } from "../utils/format";
+import { Feedback } from "./Feedback";
 
 /** 只在用户明确操作后发起请求，避免将一次追问解释为批准 */
 const instructions = {
@@ -31,9 +33,9 @@ export function controlMessage(task: TaskRecord, action: keyof typeof instructio
   ].filter(Boolean).join("\n");
 }
 
-/** 已提交的决定保存在面板会话内，避免切页后重复批准或丢失失败的回复 */
+/** 决策与实时操作均保留在面板会话内，避免切页时重复提交或丢失失败的回复 */
 interface Submission {
-  status: "sending" | "sent" | "failed";
+  status: "draft" | "sending" | "sent" | "failed";
   body?: string;
   error?: string;
 }
@@ -45,13 +47,115 @@ interface Decisions {
 }
 const DecisionContext = createContext<Decisions | null>(null);
 
-/** 只在点击发送或收到回执时更新，输入时不刷新整个看板 */
+/** 按任务事件或运行编号保留草稿和回执，仅刷新消费操作状态的组件 */
 export function ControlSession({ children }: { children: ReactNode }): JSX.Element {
   const [entries, setEntries] = useState(() => new Map<string, Submission>());
   function record(key: string, value: Submission): void {
     setEntries(current => new Map(current).set(key, value));
   }
   return <DecisionContext.Provider value={{ entries, record }}>{children}</DecisionContext.Provider>;
+}
+
+const steerLimit = 4000;
+
+/** 直接寻址运行，避免并行时将用户操作交给工作区内另一轮 */
+interface ControlTarget {
+  id: string;
+  label: string;
+}
+
+/** 仅在同一任务有多个可控运行时显示选择器 */
+function RunPicker({ targets, selected, select }: {
+  targets: ControlTarget[]; selected: ControlTarget; select: (id: string) => void;
+}): JSX.Element {
+  const picker = useListbox(targets.map(target => target.id), selected.id, select);
+  return <div className="run-picker">
+    <button {...picker.button} className="workspace" aria-label={`选择运行，${selected.label}`} title={selected.id}>
+      <span className="workspace-name">{selected.label}</span><ChevronsUpDown />
+    </button>
+    {picker.mounted && <ul {...picker.list} className="select-menu floating-menu" aria-label="可控运行">
+      {targets.map(({ id, label }, index) => <li key={id} {...picker.option(id, index)} title={id}>
+        <span className="workspace-name">{label}</span><Check />
+      </li>)}
+    </ul>}
+  </div>;
+}
+
+/** 切换目标即撤销中止确认，草稿和异步回执仍归属于原运行 */
+function RunActions({ workspace, target }: { workspace: string; target: ControlTarget }): JSX.Element {
+  const session = useContext(DecisionContext);
+  const notify = useContext(Feedback);
+  const [confirming, setConfirming] = useState(false);
+  if (!session) throw new Error("缺少任务操作上下文");
+  const { entries, record } = session;
+  const identity = JSON.stringify(["live", workspace, target.id]);
+  const submission = entries.get(identity);
+  const body = submission?.body ?? "";
+  const busy = submission?.status === "sending";
+  const stopping = submission?.status === "sent";
+  // 与服务端按 Unicode 码点计数的上限一致
+  const tooLong = body.length > steerLimit && Array.from(body).length > steerLimit;
+  const invalid = tooLong || !body.trim();
+
+  /** 纠偏可多次发送，中止受理后等待轮询确认结束 */
+  async function submit(stop: boolean): Promise<void> {
+    if (busy || stopping || (stop ? !confirming : invalid)) return;
+    setConfirming(false);
+    record(identity, { status: "sending", body });
+    try {
+      if (stop) await stopRun(workspace, target.id);
+      else await steerRun(workspace, body.trim(), target.id);
+      record(identity, stop ? { status: "sent", body } : { status: "draft" });
+      notify(`${target.label} · ${stop ? "已受理中止请求" : "纠偏已发送"}`);
+    } catch (cause) {
+      record(identity, { status: "failed", body, error: cause instanceof Error ? cause.message : "操作失败，请核对运行状态" });
+    }
+  }
+
+  if (stopping) return <span className="muted" role="status">中止请求已受理，等待本轮结束…</span>;
+  return <>
+    <textarea className="note-input" rows={1} aria-label="中途纠偏" placeholder="中途纠偏" value={body}
+      aria-invalid={tooLong} disabled={busy} onChange={event => record(identity, { status: "draft", body: event.target.value })} />
+    <div className="wrap run-actions" aria-busy={busy}>
+      {busy ? <span className="muted" role="status">正在发送…</span> : confirming ? <>
+        <button className="action danger" onClick={() => void submit(true)}>确认中止</button>
+        <button className="action" onClick={() => setConfirming(false)}>取消</button>
+      </> : <>
+        <button className="action primary" disabled={invalid} onClick={() => void submit(false)}><Send />发送纠偏</button>
+        <button className="action" onClick={() => setConfirming(true)}><CircleStop />优雅中止</button>
+      </>}
+    </div>
+    {tooLong && <span className="inline-error" role="alert">纠偏内容请控制在 {steerLimit} 字以内</span>}
+    {submission?.error && <span className="inline-error" role="alert">操作未确认 · {submission.error}</span>}
+  </>;
+}
+
+/** 最新快照也可能出现在并发列表里，按运行编号去重并保持用户选择 */
+export function LiveRunControls({ workspace, taskId, live }: {
+  workspace: string; taskId?: string; live: LiveStatus;
+}): JSX.Element | null {
+  const targets = new Map<string, ControlTarget>();
+  let hasLegacy = false;
+  for (const run of [...(live.active_runs ?? []), live]) {
+    if (!run.running || (run.workspace_key && run.workspace_key !== workspace)
+      || (taskId && run.task_id && run.task_id !== taskId)) continue;
+    if (run.control_available === true && run.run_id) {
+      targets.set(run.run_id, { id: run.run_id, label: run.worker_id || run.run_id });
+    } else hasLegacy = true;
+  }
+  const choices = [...targets.values()];
+  const [selected, select] = useState(choices[0]?.id);
+  const target = targets.get(selected) ?? choices[0];
+  if (!target && !hasLegacy) return null;
+  return <div className="control-bar">
+    {target && <div className="wrap run-controls">
+      {choices.length > 1 && <RunPicker targets={choices} selected={target} select={select} />}
+      {choices.length === 1 && (hasLegacy || target.id !== target.label) &&
+        <span className="chip run-target" title={target.id}>{target.label}</span>}
+      <RunActions key={target.id} workspace={workspace} target={target} />
+    </div>}
+    {hasLegacy && <p className="muted">{target ? "其他运行需" : "启动时"}加上 <code>--live-control</code> 才能纠偏或优雅中止。</p>}
+  </div>;
 }
 
 /** 不同任务和事件分别挂载，轮询同一事件不重置意见或重复提交 */

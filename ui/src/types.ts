@@ -103,6 +103,50 @@ const fileChanges = z.array(z.object({
   path: z.string(), status: z.string(), added: count, deleted: count, is_binary: z.boolean(),
 })).default([]);
 export type FileStat = z.infer<typeof fileChanges>[number];
+const changedFiles = z.array(z.string()).nullish().transform(files => files ?? []);
+
+/** 候选工作区随运行归档，快照失败时提交数和改动状态均未知 */
+const workerFields = {
+  worktree_branch: z.string().nullish(),
+  worktree_path: z.string().nullish(),
+  base_commit: z.string().nullish(),
+  commits_ahead: count.nullish(),
+  dirty: z.boolean().nullish(),
+};
+
+/** 历史卡片只返回候选摘要，运行中也可能尚无文件统计 */
+export const workerSchema = z.object({
+  ...workerFields,
+  worker_id: z.string().min(1),
+  task_id: z.string().optional(),
+  workspace_key: z.string().optional(),
+  branch: z.string().nullish(),
+  base_ref: z.string().nullish(),
+  head: z.string().nullish(),
+  status: optionalText,
+  phase: phase.optional(),
+  pid: z.number().nullish(),
+  session_id: z.string().nullish(),
+  run_id: z.string().nullish(),
+  changed_files: changedFiles,
+  file_changes: fileChanges.nullable().transform(files => files ?? []),
+  diff_stat: optionalText,
+  diff_file: z.string().nullish(),
+  structured_status: z.string().nullish(),
+  created_at: z.string().nullish(),
+  updated_at: z.string().nullish(),
+});
+export type Worker = z.infer<typeof workerSchema>;
+
+/** 中止回执只确认请求已受理，未指定轮次的失败回执可能没有运行编号 */
+export const liveControlResultSchema = z.object({
+  ok: z.boolean(),
+  accepted: z.boolean(),
+  status: z.string(),
+  detail: z.string(),
+  run_id: z.string().nullable(),
+});
+export type LiveControlResult = z.infer<typeof liveControlResultSchema>;
 
 /** 单文件查询只允许归档键和相对路径，工作目录由服务端解析 */
 export const diffRequest = z.object({
@@ -133,6 +177,9 @@ export type FileDiff = z.infer<typeof diffSchema>;
 /** 派发与交差事件共用的归档路径和运行参数 */
 const runFields = {
   ...effortFields,
+  ...workerFields,
+  worker_id: z.string().nullish(),
+  interrupted: z.boolean().optional(),
   run_id: z.string().optional(),
   mode: z.string().nullish(),
   session_id: z.string().nullish(),
@@ -209,7 +256,9 @@ const taskBase = z.object({
   codex_model: z.string().nullish(),
   codex_effort: z.string().nullish(),
   git_branch: z.string().nullish(),
-  changed_files: z.array(z.string()).nullable().default([]).transform(files => files ?? []),
+  changed_files: changedFiles,
+  workers: z.array(workerSchema).optional(),
+  worker_count: count.optional(),
   summary: optionalText,
 });
 
@@ -232,6 +281,9 @@ export interface TaskCard extends z.infer<typeof cardSchema> {}
 /** 单轮快照和最近一次实时更新共用字段，避免递归包含其他运行 */
 const liveRun = z.object({
   ...runFields,
+  control_available: z.boolean().optional(),
+  thread_id: z.string().nullish(),
+  turn_id: z.string().nullish(),
   round_num: count.optional(),
   workspace_key: z.string().optional(),
   task_id: z.string().optional(),

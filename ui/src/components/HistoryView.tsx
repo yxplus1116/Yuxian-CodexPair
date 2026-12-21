@@ -12,6 +12,7 @@ import { taskFiles } from "./FileListView";
 import { FileChangesSection } from "./FileDiffWorkbench";
 import { PhaseBadge, TaskHeading } from "./TaskHeading";
 import { TimelineList } from "./TimelineList";
+import { WorkerLanes } from "./WorkerLanes";
 
 /** 相同任务号可出现在不同项目中，选择和请求均按复合键区分 */
 function taskId({ workspace_key, task_id }: TaskKey): string {
@@ -173,6 +174,7 @@ function Detail({ target, revision, onBack }: { target: TaskKey; revision: strin
             <time dateTime={task.started_at}>{fmtShortTime(task.started_at)} 开始</time>
           </div>
           <CodexSpecs rows={task.model_usage} model={task.codex_model} effort={task.codex_effort || task.effort_override} withLogo />
+          <WorkerLanes task={task} revision={revision} />
           <FileChangesSection task={task} files={taskFiles(task)} revision={revision} />
           <TimelineList task={task} revision={revision} />
         </>}
