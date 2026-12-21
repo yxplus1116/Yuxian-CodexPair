@@ -22,6 +22,7 @@ import sys
 import threading
 import time
 import tomllib
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -35,6 +36,9 @@ import pair_store  # noqa: E402
 
 
 CODEX_CONFIG_PATH = Path.home() / ".codex" / "config.toml"
+SCHEMAS_DIR = SCRIPT_DIR.parent / "references" / "schemas"
+STRUCTURED_RESULT_LIMIT = 12000
+HANDOFF_STATUSES = ("need_clarification", "proposal_deviation", "need_external_help")
 
 
 def _version_sort_key(path: Path) -> tuple[int, ...]:
@@ -212,6 +216,117 @@ def _extract_live_hint(clean_line: str) -> str | None:
     return text
 
 
+def _json_object(text: str) -> dict[str, Any] | None:
+    """Recognize JSON objects without rejecting ordinary CLI text or Markdown"""
+    if not text.lstrip().startswith("{"):
+        return None
+    try:
+        value = json.loads(text)
+    except (ValueError, RecursionError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _brief(value: object, limit: int = 180) -> str:
+    """Keep command and message previews on one terminal line"""
+    if not isinstance(value, str):
+        return ""
+    text = " ".join(pair_store.ANSI_RE.sub("", value).split())
+    return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+def _item_progress(item: dict[str, Any], completed: bool) -> tuple[str, str | None]:
+    """Return a terminal message and safe live hint without logging tool payloads"""
+    kind = item.get("type")
+    state = "done" if completed else "start"
+    if kind == "command_execution":
+        command = _brief(item.get("command"), 320)
+        code = item.get("exit_code")
+        label = f"exit {code}" if isinstance(code, int) else state
+        return f"[exec {label}] {command}", _command_hint(command) or "正在执行终端命令"
+    if kind == "agent_message":
+        text = _brief(item.get("text"), 480)
+        if item.get("phase") == "commentary":
+            return f"[commentary] {text}", _brief(text, 120) or None
+        answer = _json_object(item["text"]) if isinstance(item.get("text"), str) else None
+        if answer is not None:
+            text = _brief(answer.get("summary")) or "结构化结果已生成"
+        return f"[final] {text}", None
+    if kind in ("file_change", "patch", "apply_patch"):
+        changes = item.get("changes")
+        first = changes[0] if isinstance(changes, list) and changes else None
+        path = first.get("path") if isinstance(first, dict) else item.get("path")
+        name = Path(path).name if isinstance(path, str) else ""
+        hint = f"正在修改 {_brief(name, 80)}" if name else "正在应用代码补丁"
+        return f"[patch {state}] {_brief(path)}", hint
+    if kind in ("tool_call", "mcp_tool_call"):
+        tool = _brief(item.get("tool") or item.get("name"), 80) or "工具"
+        return f"[tool {state}] {tool}", f"正在调用 {tool}"
+    if kind == "web_search":
+        return f"[web search {state}] {_brief(item.get('query'))}", "正在搜索网页"
+    if kind == "reasoning":
+        return f"[reasoning {state}]", "正在分析任务"
+    return "", None
+
+
+class CodexStream:
+    """Decode native events and legacy lines independently within the same process"""
+
+    def __init__(self) -> None:
+        self.plain = pair_store.CodexOutputParser()
+        self.session_id: str | None = None
+        self.final_answer = ""
+        self.usage: dict[str, Any] | None = None
+
+    def _turn_completed(self, raw: object) -> str:
+        """Accumulate per-turn counters without adding cumulative session usage a second time"""
+        if not isinstance(raw, dict) or ("input_tokens" not in raw and "output_tokens" not in raw):
+            return "[turn completed]"
+        counts = {key: raw.get(key, 0) for key in pair_store.TOKEN_FIELDS}
+        if any(type(value) is not int or value < 0 for value in counts.values()):
+            return "[turn completed] invalid usage"
+        if "total_tokens" not in raw:
+            counts["total_tokens"] = counts["input_tokens"] + counts["output_tokens"]
+        totals = {key: (self.usage or {}).get(key, 0) + value for key, value in counts.items()}
+        self.usage = pair_store.run_token_usage(None, totals)
+        assert self.usage is not None
+        self.usage["source"] = "stdout"
+        return (f"[tokens] input={counts['input_tokens']} cached={counts['cached_input_tokens']} "
+                f"output={counts['output_tokens']} billable_total={self.usage['billable_tokens']}")
+
+    def feed(self, line: str) -> tuple[str, str | None]:
+        """Keep plain output verbatim, replacing typed JSONL events with bounded log entries"""
+        event = _json_object(line)
+        if event is None or not isinstance(event.get("type"), str):
+            clean = self.plain.feed(line)
+            return line, _extract_live_hint(clean)
+
+        kind = event["type"]
+        message = ""
+        hint = None
+        if kind == "thread.started":
+            thread_id = event.get("thread_id")
+            if isinstance(thread_id, str) and thread_id:
+                self.session_id = thread_id
+                message = f"[session] {_brief(thread_id)}"
+        elif kind == "turn.started":
+            message = "[turn started]"
+        elif kind == "turn.completed":
+            message = self._turn_completed(event.get("usage"))
+        elif kind in ("error", "turn.failed"):
+            error = event.get("error")
+            detail = error.get("message") if isinstance(error, dict) else error
+            hint = _brief(detail or event.get("message")) or "Codex 执行异常"
+            message = f"[{kind}] {hint}"
+        elif kind in ("item.started", "item.completed") and isinstance(event.get("item"), dict):
+            item = event["item"]
+            if (kind == "item.completed" and item.get("type") == "agent_message"
+                    and item.get("phase") == "final_answer" and isinstance(item.get("text"), str)):
+                self.final_answer = item["text"]
+            message, hint = _item_progress(item, kind == "item.completed")
+        return message + "\n" if message else "", hint
+
+
 def cmd_check(args: argparse.Namespace) -> int:
     codex_bin = find_codex_binary()
     report: dict[str, Any] = {
@@ -310,6 +425,175 @@ def _add_dispatch_options(
         cmd.extend(["--config", "mcp_servers.node_repl.enabled=false"])
 
 
+def _schema_path(args: argparse.Namespace) -> Path | None:
+    """Resolve paths before switching the child process to the target workspace"""
+    if args.no_schema:
+        return None
+    if args.output_schema:
+        path = Path(args.output_schema).expanduser().resolve()
+    elif args.schema:
+        path = SCHEMAS_DIR / f"{args.schema}-output.schema.json"
+    else:
+        return None
+    if not path.is_file():
+        raise ValueError(f"Output schema not found: {path}")
+    return path
+
+
+_RESULT_SECTIONS = {
+    "questions": ("待澄清问题", ("topic", "question", "recommended")),
+    "capability_requests": ("外部协助", ("type", "query", "context")),
+    "deviations": ("方案偏差", ("planned", "proposed_or_actual", "reason")),
+    "risks": ("风险", ("severity", "area", "detail")),
+    "open_questions": ("待确认问题", ("question", "recommended")),
+    "counter_proposals": ("替代方案", ("topic", "proposal", "rationale")),
+}
+
+
+def _result_lines(result: dict[str, Any], key: str) -> list[str]:
+    """Summarize actionable items while tolerating different custom schema shapes"""
+    values = result.get(key)
+    if not isinstance(values, list):
+        return []
+    fields = _RESULT_SECTIONS[key][1]
+    lines = []
+    for item in values[:3]:
+        if isinstance(item, dict):
+            parts = [_brief(item.get(field), 100) for field in fields]
+            text = " · ".join(part for part in parts if part)
+        else:
+            text = _brief(item)
+        if text:
+            lines.append(text)
+    return lines
+
+
+def _bounded_result(result: dict[str, Any]) -> dict[str, Any]:
+    """Keep small responses intact and prioritize handoff data in oversized timeline entries"""
+    if len(json.dumps(result, ensure_ascii=False)) <= STRUCTURED_RESULT_LIMIT:
+        return result
+    preview: dict[str, Any] = {key: _brief(result[key], 600)
+                               for key in ("status", "verdict", "summary") if key in result}
+    for key in _RESULT_SECTIONS:
+        items = result.get(key)
+        if not isinstance(items, list):
+            continue
+        for item in items[:5]:
+            candidate = [*preview.get(key, []), item]
+            if len(json.dumps({**preview, key: candidate}, ensure_ascii=False)) > STRUCTURED_RESULT_LIMIT:
+                break
+            preview[key] = candidate
+    return preview
+
+
+def _archive_answer(last_file: Path, fallback: str) -> tuple[str, dict[str, Any]]:
+    """Prefer the CLI output file, archiving full JSON separately from the timeline preview"""
+    text = last_file.read_text(encoding="utf-8", errors="replace").strip() if last_file.is_file() else ""
+    if not text and fallback:
+        text = fallback.strip()
+        last_file.write_text(text, encoding="utf-8")
+    result = _json_object(text)
+    if result is None or not ("status" in result or "verdict" in result):
+        return text[:2000] + ("\n... (展开查看完整汇报)" if len(text) > 2000 else ""), {}
+
+    result_file = last_file.with_name(last_file.name.removesuffix(".last.md") + ".result.json")
+    pair_store.atomic_write_json(result_file, result)
+    status = str(result.get("status") or result.get("verdict"))
+    label = "状态" if "status" in result else "结论"
+    sections = [f"**{label}** `{_brief(status)}`", _brief(result.get("summary"), 600)]
+    for key, (heading, _) in _RESULT_SECTIONS.items():
+        lines = _result_lines(result, key)
+        if lines:
+            sections.append(f"**{heading}**\n" + "\n".join(f"- {line}" for line in lines))
+    detail = "\n\n".join(filter(None, sections))
+    return detail[:2000], {
+        "structured_status": status,
+        "structured_result": _bounded_result(result),
+        "result_file": str(result_file),
+    }
+
+
+def _handoff(
+    phase: str, mode: str, round_num: int, exit_code: int, duration_sec: float, status: str | None,
+) -> tuple[str, str, str]:
+    """Return the next phase, timeline title and host action, giving process failures precedence"""
+    duration = pair_store.format_duration(duration_sec)
+    if exit_code:
+        return ("blocked", f"Codex 第 {round_num} 轮异常退出（exit {exit_code}，{duration}）",
+                f"Codex 执行失败（exit {exit_code}），等待 Antigravity 诊断")
+    if mode in ("exec", "resume"):
+        if status in HANDOFF_STATUSES:
+            return ("clarifying", f"Codex 第 {round_num} 轮请求确认（{duration}）",
+                    "Codex 请求澄清或协助，等待 Antigravity 回复")
+        if status == "blocked":
+            return ("blocked", f"Codex 第 {round_num} 轮受阻（{duration}）",
+                    "Codex 报告任务受阻，等待 Antigravity 诊断")
+
+    label = {"consulting": "架构咨询", "cross_reviewing": "反向审查"}.get(phase, "编码")
+    title = f"Codex 完成第 {round_num} 轮{label}（{duration}）"
+    if mode == "consult":
+        return "planning", title, "Codex 已完成架构咨询，交由 Antigravity 完善方案"
+    if mode == "review":
+        return "reviewing", title, "Codex 已完成反向审查，交由 Antigravity 核实发现的问题"
+    return "reviewing", title, f"Codex 已完成第 {round_num} 轮执行，交由 Antigravity 独立审查 diff 与测试"
+
+
+def _stream_cli(
+    cmd: list[str], cwd: Path, prompt: str | None, log_file: Path, output: CodexStream,
+    publish: Callable[[str], None],
+) -> int:
+    """Feed stdin concurrently so a long brief cannot block the child's output pipe"""
+    env = os.environ.copy()
+    env.setdefault("TERM", "xterm-256color")
+    last_action = "正在启动本机 Codex CLI..."
+    last_hb = time.monotonic()
+    publish(last_action)
+    with log_file.open("w", encoding="utf-8") as log, subprocess.Popen(
+        cmd, cwd=str(cwd), stdin=subprocess.PIPE if prompt is not None else subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, encoding="utf-8", errors="replace", bufsize=1, env=env,
+    ) as proc:
+        assert proc.stdout is not None
+
+        def _feed_stdin() -> None:
+            """The CLI can exit on argument errors before consuming the full prompt"""
+            assert proc.stdin is not None and prompt is not None
+            try:
+                with proc.stdin:
+                    proc.stdin.write(prompt)
+            except BrokenPipeError:
+                pass
+
+        feeder = None
+        if prompt is not None:
+            feeder = threading.Thread(target=_feed_stdin, daemon=True)
+            feeder.start()
+        for line in proc.stdout:
+            previous_session = output.session_id
+            message, hint = output.feed(line)
+            if message:
+                sys.stdout.write(message)
+                sys.stdout.flush()
+                log.write(message)
+                log.flush()
+            changed = hint and hint != last_action
+            last_action = hint or last_action
+            now = time.monotonic()
+            if output.session_id != previous_session or (output.session_id and changed) or now - last_hb >= 1.2:
+                publish(last_action)
+                last_hb = now
+        if feeder:
+            feeder.join(timeout=5)
+        return proc.wait()
+
+
+def _revision(cwd: Path) -> tuple[str, str]:
+    """Read HEAD and branch without attributing any pending edits to a read-only operation"""
+    head = git_diff.git_head(cwd)
+    branch = git_diff.git(cwd, "symbolic-ref", "--short", "HEAD").strip() or head[:7]
+    return head, branch
+
+
 def _run_codex_process(
     *,
     mode: str,
@@ -318,25 +602,28 @@ def _run_codex_process(
     cmd: list[str],
     cfg: dict[str, Any],
     prompt: str,
+    prompt_on_stdin: bool,
     sandbox: str,
     task_id: str | None,
     task_title: str | None,
     milestone: str | None,
+    collab_mode: str | None = None,
     effort: str | None = None,
     model: str | None = None,
     start_new_task: bool = False,
+    resuming: bool = False,
     fallback_session_id: str | None = None,
     summary_json_path: str | None = None,
 ) -> int:
+    """Archive one dispatch and publish its actual handoff after the CLI exits"""
     wkey, wdir, _meta = pair_store.ensure_workspace(cwd)
     settings = pair_store.effort_settings(effort)
     detected_effort = settings["effort_override"] or cfg.get("model_reasoning_effort")
     detected_model = model or cfg.get("model")
-    git_head_before = git_diff.git_head(cwd)
-    branch_before = git_diff.git(cwd, "symbolic-ref", "--short", "HEAD").strip() or git_head_before[:7]
+    git_head_before, branch_before = _revision(cwd)
     rollout_before = (
         pair_store.read_rollout_token_totals(fallback_session_id)
-        if mode == "resume" and fallback_session_id else None
+        if resuming and fallback_session_id else None
     )
 
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")[:19]
@@ -347,252 +634,159 @@ def _run_codex_process(
     last_message_file = runs_dir / f"{run_id}.last.md"
     prompt_file.write_text(prompt + "\n", encoding="utf-8")
 
-    # Inject -o path into cmd right before "-"
-    final_cmd = list(cmd[:-1]) + ["-o", str(last_message_file), cmd[-1]]
+    final_cmd = [*cmd, "-o", str(last_message_file)]
+    if prompt_on_stdin:
+        final_cmd.append("-")
 
     first_line = next((ln.strip().lstrip("# ").strip() for ln in prompt.splitlines() if ln.strip()), "")[:100]
 
-    # Determine round number from active task
-    existing_tasks = pair_store.load_tasks(wkey)
-    current_round = 1
-    if existing_tasks and not start_new_task:
-        cand = next((t for t in existing_tasks if t.get("task_id") == task_id), None) if task_id else existing_tasks[0]
-        if cand and (task_id or cand.get("phase") != "done"):
-            current_round = int(cand.get("round_num") or 0) + 1
-
     # Resume chooses the conversation. Only the dispatch phase marks a review fix.
-    action = "派发施工单"
-    if mode == "resume":
-        action = "派发返工修复指令" if phase == "codex_fixing" else "续派任务"
+    kind, action = {
+        "codex_fixing": ("review_fix", "派发返工修复指令"),
+        "consulting": ("consult", "发起架构咨询"),
+        "cross_reviewing": ("cross_review", "发起反向审查"),
+    }.get(phase, ("dispatch", "续派任务" if mode == "resume" else "派发施工单"))
+    run_fields = {
+        "run_id": run_id, "mode": mode, "phase": phase, "sandbox": sandbox,
+        "prompt_file": str(prompt_file), "log_file": str(log_file),
+    }
 
     task_rec = pair_store.upsert_task_event(
         cwd=cwd,
         task_id=task_id,
         start_new_task=start_new_task,
         title=task_title or first_line or "Codex Pair 编码任务",
+        collab_mode=collab_mode,
         phase=phase,
         active_actor="codex",
         milestone=milestone,
         summary=f"Codex 正在执行（{mode} · {sandbox}）...",
-        round_num=current_round,
+        increment_round=True,
         codex_session_id=fallback_session_id,
         codex_model=detected_model,
         codex_effort=detected_effort,
-        effort_override=effort or "default",
+        effort_override=effort if mode in ("consult", "review") else effort or "default",
         git_branch=branch_before or None,
         event={
             "actor": "antigravity",
-            "kind": "review_fix" if phase == "codex_fixing" else "dispatch",
-            "phase": phase,
-            "title": f"第 {current_round} 轮：向 Codex {action} ({mode})",
+            "kind": kind,
+            **run_fields,
+            "title": f"第 {{round_num}} 轮：向 Codex {action} ({mode})",
             "detail": prompt[:1500] + ("\n... (展开查看完整派工单)" if len(prompt) > 1500 else ""),
-            "run_id": run_id,
-            "mode": mode,
             "session_id": fallback_session_id,
-            "sandbox": sandbox,
-            "prompt_file": str(prompt_file),
-            "log_file": str(log_file),
         },
     )
     active_task_id = task_rec["task_id"]
+    current_round = task_rec["round_num"]
 
     started_epoch = time.time()
     t0 = time.monotonic()
-    session_id = fallback_session_id
-    last_action = "正在启动本机 Codex CLI..."
+    output = CodexStream()
 
-    def _publish_live(running: bool, action: str) -> None:
-        pair_store.write_live_status(
-            wkey,
-            {
-                "running": running,
-                "pid": os.getpid() if running else None,
-                "task_id": active_task_id,
-                "run_id": run_id,
-                "mode": mode,
-                "phase": phase if running else "reviewing",
-                "active_actor": "codex" if running else "antigravity",
-                "started_epoch": started_epoch,
-                "session_id": session_id,
-                "model": detected_model,
-                "effort": detected_effort,
-                **settings,
-                "sandbox": sandbox,
-                "last_action": action,
-                "log_file": str(log_file),
-                "prompt_file": str(prompt_file),
-                "last_message_file": str(last_message_file) if last_message_file.is_file() else None,
-            },
-        )
+    def _runtime_fields() -> dict[str, Any]:
+        """Use the same detected CLI identity for live state, history and the JSON summary"""
+        return {
+            **run_fields, **settings,
+            "round_num": current_round,
+            "session_id": output.session_id or output.plain.header.get("session_id") or fallback_session_id,
+            "model": output.plain.header.get("model", detected_model),
+            "effort": output.plain.header.get("effort", detected_effort),
+            "last_message_file": str(last_message_file) if last_message_file.is_file() else None,
+        }
 
-    _publish_live(True, last_action)
+    def _publish_live(running: bool, action: str, live_phase: str = phase) -> None:
+        """Publish only the current run and remove its snapshot on handoff"""
+        pair_store.write_live_status(wkey, {
+            **_runtime_fields(),
+            "running": running, "pid": os.getpid() if running else None,
+            "task_id": active_task_id, "phase": live_phase,
+            "active_actor": "codex" if running else "antigravity",
+            "started_epoch": started_epoch, "last_action": action,
+        })
 
-    env = os.environ.copy()
-    env.setdefault("TERM", "xterm-256color")
-
-    last_hb = time.monotonic()
-    output = pair_store.CodexOutputParser()
     exit_code = 1
     try:
-        with log_file.open("w", encoding="utf-8") as log_fh:
-            proc = subprocess.Popen(
-                final_cmd,
-                cwd=str(cwd),
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                bufsize=1,
-                env=env,
-            )
-            assert proc.stdin is not None and proc.stdout is not None
-
-            def _feed_stdin() -> None:
-                assert proc.stdin is not None
-                try:
-                    proc.stdin.write(prompt)
-                except BrokenPipeError:
-                    pass
-                finally:
-                    try:
-                        proc.stdin.close()
-                    except OSError:
-                        pass
-
-            feeder = threading.Thread(target=_feed_stdin, daemon=True)
-            feeder.start()
-
-            for line in proc.stdout:
-                sys.stdout.write(line)
-                sys.stdout.flush()
-                log_fh.write(line)
-                log_fh.flush()
-                clean_line = output.feed(line)
-                session_id = output.header.get("session_id", session_id)
-                detected_model = output.header.get("model", detected_model)
-                detected_effort = output.header.get("effort", detected_effort)
-
-                hint = _extract_live_hint(clean_line)
-                if hint:
-                    last_action = hint
-
-                now_mono = time.monotonic()
-                if now_mono - last_hb >= 1.2:
-                    _publish_live(True, last_action)
-                    last_hb = now_mono
-
-            feeder.join(timeout=5)
-            proc.stdout.close()
-            exit_code = proc.wait()
+        exit_code = _stream_cli(final_cmd, cwd, prompt if prompt_on_stdin else None, log_file, output,
+                                lambda hint: _publish_live(True, hint))
     finally:
         duration_sec = round(time.monotonic() - t0, 1)
-        rollout_after = pair_store.read_rollout_token_totals(session_id) if session_id else None
-        if mode == "resume" and (rollout_before is None or session_id != fallback_session_id):
+        detail, structured = _archive_answer(last_message_file, output.final_answer)
+        runtime = _runtime_fields()
+        session_id = runtime["session_id"]
+        token_usage = output.usage
+        if token_usage is None:
             # A cumulative session total cannot stand in for a missing resume delta.
-            rollout_after = None
-        token_usage = pair_store.run_token_usage(output.billable_tokens, rollout_after, rollout_before)
-        git_after = git_diff.snapshot(cwd, runs_dir / f"{run_id}.diff")
-        snapshot_fields = {
-            "git_head_before": git_head_before or None,
-            "git_head_after": git_after["head"],
-            "diff_file": git_after["diff_file"],
-            "file_changes": git_after["file_changes"],
-        }
-        last_msg_text = ""
-        if last_message_file.is_file():
-            last_msg_text = last_message_file.read_text(encoding="utf-8", errors="replace").strip()
+            can_use_total = not resuming or (rollout_before is not None and session_id == fallback_session_id)
+            rollout_after = pair_store.read_rollout_token_totals(session_id) if session_id and can_use_total else None
+            token_usage = pair_store.run_token_usage(output.plain.billable_tokens, rollout_after, rollout_before)
 
-        next_phase = "reviewing" if exit_code == 0 else "blocked"
-        next_actor = "antigravity"
-        duration = pair_store.format_duration(duration_sec)
-        codex_title = (
-            f"Codex 完成第 {current_round} 轮编码（{duration}）"
-            if exit_code == 0
-            else f"Codex 第 {current_round} 轮异常退出（exit {exit_code}，{duration}）"
+        if mode in ("consult", "review") and sandbox == "read-only":
+            head, branch = _revision(cwd)
+            git_after = {"head": head or None, "branch": branch}
+        else:
+            git_after = git_diff.snapshot(cwd, runs_dir / f"{run_id}.diff")
+
+        next_phase, codex_title, summary = _handoff(
+            phase, mode, current_round, exit_code, duration_sec, structured.get("structured_status"),
         )
-
+        next_actor = "antigravity"
+        completed = {
+            **runtime, **structured,
+            "duration_sec": duration_sec, "token_usage": token_usage, "exit_code": exit_code,
+            "git_head_before": git_head_before or None, "git_head_after": git_after["head"],
+            "diff_file": git_after.get("diff_file"), "file_changes": git_after.get("file_changes", []),
+        }
         pair_store.upsert_task_event(
-            cwd=cwd,
-            task_id=active_task_id,
-            phase=next_phase,
-            active_actor=next_actor,
-            summary=(
-                f"Codex 已完成第 {current_round} 轮执行，交由 Antigravity 独立审查 diff 与测试"
-                if exit_code == 0
-                else f"Codex 执行失败（exit {exit_code}），等待 Antigravity 诊断"
-            ),
-            codex_session_id=session_id,
-            codex_model=detected_model,
-            codex_effort=detected_effort,
-            effort_override=effort or "default",
+            cwd=cwd, task_id=active_task_id, phase=next_phase, active_actor=next_actor, summary=summary,
+            codex_session_id=session_id, codex_model=runtime["model"], codex_effort=runtime["effort"],
             git_branch=git_after.get("branch") or None,
-            changed_files=git_after["changed_files"],
-            file_changes=git_after["file_changes"],
+            changed_files=git_after.get("changed_files"),
+            file_changes=git_after.get("file_changes"),
             event={
-                "actor": "codex",
-                "kind": "codex_done",
-                "phase": phase,
-                "title": codex_title,
-                "detail": last_msg_text[:2000] + ("\n... (展开查看完整汇报)" if len(last_msg_text) > 2000 else ""),
-                "run_id": run_id,
-                "mode": mode,
-                "session_id": session_id,
-                "duration_sec": duration_sec,
-                "token_usage": token_usage,
-                "exit_code": exit_code,
-                "sandbox": sandbox,
-                "model": detected_model,
-                "effort": detected_effort,
-                **settings,
-                **snapshot_fields,
+                **completed,
+                "actor": "codex", "kind": "codex_done", "title": codex_title, "detail": detail,
                 "git_status": (git_after.get("status_lines") or [])[:40],
                 "diff_stat": git_after.get("diff_stat") or "",
-                "prompt_file": str(prompt_file),
-                "last_message_file": str(last_message_file) if last_message_file.is_file() else None,
-                "log_file": str(log_file),
             },
         )
-        _publish_live(False, codex_title)
+        _publish_live(False, codex_title, next_phase)
 
     record = {
-        "task_id": active_task_id,
-        "workspace_key": wkey,
-        "run_id": run_id,
-        "mode": mode,
-        "phase": phase,
-        "cwd": str(cwd),
-        "sandbox": sandbox,
-        "duration_sec": duration_sec,
-        "token_usage": token_usage,
-        "exit_code": exit_code,
-        "session_id": session_id,
-        "model": detected_model,
-        "effort": detected_effort,
-        **settings,
-        "prompt_file": str(prompt_file),
-        "last_message_file": str(last_message_file) if last_message_file.is_file() else None,
-        "log_file": str(log_file),
-        **snapshot_fields,
+        **completed,
+        "task_id": active_task_id, "workspace_key": wkey, "cwd": str(cwd),
+        "next_phase": next_phase, "next_actor": next_actor,
+        "collab_mode": task_rec.get("collab_mode") or "standard",
         "git_branch": git_after.get("branch"),
         "changed_files": git_after.get("changed_files") or [],
     }
     if summary_json_path:
-        out_p = Path(summary_json_path)
-        out_p.parent.mkdir(parents=True, exist_ok=True)
-        out_p.write_text(json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8")
+        pair_store.atomic_write_json(Path(summary_json_path), record)
+    _print_result(record, git_after)
+    return exit_code
 
+
+def _print_result(record: dict[str, Any], git_after: dict[str, Any]) -> None:
+    """Report key artifact paths and actionable questions without dumping the raw result"""
+    exit_code = record["exit_code"]
     print("\n=== CODEX PAIR BRIDGE RESULT ===")
     print(f"status           : {'ok' if exit_code == 0 else 'failed'} (exit {exit_code})")
-    print(f"task_id          : {active_task_id}")
-    print(f"workspace_key    : {wkey}")
-    print(f"mode             : {mode}")
-    print(f"cwd              : {cwd}")
-    print(f"sandbox          : {sandbox}")
-    print(f"model / effort   : {detected_model or '?'} / {detected_effort or '?'}")
-    print(f"duration_sec     : {duration_sec}")
-    print(f"session_id       : {session_id or '(not captured)'}")
+    for key in ("task_id", "workspace_key", "mode", "cwd", "sandbox"):
+        print(f"{key:17}: {record[key]}")
+    print(f"model / effort   : {record['model'] or '?'} / {record['effort'] or '?'}")
+    print(f"duration_sec     : {record['duration_sec']}")
+    print(f"session_id       : {record['session_id'] or '(not captured)'}")
     print(f"last_message_file: {record['last_message_file'] or '(not written)'}")
-    print(f"log_file         : {log_file}")
+    print(f"log_file         : {record['log_file']}")
+    print(f"next_phase       : {record['next_phase']}")
+    if "structured_result" in record:
+        result = record["structured_result"]
+        print(f"structured_status: {_brief(record['structured_status'])}")
+        print(f"result_file      : {record['result_file']}")
+        if result.get("verdict"):
+            print(f"verdict          : {_brief(result['verdict'])}")
+        for key in ("questions", "open_questions", "capability_requests"):
+            for line in _result_lines(result, key):
+                print(f"{key}: {line}")
     if git_after.get("is_git"):
         print(f"git_branch       : {git_after.get('branch', '')}")
         if git_after.get("status_lines"):
@@ -606,10 +800,29 @@ def _run_codex_process(
             for ln in git_after["diff_stat"].splitlines()[:40]:
                 print(f"  {ln}")
     print("================================")
-    return exit_code
 
 
-def cmd_run(args: argparse.Namespace) -> int:
+def _review_request(args: argparse.Namespace) -> tuple[list[str], str]:
+    """Return native scope flags or a scoped stdin prompt, never both"""
+    explicit_prompt = args.prompt is not None or args.prompt_file is not None or args.prompt_stdin
+    if args.base is not None:
+        flags = ["--base", args.base]
+        scope = f"Review changes against the base branch {args.base!r}."
+    elif args.commit is not None:
+        flags = ["--commit", args.commit]
+        scope = f"Review only changes introduced by commit {args.commit!r}."
+    elif args.uncommitted or not explicit_prompt:
+        flags = ["--uncommitted"]
+        scope = "Review uncommitted changes, including staged, unstaged and untracked files."
+    else:
+        return [], read_prompt(args)
+    if explicit_prompt:
+        return [], f"Review scope: {scope}\n\n{read_prompt(args)}"
+    return flags, scope
+
+
+def cmd_dispatch(args: argparse.Namespace) -> int:
+    """Build a headless CLI invocation and preserve the selected task's resume preferences"""
     codex_bin = find_codex_binary()
     if not codex_bin:
         print("Error: Codex CLI binary not found.", file=sys.stderr)
@@ -618,103 +831,63 @@ def cmd_run(args: argparse.Namespace) -> int:
     if not cwd.is_dir():
         print(f"Error: Working directory does not exist: {cwd}", file=sys.stderr)
         return 1
+    review_flags: list[str] = []
+    schema = None
     try:
-        prompt = read_prompt(args)
-    except ValueError as exc:
+        if args.command == "review":
+            review_flags, prompt = _review_request(args)
+        else:
+            schema = _schema_path(args)
+            prompt = read_prompt(args)
+    except (OSError, ValueError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 
-    cmd = [
-        codex_bin,
-        "exec",
-        "-C",
-        str(cwd),
-        "--config",
-        'approval_policy="never"',
-        "-s",
-        args.sandbox,
-        "--color",
-        "never",
-    ]
     cfg = read_codex_config_summary()
-    _add_dispatch_options(cmd, args.model, args.effort, cfg)
-    if args.worktree:
+    task: dict[str, Any] = {}
+    target_session = None
+    effort = cli_effort = args.effort
+    cmd = [codex_bin, "exec"]
+    resuming = args.command == "resume" or (args.command == "consult" and (args.last or bool(args.session)))
+    sandbox = "read-only" if resuming and args.command == "consult" else args.sandbox
+    if args.command == "review":
+        cmd.extend(["review", "--config", 'sandbox_mode="read-only"', *review_flags])
+        if args.title:
+            cmd.extend(["--title", args.title])
+    elif resuming:
+        wkey, _, _ = pair_store.ensure_workspace(cwd)
+        task, target_session = _resume_target(wkey, args.task_id, args.session)
+        cmd.extend(["resume", "--config", f'sandbox_mode="{sandbox}"'])
+        if args.command == "resume":
+            effort = args.effort if args.effort is not None else task.get("effort_override")
+            # Reset sticky session effort from the local config without persisting it as an override
+            cli_effort = cfg.get("model_reasoning_effort") if effort in (None, "default") else effort
+    else:
+        cmd.extend(["-C", str(cwd), "-s", sandbox])
+        if args.no_json:
+            cmd.extend(["--color", "never"])
+
+    cmd.extend(["--config", 'approval_policy="never"'])
+    _add_dispatch_options(cmd, args.model, cli_effort, cfg)
+    if schema:
+        cmd.extend(["--output-schema", str(schema)])
+    if not args.no_json:
+        cmd.append("--json")
+    if getattr(args, "worktree", False):
         cmd.append("--worktree")
-    if args.ephemeral:
+    if getattr(args, "ephemeral", False):
         cmd.append("--ephemeral")
     if args.skip_git_repo_check or not is_git_repo(cwd):
         cmd.append("--skip-git-repo-check")
-    for extra_dir in args.add_dir or []:
+    for extra_dir in getattr(args, "add_dir", None) or []:
         cmd.extend(["--add-dir", str(Path(extra_dir).resolve())])
-    for img in args.image or []:
+    for img in getattr(args, "image", None) or []:
         cmd.extend(["-i", str(Path(img).resolve())])
-    cmd.append("-")
+    if resuming:
+        cmd.append(target_session or "--last")
 
     return _run_codex_process(
-        mode="exec",
-        cfg=cfg,
-        phase="codex_coding",
-        model=args.model,
-        effort=args.effort,
-        cwd=cwd,
-        cmd=cmd,
-        prompt=prompt,
-        sandbox=args.sandbox,
-        task_id=args.task_id,
-        task_title=args.title,
-        milestone=args.milestone,
-        summary_json_path=args.json_summary,
-    )
-
-
-def cmd_resume(args: argparse.Namespace) -> int:
-    codex_bin = find_codex_binary()
-    if not codex_bin:
-        print("Error: Codex CLI binary not found.", file=sys.stderr)
-        return 1
-    cwd = Path(args.cwd).resolve()
-    if not cwd.is_dir():
-        print(f"Error: Working directory does not exist: {cwd}", file=sys.stderr)
-        return 1
-    try:
-        prompt = read_prompt(args)
-    except ValueError as exc:
-        print(f"Error: {exc}", file=sys.stderr)
-        return 1
-
-    wkey, _, _ = pair_store.ensure_workspace(cwd)
-    task, target_session = _resume_target(wkey, args.task_id, args.session)
-    effort = args.effort if args.effort is not None else task.get("effort_override")
-    cfg = read_codex_config_summary()
-    # A resumed CLI can retain the previous turn's level. Reset the child without creating a task override.
-    cli_effort = effort
-    if effort in (None, "default"):
-        default_effort = cfg.get("model_reasoning_effort")
-        if isinstance(default_effort, str) and default_effort.strip():
-            cli_effort = default_effort
-
-    cmd = [
-        codex_bin,
-        "exec",
-        "resume",
-        "--config",
-        'approval_policy="never"',
-        "--config",
-        f'sandbox_mode="{args.sandbox}"',
-    ]
-    _add_dispatch_options(cmd, args.model, cli_effort, cfg)
-    if args.skip_git_repo_check or not is_git_repo(cwd):
-        cmd.append("--skip-git-repo-check")
-    for img in args.image or []:
-        cmd.extend(["-i", str(Path(img).resolve())])
-
-    if target_session:
-        cmd.extend([target_session, "-"])
-    else:
-        cmd.extend(["--last", "-"])
-
-    return _run_codex_process(
-        mode="resume",
+        mode="exec" if args.command == "run" else args.command,
         cfg=cfg,
         phase=args.phase,
         model=args.model,
@@ -722,11 +895,14 @@ def cmd_resume(args: argparse.Namespace) -> int:
         cwd=cwd,
         cmd=cmd,
         prompt=prompt,
-        sandbox=args.sandbox,
+        prompt_on_stdin=not review_flags,
+        sandbox=sandbox,
         task_id=args.task_id or task.get("task_id"),
-        start_new_task=bool(args.session and not args.task_id and not task),
+        start_new_task=bool(target_session and not args.task_id and not task),
         task_title=args.title,
         milestone=args.milestone,
+        collab_mode=args.collab_mode,
+        resuming=resuming,
         fallback_session_id=target_session,
         summary_json_path=args.json_summary,
     )
@@ -750,6 +926,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_sess.set_defaults(func=cmd_sessions)
 
     def add_common_dispatch_args(p: argparse.ArgumentParser) -> None:
+        """Share only flags supported by both native review and prompt-driven execution"""
         p.add_argument("--cwd", default=".", help="Target workspace directory")
         p.add_argument("--prompt", help="Prompt text (use '-' for stdin)")
         p.add_argument("--prompt-file", help="Path to UTF-8 file containing the task brief")
@@ -757,34 +934,64 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--task-id", help="Optional existing Codex Pair task ID to attach this run to")
         p.add_argument("--title", help="Optional human-readable task title")
         p.add_argument("--milestone", help="Optional milestone label")
+        p.add_argument("--collab-mode", choices=pair_store.COLLAB_MODES, help="Collaboration mode for this task")
+        p.add_argument("--model", help="Optional model override (omit to use ~/.codex/config.toml)")
+        p.add_argument("--effort", "-e", help="Task reasoning effort; resume inherits it, 'default' clears it")
+        p.add_argument("--skip-git-repo-check", action="store_true", help="Allow non-git directory")
+        p.add_argument("--json-summary", help="Optional path to write JSON run metadata")
+        p.add_argument("--no-json", action="store_true", help="Request the legacy plain text CLI stream")
+
+    def add_execution_args(p: argparse.ArgumentParser, *, sandbox: str = "workspace-write") -> None:
+        """Allow response contracts and image inputs on exec and exec resume"""
+        add_common_dispatch_args(p)
+        schema = p.add_mutually_exclusive_group()
+        schema.add_argument("--output-schema", help="Path to a custom JSON Schema for the final answer")
+        schema.add_argument("--schema", choices=("consult", "run"), help="Select a built-in output contract")
+        schema.add_argument("--no-schema", action="store_true", help="Disable the default output contract")
         p.add_argument(
             "--sandbox",
             choices=("workspace-write", "read-only"),
-            default="workspace-write",
-            help="Codex sandbox policy (default: workspace-write)",
+            default=sandbox,
+            help="Codex sandbox policy (default: %(default)s)",
         )
-        p.add_argument("--model", help="Optional model override (omit to use ~/.codex/config.toml)")
-        p.add_argument("--effort", "-e", help="Task reasoning effort; resume inherits it, 'default' clears it")
         p.add_argument("--image", action="append", help="Optional image file(s) to attach")
-        p.add_argument("--skip-git-repo-check", action="store_true", help="Allow non-git directory")
-        p.add_argument("--json-summary", help="Optional path to write JSON run metadata")
 
     p_run = sub.add_parser("run", help="Start a new non-interactive Codex implementation session")
-    add_common_dispatch_args(p_run)
+    add_execution_args(p_run)
     p_run.add_argument("--worktree", action="store_true", help="Run inside a managed Git worktree")
     p_run.add_argument("--add-dir", action="append", help="Additional writable directory(ies)")
     p_run.add_argument("--ephemeral", action="store_true", help="Do not persist Codex session files")
-    p_run.set_defaults(func=cmd_run)
+    p_run.set_defaults(func=cmd_dispatch, phase="codex_coding")
 
     p_resume = sub.add_parser("resume", help="Resume an existing Codex session for review fixes or follow-up")
-    add_common_dispatch_args(p_resume)
+    add_execution_args(p_resume)
     p_resume.add_argument(
-        "--phase", choices=("codex_coding", "codex_fixing"), default="codex_fixing",
-        help="Use codex_coding for continued work or codex_fixing for review corrections (default)",
+        "--phase", choices=("codex_coding", "codex_fixing", "consulting", "cross_reviewing"), default="codex_fixing",
+        help="Phase for this continuation (default: codex_fixing)",
     )
     p_resume.add_argument("--session", help="Explicit Codex session UUID (defaults to workspace's latest)")
     p_resume.add_argument("--last", action="store_true", help="Use latest recorded session for --cwd")
-    p_resume.set_defaults(func=cmd_resume)
+    p_resume.set_defaults(func=cmd_dispatch)
+
+    p_consult = sub.add_parser("consult", help="Challenge a plan before implementation",
+                               description="Consult on a plan. Uses the consult schema by default. "
+                                           "Resumed consultations always run read-only.")
+    add_execution_args(p_consult, sandbox="read-only")
+    session = p_consult.add_mutually_exclusive_group()
+    session.add_argument("--session", help="Consult an existing Codex session")
+    session.add_argument("--last", action="store_true", help="Consult the latest session for --cwd")
+    p_consult.add_argument("--ephemeral", action="store_true", help="Do not persist Codex session files")
+    p_consult.set_defaults(func=cmd_dispatch, phase="consulting", schema="consult")
+
+    p_review = sub.add_parser("review", help="Run a read-only Codex review, defaulting to uncommitted changes")
+    add_common_dispatch_args(p_review)
+    scope = p_review.add_mutually_exclusive_group()
+    scope.add_argument("--uncommitted", action="store_true", help="Review staged, unstaged and untracked changes")
+    scope.add_argument("--base", metavar="BRANCH", help="Review changes against a base branch")
+    scope.add_argument("--commit", metavar="SHA", help="Review changes introduced by a commit")
+    p_review.add_argument("--worktree", action="store_true", help="Run inside a managed Git worktree")
+    p_review.add_argument("--ephemeral", action="store_true", help="Do not persist Codex session files")
+    p_review.set_defaults(func=cmd_dispatch, phase="cross_reviewing", sandbox="read-only")
 
     return parser
 

@@ -563,6 +563,7 @@ def upsert_task_event(
     milestone: str | None = None,
     summary: str | None = None,
     round_num: int | None = None,
+    increment_round: bool = False,
     max_rounds: int | None = None,
     codex_session_id: str | None = None,
     codex_model: str | None = None,
@@ -655,6 +656,9 @@ def upsert_task_event(
             elif phase in OPEN_PHASES:
                 target["finished_at"] = None
 
+        # Allocate the dispatch number and its event in the same locked write
+        if increment_round and round_num is None:
+            target["round_num"] = int(target.get("round_num") or 0) + 1
         if antigravity_model:
             target["antigravity_model"] = antigravity_model
         # Omitted dashboard updates preserve an existing preference; "default" clears it.
@@ -663,6 +667,10 @@ def upsert_task_event(
         _merge_file_changes(target, changed_files, file_changes)
         if event:
             ev = dict(event)
+            if increment_round:
+                ev["round_num"] = target["round_num"]
+                if isinstance(ev.get("title"), str):
+                    ev["title"] = ev["title"].replace("{round_num}", str(target["round_num"]))
             ev.setdefault("event_id", f"ev-{uuid.uuid4().hex[:8]}")
             ev.setdefault("timestamp", now)
             target.setdefault("events", []).append(ev)

@@ -1,0 +1,49 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["verdict", "summary", "risks", "counter_proposals", "open_questions", "reusable_code_pointers"],
+  "properties": {
+    "verdict": {"type": "string", "enum": ["agree", "agree_with_changes", "challenge"]},
+    "summary": {"type": "string"},
+    "risks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["severity", "area", "detail"],
+        "properties": {
+          "severity": {"type": "string", "enum": ["high", "medium", "low"]},
+          "area": {"type": "string"},
+          "detail": {"type": "string"}
+        }
+      }
+    },
+    "counter_proposals": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["topic", "proposal", "rationale"],
+        "properties": {
+          "topic": {"type": "string"},
+          "proposal": {"type": "string"},
+          "rationale": {"type": "string"}
+        }
+      }
+    },
+    "open_questions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["question", "options", "recommended"],
+        "properties": {
+          "question": {"type": "string"},
+          "options": {"type": "array", "items": {"type": "string"}},
+          "recommended": {"type": "string"}
+        }
+      }
+    },
+    "reusable_code_pointers": {"type": "array", "items": {"type": "string"}}
+  }
+}
