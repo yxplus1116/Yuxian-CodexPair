@@ -1,16 +1,36 @@
 # Codex Pair Task Brief Templates
 
-Use these templates when writing briefs via shell in `~/.cache/antigravity-codex-bridge/tmp/` for `scripts/codex_bridge.py`. Adapt sections to the repository's actual stack, conventions, and verification commands.
+Use the [dispatch setup](../SKILL.md#4-prepare-and-dispatch) to write a brief in `~/.cache/antigravity-codex-bridge/tmp/` and send it through the [bridge](../scripts/codex_bridge.py). Replace placeholders with repository facts and exact checks. Keep only the relevant sections.
 
-Start a fresh `run` for a new request or post-merge iteration, even for the same feature. Within the same task, use `resume --last --phase codex_coding` for later milestones and `resume --last --phase codex_fixing` for review fixes. Keep continuations short by sending the current scope, new evidence and checks.
+Start a fresh `run --schema run` for a new request or post-merge iteration. For continuations, pass `--session "$session"` with the coding session ID. Use `--last` only if that session is still the latest. Include `--schema run` on every coding resume.
 
-For routine UI work, copy this guardrail into the selected brief and fill in the project's exact verification commands.
+Keep local model and effort defaults for `run`, `resume`, `consult` and `review`. Pass `--model` or `--effort` (`-e`) only for explicit user overrides.
+
+## Active Handoff Guardrail
+
+Append this block to Templates 1–5 and 9. The [run schema](schemas/run-output.schema.json) requires every field. Use empty arrays for inapplicable entries.
+
+```text
+Stay within the approved scope. Never guess or silently change the contract.
+If you hit a blocker, stop before the disputed change. Return JSON with the appropriate status.
+- need_clarification — put ambiguous requirements or boundary conflicts in questions
+  with id, topic, question, options and recommended.
+- proposal_deviation — for a flawed or infeasible spec, give planned, proposed_or_actual
+  and reason in deviations. Wait for a decision before applying the alternative.
+- need_external_help — in capability_requests give type (web_search, browser_verify or
+  design_decision), query and context for missing live docs, browser evidence or a decision.
+- blocked — explain any other hard blocker and the prerequisite for proceeding.
+Group related requests. Use completed only when the work is complete. Include a summary,
+residual_risks and verification entries with command, result (pass, fail or not_run) and detail.
+```
+
+For routine UI work also append this guardrail. Antigravity handles live visual verification.
 
 > Run targeted typecheck, build, unit tests and static checks. Do not write or compile ad-hoc `swiftc`, WKWebView or headless browser screenshot harnesses or run screenshot loops.
 
 ---
 
-## Template 1: Small Bug Fix (`run`)
+## Template 1 — Small Bug Fix (`run --schema run`)
 
 ```markdown
 # Task: Fix <concise bug title>
@@ -40,12 +60,12 @@ Run and verify all of the following pass with 0 failures:
 1. `<targeted test command>`
 2. `<full or module test / lint / typecheck command>`
 
-Finish with a concise summary: root cause confirmed, files changed, and exact commands + results.
+Apply the Active Handoff Guardrail. Summarize the confirmed cause and changed files in the JSON result.
 ```
 
 ---
 
-## Template 2: Small / Medium Feature (`run`)
+## Template 2 — Small / Medium Feature (`run --schema run`)
 
 ```markdown
 # Task: Implement <feature name>
@@ -78,12 +98,14 @@ Add <clear user/system capability> to `<module/service>`.
    - `<lint / typecheck / build command>`
 3. Leave no temporary files or debug logs behind.
 
-Return a concise summary of created/modified files and test verification output.
+Apply the Active Handoff Guardrail. Include changed files and verification evidence in the JSON result.
 ```
 
 ---
 
-## Template 3: Large Refactoring Milestone Slice (first `run`, then `resume --last --phase codex_coding`)
+## Template 3 — Large Refactoring Milestone
+
+Use `run --schema run` for the first approved slice and `resume --phase codex_coding --schema run` for later slices.
 
 ```markdown
 # Milestone <N>/<Total>: <slice title>
@@ -115,12 +137,14 @@ This slice ONLY covers Milestone <N>: <exact incremental deliverable>.
    - `<build / typecheck command>`
    - `<test command>`
    - `<lint command>`
-3. Report: files changed, any subtle call sites or risks spotted for upcoming milestones, and verification results.
+3. Apply the Active Handoff Guardrail. Include changed files, verification and risks for later milestones in the JSON result.
 ```
 
 ---
 
-## Template 4: Dependency / Framework Upgrade Slice (first `run`, then `resume --last --phase codex_coding`)
+## Template 4 — Dependency / Framework Upgrade
+
+Use `run --schema run` for the first approved slice and `resume --phase codex_coding --schema run` for later slices.
 
 ```markdown
 # Upgrade Slice <N>/<Total>: <package/framework> <old_ver> -> <new_ver>
@@ -149,12 +173,13 @@ Upgrade `<target>` and migrate affected code/config cleanly while keeping the pr
 2. `<build + typecheck command>`
 3. `<full test suite + smoke check command>`
 
-Return a concise summary of upgraded versions, migrated call sites, and verification output.
+Apply the Active Handoff Guardrail. Request web_search if version-specific docs are missing.
+Include upgraded versions, migrated call sites and verification in the JSON result.
 ```
 
 ---
 
-## Template 5: Independent Review Fix (`resume --last --phase codex_fixing`)
+## Template 5 — Independent Review Fix (`resume --phase codex_fixing --schema run`)
 
 ```markdown
 # Code Review Findings — Fix Required
@@ -170,10 +195,10 @@ Independent review of the previous changes found the following issue(s):
 - **Required Regression Test**:
   Add a test in `<test_file>` covering this exact scenario.
 
-(Repeat for Issue 2..N if applicable; keep list focused and actionable.)
+(Repeat for other confirmed findings as needed.)
 
 ## Guardrails
-- Fix only the listed issue(s) and add regression tests; avoid unrelated refactors.
+- Fix only the listed issues and add regression tests. Avoid unrelated refactors.
 - Do NOT modify protected files: `<protected_files>`.
 
 ## Verification
@@ -181,5 +206,99 @@ Re-run:
 - `<targeted test command>`
 - `<full test / lint / build command>`
 
-Report the exact fix applied and test results.
+Apply the Active Handoff Guardrail. Report the exact fix and regression results in JSON.
+```
+
+---
+
+## Template 6 — Pre-Coding Plan Challenge (`consult`)
+
+Send once for standard Track B before approval. Use the default read-only sandbox and [consult schema](schemas/consult-output.schema.json).
+
+```markdown
+# Challenge the draft plan for <goal>
+
+Read only. Do not edit files. Inspect <entry points, callers, tests> and trace <critical flow>.
+The draft proposes <milestones and design>. Preserve <contracts, protected paths and invariants>.
+
+Look for a concrete case that breaks the plan. Check compatibility, failure recovery and
+reusable code. Cite files and symbols. Recommend the smallest change that addresses each risk.
+
+Return a verdict of agree, agree_with_changes or challenge and a concise summary.
+Include risks (severity high/medium/low, area, detail), counter_proposals (topic, proposal,
+rationale), open_questions (question, options, recommended) and reusable_code_pointers.
+Use empty arrays where applicable. Reserve open questions for decisions the code cannot settle.
+```
+
+---
+
+## Template 7 — Dual-Model Root-Cause / Architecture Council (`consult --collab-mode council`)
+
+Record your own hypothesis privately first. Give Codex independent evidence and a neutral question.
+For the single optional rebuttal, reuse the consultation session and send only the disputed claim and new evidence.
+
+```markdown
+# Independently investigate <symptom or architecture question>
+
+Read only. Trace <entry point> through <affected system>. Observed behavior is <facts, repro,
+measurements>. Expected behavior and constraints are <requirements, budget, invariants>.
+
+Compare plausible explanations or designs. Cite file and symbol evidence, name a test that
+could disprove the strongest explanation and identify what remains unverified. Do not edit files.
+
+Use the consult schema. Summarize your independent conclusion and confidence. Give a verdict
+on whether the observed behavior or design meets the constraints. Include risks, alternatives
+in counter_proposals, unresolved evidence in open_questions and reusable_code_pointers.
+```
+
+---
+
+## Template 8 — Independent Reverse Review Focus (`review --collab-mode review`)
+
+Pick `--uncommitted`, `--base <BRANCH>` or `--commit <SHA>` for this brief. The bridge embeds the chosen scope in the prompt. Native review takes no schema.
+
+```markdown
+# Review <change> independently
+
+Read only. Inspect the scoped diff and affected callers against <expected behavior and constraints>.
+Focus on <failure paths, data integrity, compatibility or concurrency>. Check whether tests
+would catch the regression. Separate pre-existing behavior from defects introduced here.
+
+Order actionable findings by severity. For each, give file:line, triggering input or sequence,
+observable impact and a minimal verification step. Flag uncertainty and missing coverage.
+If no concrete defect is supported, say so and state what remains unverified. Do not edit files.
+```
+
+---
+
+## Template 9 — Active Handoff Relay or Browser Screenshot Fix
+
+Use the [same-shell setup](../SKILL.md#4-prepare-and-dispatch) with the coding session and select one command.
+For clarification, a proposal decision, web evidence or a requested browser check, continue coding.
+Add `--image "<SCREENSHOT_PATH>"` when relaying a captured screenshot.
+
+```bash
+python3 "$bridge" resume --phase codex_coding --schema run --session "$session" \
+  --cwd "$repo" --task-id "$task" --title "$title" --prompt-file "$brief"
+```
+
+For a confirmed visual defect found during independent review, use a fix round. Omit `--image` if no screenshot is available.
+
+```bash
+python3 "$bridge" resume --phase codex_fixing --schema run --image "<SCREENSHOT_PATH>" \
+  --session "$session" --cwd "$repo" --task-id "$task" --title "$title" --prompt-file "$brief"
+```
+
+```markdown
+# Continue <milestone> with verified evidence
+
+Keep <approved scope and protected paths>. Resume from <last verified step>.
+Use only the relevant evidence below.
+- Question <id> or proposal <topic> — <answer or accept/reject decision, authority and rationale>.
+- Web search — <source and version>, <verified fact>, <specific implication for this code>.
+- Browser — <route, viewport and steps>, <expected vs observed>, <DOM and console errors>,
+  <what the attached screenshot shows, if any>.
+
+Complete <remaining action or confirmed fix>. Run <targeted regression and acceptance commands>.
+Apply the Active Handoff Guardrail. Identify any remaining gap in the JSON result.
 ```
