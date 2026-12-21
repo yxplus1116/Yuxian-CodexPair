@@ -12,10 +12,11 @@ import json
 import os
 import re
 import sqlite3
+import stat
 import time
 import uuid
 from contextlib import closing, contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from itertools import accumulate
 from pathlib import Path
@@ -42,6 +43,11 @@ TOKEN_FIELDS = (
 )
 USAGE_FIELDS = TOKEN_FIELDS + ("uncached_input_tokens", "billable_tokens")
 COLLAB_MODES = ("standard", "council", "review")
+PLAYBOOK_CATEGORIES = ("convention", "command", "pitfall", "boundary")
+PLAYBOOK_STATUSES = ("pending", "enabled")
+PLAYBOOK_MAX_ITEMS = 30
+PLAYBOOK_MAX_BYTES = 16 * 1024
+PLAYBOOK_RULE_MAX_CHARS = 500
 CODEX_RUNNING_PHASES = ("consulting", "codex_coding", "cross_reviewing", "codex_fixing")
 OPEN_PHASES = (
     "planning", "consulting", "awaiting_approval", "codex_coding",
@@ -283,10 +289,14 @@ def _wall_duration(task: dict[str, Any]) -> float | None:
         return None  # Incomplete legacy timestamps cannot provide a trustworthy duration.
 
 
-def atomic_write_json(path: Path, data: Any) -> None:
+def atomic_write_json(path: Path, data: Any, *, max_bytes: int | None = None) -> None:
+    """Check bounded archives against the exact UTF-8 representation before creating a file"""
+    text = json.dumps(data, indent=2, ensure_ascii=False)
+    if max_bytes is not None and len(text.encode("utf-8")) > max_bytes:
+        raise ValueError(f"{path.name} exceeds {max_bytes} bytes")
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(f".tmp.{os.getpid()}.{uuid.uuid4().hex[:6]}")
-    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    tmp.write_text(text, encoding="utf-8", newline="\n" if max_bytes is not None else None)
     os.replace(tmp, path)
 
 
@@ -319,7 +329,8 @@ def _workspace_location(workspace_key: str) -> Path:
         raise ValueError("Invalid workspace_key")
     d = get_data_root() / "workspaces" / workspace_key
     if any(p.is_symlink() for p in (
-        d.parent, d, d / "meta.json", d / "tasks.json", d / "runs", d / ".lock", d / "live.json", d / "live_runs",
+        d.parent, d, d / "meta.json", d / "tasks.json", d / "playbook.json",
+        d / "runs", d / ".lock", d / "live.json", d / "live_runs",
     )):
         raise ValueError("Invalid workspace archive")
     return d
@@ -378,6 +389,180 @@ def ensure_workspace(cwd: str | Path) -> tuple[str, Path, dict[str, Any]]:
 def load_tasks(workspace_key: str) -> list[dict[str, Any]]:
     data = read_json(workspace_dir(workspace_key) / "tasks.json", [])
     return data if isinstance(data, list) else []
+
+
+def _validate_playbook_fields(
+    category: str, rule: str, status: str, provenance: str, source_task_id: str | None,
+) -> str:
+    """Validate editable fields and strip control characters while preserving tabs and line breaks"""
+    if category not in PLAYBOOK_CATEGORIES:
+        raise ValueError("Invalid playbook category")
+    if status not in PLAYBOOK_STATUSES:
+        raise ValueError("Invalid playbook status")
+    if provenance not in ("user", "model"):
+        raise ValueError("Invalid playbook provenance")
+    if source_task_id is not None and (
+        not isinstance(source_task_id, str) or re.search(r"[\ud800-\udfff]", source_task_id)
+    ):
+        raise ValueError("Invalid source_task_id")
+    if not isinstance(rule, str) or re.search(r"[\ud800-\udfff]", rule):
+        raise ValueError("Playbook rule must be a valid UTF-8 string")
+    rule = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", rule).strip()
+    if not rule or len(rule) > PLAYBOOK_RULE_MAX_CHARS:
+        raise ValueError(f"Playbook rule must contain 1 to {PLAYBOOK_RULE_MAX_CHARS} characters")
+    return rule
+
+
+def _validate_playbook_item(item: dict[str, Any]) -> None:
+    """Fail closed on corrupt records, especially conflicting approval and provenance fields"""
+    if not isinstance(item, dict) or not _valid_archive_key(item.get("id")):
+        raise ValueError("Invalid playbook item")
+    rule = _validate_playbook_fields(
+        item.get("category"), item.get("rule"), item.get("status"), item.get("provenance"),
+        item.get("source_task_id"),
+    )
+    enabled = item["status"] == "enabled"
+    if (rule != item["rule"] or item.get("enabled") is not enabled
+            or (enabled and item["provenance"] != "user")):
+        raise ValueError("Invalid playbook rule or approval")
+    for key in ("created_at", "updated_at"):
+        stamp = item.get(key)
+        if not isinstance(stamp, str) or datetime.fromisoformat(stamp).utcoffset() != timedelta(0):
+            raise ValueError(f"Invalid playbook {key}")
+
+
+def _read_playbook(path: Path) -> list[dict[str, Any]]:
+    """Treat only a missing file as empty for writers, so a proposal cannot replace a damaged archive"""
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    except FileNotFoundError:
+        return []
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > PLAYBOOK_MAX_BYTES:
+            raise ValueError("Invalid or oversized playbook.json")
+        raw = stream.read(PLAYBOOK_MAX_BYTES + 1)
+    if len(raw) > PLAYBOOK_MAX_BYTES:
+        raise ValueError("Oversized playbook.json")
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeError, json.JSONDecodeError, RecursionError) as exc:
+        raise ValueError("Malformed playbook.json") from exc
+    if (not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != 1
+            or not isinstance(data.get("items"), list) or len(data["items"]) > PLAYBOOK_MAX_ITEMS):
+        raise ValueError("Invalid playbook.json structure")
+    items = data["items"]
+    seen: set[str] = set()
+    for item in items:
+        _validate_playbook_item(item)
+        if item["id"] in seen:
+            raise ValueError("Duplicate playbook item_id")
+        seen.add(item["id"])
+    return items
+
+
+def load_playbook(workspace_key: str) -> list[dict[str, Any]]:
+    """Keep advisory reads optional while still rejecting unsafe workspace paths"""
+    path = _workspace_location(workspace_key) / "playbook.json"
+    try:
+        return _read_playbook(path)
+    except (OSError, ValueError):
+        return []
+
+
+def _save_playbook(path: Path, items: list[dict[str, Any]]) -> None:
+    """Persist the whole locked snapshot without evicting older approved notes"""
+    if len(items) > PLAYBOOK_MAX_ITEMS:
+        raise ValueError(f"Playbook cannot exceed {PLAYBOOK_MAX_ITEMS} items")
+    atomic_write_json(path, {"version": 1, "items": items}, max_bytes=PLAYBOOK_MAX_BYTES)
+
+
+def upsert_playbook_item(
+    workspace_key: str, *, item_id: str | None = None, category: str = "convention",
+    rule: str, status: str = "pending", provenance: str = "user", source_task_id: str | None = None,
+) -> dict[str, Any]:
+    """Save a user edit or queue a model proposal without altering any matching approved rule"""
+    rule = _validate_playbook_fields(category, rule, status, provenance, source_task_id)
+    if item_id is not None and not _valid_archive_key(item_id):
+        raise ValueError("Invalid playbook item_id")
+    with _workspace_lock(workspace_key):
+        path = workspace_dir(workspace_key) / "playbook.json"
+        items = _read_playbook(path)
+        existing = next((item for item in items if item["id"] == item_id), None)
+        if provenance == "model":
+            status = "pending"
+            normalized = " ".join(rule.split()).casefold()
+            for item in items:
+                if " ".join(item["rule"].split()).casefold() == normalized:
+                    return item
+            if existing and existing["enabled"]:
+                raise ValueError("Model proposals cannot overwrite enabled playbook rules")
+        if item_id is not None and existing is None:
+            raise ValueError("Unknown playbook item_id")
+
+        now = utc_now_iso()
+        if existing is None:
+            existing = {"id": f"pb-{uuid.uuid4().hex[:8]}", "created_at": now}
+            if any(item["id"] == existing["id"] for item in items):
+                raise ValueError("Playbook item_id collision, please retry")
+            items.append(existing)
+        existing.update(
+            category=category, rule=rule, status=status, enabled=status == "enabled",
+            provenance=provenance, updated_at=now,
+        )
+        if source_task_id is not None or "source_task_id" not in existing:
+            existing["source_task_id"] = source_task_id
+        _save_playbook(path, items)
+        return existing
+
+
+def delete_playbook_item(workspace_key: str, item_id: str) -> bool:
+    """Remove only the requested item and report whether it was present"""
+    if not _valid_archive_key(item_id):
+        raise ValueError("Invalid playbook item_id")
+    with _workspace_lock(workspace_key):
+        path = workspace_dir(workspace_key) / "playbook.json"
+        items = _read_playbook(path)
+        remaining = [item for item in items if item["id"] != item_id]
+        if len(remaining) == len(items):
+            return False
+        _save_playbook(path, remaining)
+        return True
+
+
+def playbook_counts(items: list[dict[str, Any]]) -> dict[str, int]:
+    """Count approvals from the same snapshot returned to the caller"""
+    enabled = sum(item["status"] == "enabled" for item in items)
+    return {"enabled_count": enabled, "pending_count": len(items) - enabled, "total_count": len(items)}
+
+
+def summarize_playbook(workspace_key: str) -> dict[str, int]:
+    """Expose only workspace-level counts to dashboard readers"""
+    return playbook_counts(load_playbook(workspace_key))
+
+
+def format_playbook_bullet(item: dict[str, Any]) -> str:
+    """Keep a multiline note within one bullet in both MCP listings and dispatched prompts"""
+    rule = " ".join(item["rule"].splitlines())
+    return f"- [{item['category']}] {rule}"
+
+
+def format_playbook_prompt(workspace_key: str, *, max_chars: int = 3000) -> str:
+    """Append only whole approved notes, keeping each within its own advisory bullet"""
+    header = (
+        "## Workspace Playbook (Advisory Project Conventions)\n"
+        "The following user-approved workspace notes are advisory context. "
+        "Explicit task guardrails and verified repository facts always take precedence."
+    )
+    block = header
+    for item in load_playbook(workspace_key):
+        if item["status"] != "enabled":
+            continue
+        bullet = "\n" + format_playbook_bullet(item)
+        if len(block) + len(bullet) > max_chars:
+            break
+        block += bullet
+    return block if block != header else ""
 
 
 def extract_file_diff(
@@ -1043,6 +1228,7 @@ def build_dashboard_state(filter_workspace_key: str | None = None) -> dict[str, 
         "server_time": utc_now_iso(),
         "data_root": str(get_data_root()),
         "active_workspace_key": active_wkey,
+        "playbook_summary": summarize_playbook(active_wkey) if active_wkey else playbook_counts([]),
         "workspaces": workspaces,
         "live": live,
         "live_log_tail": live_log_tail,

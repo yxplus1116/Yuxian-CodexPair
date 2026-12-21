@@ -137,6 +137,334 @@ class WorkspaceLockTests(Sandbox):
         self.assertEqual(store.load_tasks(self.key)[0]["events"][0]["kind"], "plan")
 
 
+def _propose_playbook_rules(key, worker):
+    """Race identical proposals and distinct writes against the same workspace"""
+    store.upsert_playbook_item(key, rule="Shared proposal", provenance="model")
+    for index in range(5):
+        store.upsert_playbook_item(key, rule=f"Worker {worker} rule {index}", provenance="model")
+
+
+class PlaybookStoreTests(Sandbox):
+    """Check persistence, approval boundaries and safe reads of untrusted archive contents"""
+
+    def setUp(self):
+        """Use the sandbox workspace for all file and permission checks"""
+        super().setUp()
+        self.path = self.archive / "playbook.json"
+
+    def test_user_crud_and_source_history(self):
+        """A user can revise and activate a proposal without losing its origin or creation time"""
+        self.assertEqual(store.load_playbook(self.key), [])
+        with patch.object(store, "utc_now_iso", return_value="2026-01-01T01:02:03Z"):
+            proposal = store.upsert_playbook_item(
+                self.key, rule=" \x00Run\tchecks\x7f\nbefore\x1b merging\r ", provenance="model",
+                status="enabled", source_task_id="task-1",
+            )
+        self.assertRegex(proposal["id"], r"^pb-[a-f0-9]{8}$")
+        self.assertEqual(proposal["rule"], "Run\tchecks\nbefore merging")
+        self.assertEqual((proposal["provenance"], proposal["status"]), ("model", "pending"))
+        self.assertIs(proposal["enabled"], False)
+        self.assertEqual(store.format_playbook_prompt(self.key), "")
+        with patch.object(store, "utc_now_iso", return_value="2026-01-02T01:02:03Z"):
+            approved = store.upsert_playbook_item(
+                self.key, item_id=proposal["id"], rule="Run tests", category="command", status="enabled",
+            )
+        self.assertEqual(approved, dict(
+            proposal, category="command", rule="Run tests", provenance="user", status="enabled",
+            enabled=True, updated_at="2026-01-02T01:02:03Z",
+        ))
+        self.assertEqual(json.loads(self.path.read_text()), {"version": 1, "items": [approved]})
+        pending = store.upsert_playbook_item(self.key, item_id=approved["id"], rule="Review tests",
+                                             source_task_id="task-2")
+        self.assertEqual((pending["status"], pending["source_task_id"]), ("pending", "task-2"))
+        self.assertIs(pending["enabled"], False)
+        self.assertEqual(store.load_playbook(self.key), [pending])
+        self.assertTrue(store.delete_playbook_item(self.key, pending["id"]))
+        self.assertFalse(store.delete_playbook_item(self.key, pending["id"]))
+        self.assertEqual(store.load_playbook(self.key), [])
+
+    def test_model_cannot_replace_or_downgrade_approved_rules(self):
+        """Duplicate proposals return the original item without changing either approval state"""
+        enabled = store.upsert_playbook_item(self.key, rule="Keep public APIs", status="enabled")
+        pending = store.upsert_playbook_item(self.key, rule="Run tests", provenance="model")
+        before = self.path.read_bytes()
+        for rule, expected in ((" Keep \n public\tAPIs ", enabled), ("Run   tests", pending)):
+            duplicate = store.upsert_playbook_item(
+                self.key, category="boundary", rule=rule, provenance="model", source_task_id="other",
+            )
+            self.assertEqual(duplicate, expected)
+        for status in store.PLAYBOOK_STATUSES:
+            with self.assertRaisesRegex(ValueError, "enabled"):
+                store.upsert_playbook_item(self.key, item_id=enabled["id"], provenance="model",
+                                           rule="Replace user instruction", status=status)
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_invalid_playbook_inputs(self):
+        """Reject invalid fields before creating a playbook or accepting unsafe identifiers"""
+        for invalid in (
+            {"rule": " \n\x01 "}, {"rule": None}, {"rule": 7}, {"rule": "\ud800"},
+            {"rule": "a" * (store.PLAYBOOK_RULE_MAX_CHARS + 1)},
+            {"status": "active"}, {"provenance": "agent"}, {"source_task_id": 1},
+            {"category": "unknown"}, {"item_id": "../redirect"}, {"item_id": ""},
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                store.upsert_playbook_item(self.key, **{"rule": "valid", **invalid})
+        with self.assertRaises(ValueError):
+            store.delete_playbook_item(self.key, "..")
+        with self.assertRaises(ValueError):
+            store.load_playbook("../outside")
+        self.assertFalse(self.path.exists())
+
+    def test_item_limit_does_not_evict_or_prevent_updates(self):
+        """At capacity, edits and duplicate proposals still work without evicting a rule"""
+        for index in range(store.PLAYBOOK_MAX_ITEMS):
+            item = store.upsert_playbook_item(self.key, rule=f"Note {index}")
+        store.upsert_playbook_item(self.key, item_id=item["id"], rule="edited", status="enabled")
+        self.assertEqual(store.upsert_playbook_item(self.key, rule="edited", provenance="model")["id"], item["id"])
+        before = self.path.read_bytes()
+        with self.assertRaisesRegex(ValueError, "items"):
+            store.upsert_playbook_item(self.key, rule="Overflow")
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(len(store.load_playbook(self.key)), store.PLAYBOOK_MAX_ITEMS)
+
+    def test_serialized_utf8_limit_and_oversized_read(self):
+        """Account for JSON formatting and multibyte text at exactly the on-disk byte limit"""
+        rule = "a" * store.PLAYBOOK_RULE_MAX_CHARS
+        item = store.upsert_playbook_item(self.key, rule=rule, source_task_id="")
+        padding = "x" * (store.PLAYBOOK_MAX_BYTES - self.path.stat().st_size)
+        full = store.upsert_playbook_item(self.key, item_id=item["id"], rule=rule, source_task_id=padding)
+        before = self.path.read_bytes()
+        self.assertEqual(len(before), store.PLAYBOOK_MAX_BYTES)
+        self.assertEqual(store.load_playbook(self.key), [full])
+        with self.assertRaisesRegex(ValueError, "bytes"):
+            store.upsert_playbook_item(self.key, item_id=item["id"], rule="测" + rule[1:])
+        self.assertEqual(self.path.read_bytes(), before)
+        self.path.write_bytes(before + b" ")
+        with patch.object(store.json, "loads", side_effect=AssertionError("oversized JSON parsed")):
+            self.assertEqual(store.load_playbook(self.key), [])
+            with self.assertRaises(ValueError):
+                store.upsert_playbook_item(self.key, rule="Cannot replace", provenance="model")
+        self.assertEqual(self.path.read_bytes(), before + b" ")
+
+    def test_malformed_archives_are_never_trusted_or_replaced(self):
+        """Contradictory approval fields, invalid versions and broken JSON fail closed"""
+        item = store.upsert_playbook_item(self.key, rule="Only if valid", status="enabled")
+        invalid_items = [
+            [item, item], [None], [{}], [dict(item, enabled=1)], [dict(item, status="pending")],
+            [dict(item, provenance="model")], [dict(item, created_at="yesterday")], [dict(item, rule="")],
+            [dict(item, rule="\udfff")], [dict(item, id=f"pb-{i:08x}") for i in range(store.PLAYBOOK_MAX_ITEMS + 1)],
+        ]
+        invalid_files = [b"\xff", b"{", b"[]", b'{"version":2,"items":[]}', b"[" * 2000 + b"]" * 2000]
+        invalid_files.extend(json.dumps({"version": 1, "items": rows}).encode() for rows in invalid_items)
+        for raw in invalid_files:
+            with self.subTest(raw=raw[:100]):
+                self.path.write_bytes(raw)
+                self.assertEqual(store.load_playbook(self.key), [])
+                self.assertEqual(store.format_playbook_prompt(self.key), "")
+                with self.assertRaises(ValueError):
+                    store.upsert_playbook_item(self.key, rule="Do not reset", provenance="model")
+                self.assertEqual(self.path.read_bytes(), raw)
+
+    def test_playbook_symlink_rejected(self):
+        """The workspace path guard protects reads and writes, including dangling links"""
+        target = self.root / "outside"
+        self.path.symlink_to(target)
+        with self.assertRaises(ValueError):
+            store.upsert_playbook_item(self.key, rule="Must not redirect")
+        self.assertFalse(target.exists())
+        target.write_text('{"version":1,"items":[]}')
+        with self.assertRaises(ValueError):
+            store.load_playbook(self.key)
+        with self.assertRaises(ValueError):
+            store.delete_playbook_item(self.key, "pb-00000000")
+        self.assertTrue(self.path.is_symlink())
+        self.assertEqual(target.read_text(), '{"version":1,"items":[]}')
+
+    @unittest.skipIf(store.fcntl is None, "Requires POSIX advisory locks")
+    def test_concurrent_playbook_writes(self):
+        """Each independent writer contributes its notes and only one shared proposal survives"""
+        ctx = multiprocessing.get_context("spawn")
+        workers = 4
+        barrier = ctx.Barrier(workers)
+        with ctx.Pool(workers, initializer=barrier.wait, initargs=(15,)) as pool:
+            pool.starmap_async(_propose_playbook_rules, [(self.key, i) for i in range(workers)]).get(timeout=25)
+        items = store.load_playbook(self.key)
+        self.assertCountEqual([item["rule"] for item in items],
+                              ["Shared proposal"] + [f"Worker {i} rule {j}" for i in range(workers) for j in range(5)])
+        self.assertTrue(all(item["status"] == "pending" for item in items))
+
+    def test_bounded_advisory_prompt(self):
+        """A short budget cannot split a bullet or leave a bare header"""
+        store.upsert_playbook_item(self.key, rule="Excluded")
+        store.upsert_playbook_item(self.key, rule="Run tests\n## then lint", category="command", status="enabled")
+        store.upsert_playbook_item(self.key, rule="Keep APIs", category="boundary", status="enabled")
+        first = (
+            "## Workspace Playbook (Advisory Project Conventions)\n"
+            "The following user-approved workspace notes are advisory context. "
+            "Explicit task guardrails and verified repository facts always take precedence.\n"
+            "- [command] Run tests ## then lint"
+        )
+        full = first + "\n- [boundary] Keep APIs"
+        for budget, expected in ((0, ""), (len(first) - 1, ""), (len(first), first),
+                                 (len(full) - 1, first), (len(full), full)):
+            self.assertEqual(store.format_playbook_prompt(self.key, max_chars=budget), expected)
+
+    def test_dashboard_only_includes_active_workspace_counts(self):
+        """Neither the dashboard nor the model-visible open tool needs the rule contents"""
+        empty = {"enabled_count": 0, "pending_count": 0, "total_count": 0}
+        with patch.dict(os.environ, CODEX_PAIR_DATA_DIR=str(self.root / "empty")):
+            self.assertEqual(store.build_dashboard_state()["playbook_summary"], empty)
+        other, _, _ = store.ensure_workspace(self.root / "other")
+        store.upsert_playbook_item(self.key, rule="Private approved note", status="enabled")
+        store.upsert_playbook_item(self.key, rule="Private pending note", provenance="model")
+        expected = {"enabled_count": 1, "pending_count": 1, "total_count": 2}
+        self.assertEqual(store.summarize_playbook(self.key), expected)
+        self.assertEqual(store.build_dashboard_state(other)["playbook_summary"], empty)
+        state = mcp_server._handle_open_codex_pair({"cwd": str(self.cwd)})["structuredContent"]
+        self.assertEqual(state["playbook_summary"], expected)
+        self.assertNotIn("Private approved note", json.dumps(state))
+        self.assertNotIn("Private pending note", json.dumps(state))
+
+
+class PlaybookToolTests(Sandbox):
+    """Exercise the app-only approval path and the restricted model tool independently"""
+
+    def test_playbook_tool_contracts(self):
+        """Only list and propose are advertised to models, with no user approval parameters"""
+        tools = {spec["name"]: spec for spec in mcp_server.TOOLS_SPEC}
+        for name, required in (
+            ("codex_pair_get_playbook", ["workspace_key"]),
+            ("codex_pair_save_playbook_item", ["workspace_key", "category", "rule"]),
+            ("codex_pair_delete_playbook_item", ["workspace_key", "item_id"]),
+        ):
+            self.assertEqual(tools[name]["_meta"], {"ui": {"visibility": ["app"]}})
+            self.assertCountEqual(tools[name]["inputSchema"]["required"], required)
+            self.assertIs(tools[name]["inputSchema"]["additionalProperties"], False)
+        model = tools["codex_pair_playbook"]
+        self.assertNotIn("visibility", model.get("_meta", {}).get("ui", {}))
+        schema = model["inputSchema"]
+        self.assertEqual(schema["required"], ["cwd"])
+        self.assertIs(schema["additionalProperties"], False)
+        fields = schema["properties"]
+        self.assertCountEqual(fields, ["cwd", "action", "category", "rule", "source_task_id"])
+        self.assertEqual(fields["action"]["enum"], ["list", "propose"])
+        self.assertEqual(fields["action"]["default"], "list")
+        self.assertEqual(fields["category"]["enum"], list(store.PLAYBOOK_CATEGORIES))
+
+    def test_propose_approve_list_and_delete(self):
+        """Only a side-pane save makes a pending proposal visible in model listings"""
+        model = mcp_server.TOOL_HANDLERS["codex_pair_playbook"]
+        app = {"workspace_key": self.key}
+        cwd = str(self.cwd)
+        proposal = dict(cwd=cwd, action="propose", rule="Check migrations", category="pitfall", source_task_id="t1")
+        result = model(proposal)
+        self.assertFalse(result["isError"])
+        self.assertIn("pending", result["content"][0]["text"])
+        self.assertIn("side pane", result["content"][0]["text"])
+        item = result["structuredContent"]["item"]
+        self.assertEqual((item["provenance"], item["status"], item["enabled"]), ("model", "pending", False))
+        pending = model({"cwd": cwd})
+        self.assertFalse(pending["isError"])
+        self.assertEqual(pending["structuredContent"]["items"], [])
+        self.assertEqual(pending["structuredContent"]["pending_count"], 1)
+        self.assertIn("1 pending", pending["content"][0]["text"])
+        self.assertNotIn(proposal["rule"], json.dumps(pending))
+        get = mcp_server.TOOL_HANDLERS["codex_pair_get_playbook"](app)
+        self.assertFalse(get["isError"])
+        self.assertEqual(get["structuredContent"], dict(
+            app, items=[item], summary={"enabled_count": 0, "pending_count": 1, "total_count": 1},
+        ))
+        selected = dict(app, item_id=item["id"])
+        saved = mcp_server.TOOL_HANDLERS["codex_pair_save_playbook_item"](
+            dict(selected, category=item["category"], rule=item["rule"]),
+        )
+        self.assertFalse(saved["isError"])
+        approved = saved["structuredContent"]["item"]
+        self.assertEqual((approved["provenance"], approved["status"], approved["enabled"]), ("user", "enabled", True))
+        self.assertEqual(approved["source_task_id"], "t1")
+        self.assertEqual(saved["structuredContent"], dict(
+            app, item=approved, items=[approved], summary={"enabled_count": 1, "pending_count": 0, "total_count": 1},
+        ))
+        duplicate = model(dict(proposal, rule="Check   migrations"))
+        self.assertIn("already enabled", duplicate["content"][0]["text"])
+        self.assertEqual(store.load_playbook(self.key), [approved])
+        model(dict(cwd=cwd, action="propose", rule="Another pending rule"))
+        listed = model(dict(cwd=cwd, action="list"))
+        self.assertEqual(listed["structuredContent"]["items"], [approved])
+        self.assertEqual(listed["structuredContent"]["pending_count"], 1)
+        self.assertIn("[pitfall] Check migrations", listed["content"][0]["text"])
+        self.assertIn("1 pending", listed["content"][0]["text"])
+        self.assertNotIn("Another pending rule", json.dumps(listed))
+        other = model(dict(cwd=str(self.root / "other")))["structuredContent"]
+        self.assertNotEqual(other["workspace_key"], self.key)
+        self.assertEqual((other["items"], other["pending_count"]), ([], 0))
+        delete = mcp_server.TOOL_HANDLERS["codex_pair_delete_playbook_item"]
+        deleted = delete(selected)
+        self.assertFalse(deleted["isError"])
+        remaining, = store.load_playbook(self.key)
+        self.assertEqual(remaining["category"], "convention")
+        self.assertEqual(deleted["structuredContent"], dict(
+            app, deleted=True, items=[remaining], summary={"enabled_count": 0, "pending_count": 1, "total_count": 1},
+        ))
+        self.assertFalse(delete(selected)["structuredContent"]["deleted"])
+
+    def test_app_status_controls(self):
+        """Both the UI toggle and explicit status can control user-owned notes"""
+        save = mcp_server.TOOL_HANDLERS["codex_pair_save_playbook_item"]
+        args = dict(workspace_key=self.key, category="command", rule="Run lint", source_task_id="t2")
+        for control, expected in (({"enabled": False}, "pending"), ({"status": "enabled"}, "enabled"),
+                                  ({"status": "pending"}, "pending"), ({"enabled": True}, "enabled")):
+            result = save(dict(args, **control))
+            self.assertFalse(result["isError"])
+            item = result["structuredContent"]["item"]
+            self.assertEqual(item["status"], expected)
+            self.assertIs(item["enabled"], expected == "enabled")
+            self.assertEqual(item["source_task_id"], "t2")
+            args["item_id"] = item["id"]
+        self.assertEqual(store.load_playbook(self.key), [item])
+
+    def test_invalid_playbook_rpc_never_changes_approvals_or_stops_loop(self):
+        """Send invalid calls over actual stdio, followed by a valid read in the same process"""
+        approved = store.upsert_playbook_item(self.key, rule="Keep this", status="enabled")
+        model = "codex_pair_playbook"
+        save = "codex_pair_save_playbook_item"
+        delete = "codex_pair_delete_playbook_item"
+        proposal = dict(cwd=str(self.cwd), action="propose", rule="Replace this")
+        edit = dict(workspace_key=self.key, category="boundary", item_id=approved["id"], rule="Replace this")
+        invalid = [
+            (model, {}), (model, {"cwd": " "}), (model, dict(cwd=str(self.cwd), action="propose")),
+            (model, dict(proposal, rule="\x00 \n")), (model, dict(proposal, category="other")),
+            (model, dict(proposal, source_task_id=1)), (model, dict(proposal, action="delete")),
+            (model, dict(proposal, action="enable")), (model, dict(proposal, enabled=True)),
+            (model, dict(proposal, status="enabled")), (model, dict(proposal, provenance="user")),
+            (model, dict(proposal, item_id=approved["id"])), (model, dict(proposal, workspace_key=self.key)),
+            ("codex_pair_get_playbook", {"workspace_key": "../bad"}),
+            ("codex_pair_get_playbook", {"workspace_key": "unregistered"}),
+            (save, dict(edit, rule=" ")), (save, dict(edit, rule="x" * (store.PLAYBOOK_RULE_MAX_CHARS + 1))),
+            (save, dict(edit, category="other")), (save, dict(edit, status="ok")),
+            (save, dict(edit, enabled="false")), (save, dict(edit, provenance="model")),
+            (save, dict(edit, workspace_key="..")), (delete, dict(workspace_key=self.key, item_id="../bad")),
+            (delete, dict(workspace_key="", item_id=approved["id"])),
+        ]
+        calls = invalid + [(model, {"cwd": str(self.cwd)})]
+        wire = "".join(json.dumps(dict(jsonrpc="2.0", id=i, method="tools/call",
+                                       params=dict(name=name, arguments=args))) + "\n"
+                       for i, (name, args) in enumerate(calls))
+        proc = subprocess.run([sys.executable, SERVER / "mcp_server.py"], input=wire, capture_output=True,
+                              text=True, check=True, timeout=20)
+        responses = [json.loads(line) for line in proc.stdout.splitlines()]
+        self.assertEqual([response["id"] for response in responses], list(range(len(calls))))
+        for response, (name, args) in zip(responses, invalid):
+            with self.subTest(name=name, args=args):
+                result = response["result"]
+                self.assertIs(result["isError"], True)
+                self.assertTrue(result["content"][0]["text"])
+                self.assertEqual(result["content"][0]["text"], result["structuredContent"]["error"])
+        self.assertFalse(responses[-1]["result"]["isError"])
+        self.assertEqual(responses[-1]["result"]["structuredContent"]["items"], [approved])
+        self.assertEqual(store.load_playbook(self.key), [approved])
+
+
 class OutputSchemaTests(unittest.TestCase):
     """Keep the built-in contracts compatible with strict Structured Outputs"""
 
@@ -200,6 +528,57 @@ sys.exit(int(os.environ.get("CLI_EXIT", 0)))
             record = json.loads(summary.read_text())
         request = json.loads((self.root / (record["run_id"] + ".last.md.request")).read_text())
         return record, request, proc.stdout
+
+    def test_playbook_appended_to_stdin_only(self):
+        """The real child receives approved context while task titles and dashboard previews retain the brief"""
+        store.upsert_playbook_item(self.key, rule="Pending approval only", provenance="model", status="enabled")
+        store.upsert_playbook_item(self.key, rule="Respect the API boundary", category="boundary", status="enabled")
+        block = store.format_playbook_prompt(self.key)
+        self.assertIn("- [boundary] Respect the API boundary", block)
+        self.assertNotIn("Pending approval only", block)
+        for args in (("run",), ("resume", "--session", "existing"), ("consult",),
+                     ("consult", "--session", "existing")):
+            with self.subTest(args=args):
+                title = f"Original {args[0]} title"
+                brief = f"# {title}\n\nPreserve this exact brief.\n第二行"
+                record, request, _ = self.dispatch(*args, "--prompt", brief)
+                self.assertFalse(request["devnull"])
+                self.assertEqual(request["prompt"], brief + "\n\n" + block)
+                self.assertEqual(Path(record["prompt_file"]).read_text(), brief + "\n")
+                state = store.build_dashboard_state(self.key)
+                self.assertEqual(state["active_task"]["title"], title)
+                self.assertNotIn("Respect the API boundary", json.dumps(state))
+                self.assertNotIn("Pending approval only", json.dumps(state))
+
+    def test_playbook_no_enabled_rules_and_opt_out_preserve_input(self):
+        """Absent notes, pending-only notes and per-dispatch opt-out leave the prompt byte-for-byte intact"""
+        brief = "Test π\n\n  keep\tspacing\n末行"
+        _, empty, _ = self.dispatch("run", "--prompt-stdin", stdin=brief)
+        self.assertEqual(empty["prompt"].encode(), brief.encode())
+        store.upsert_playbook_item(self.key, rule="Still pending", provenance="model")
+        _, pending, _ = self.dispatch("run", "--prompt-stdin", stdin=brief)
+        self.assertEqual(pending["prompt"].encode(), brief.encode())
+        store.upsert_playbook_item(self.key, rule="Skip this", status="enabled")
+        for args in (("run",), ("resume", "--session", "existing"), ("consult",), ("review",)):
+            with self.subTest(args=args):
+                _, request, _ = self.dispatch(*args, "--no-playbook", "--prompt-stdin", stdin=brief)
+                self.assertEqual(request["prompt"].encode(), brief.encode())
+                self.assertNotIn("--no-playbook", request["argv"])
+
+    def test_playbook_review_scope_and_custom_prompt(self):
+        """A native review keeps DEVNULL even with enabled rules, while explicit instructions use stdin"""
+        store.upsert_playbook_item(self.key, rule="Review API changes", status="enabled")
+        record, native, _ = self.dispatch("review", "--base", "main", stdin="unused input")
+        self.assertTrue(native["devnull"])
+        self.assertEqual(native["prompt"], "")
+        self.assertNotIn("-", native["argv"])
+        self.assertIn("--base", native["argv"])
+        self.assertNotIn("Review API changes", Path(record["prompt_file"]).read_text())
+        _, custom, _ = self.dispatch("review", "--base", "main", "--prompt", "Focus on tests")
+        self.assertFalse(custom["devnull"])
+        self.assertNotIn("--base", custom["argv"])
+        self.assertEqual(custom["prompt"], "Review scope: Review changes against the base branch 'main'.\n\n"
+                         "Focus on tests\n\n" + store.format_playbook_prompt(self.key))
 
     @unittest.skipIf(store.fcntl is None, "Requires POSIX advisory locks")
     def test_concurrent_bridge_rounds(self):

@@ -607,6 +607,7 @@ def _run_codex_process(
     task_id: str | None,
     task_title: str | None,
     milestone: str | None,
+    no_playbook: bool = False,
     collab_mode: str | None = None,
     effort: str | None = None,
     model: str | None = None,
@@ -635,8 +636,14 @@ def _run_codex_process(
     prompt_file.write_text(prompt + "\n", encoding="utf-8")
 
     final_cmd = [*cmd, "-o", str(last_message_file)]
+    stdin_prompt = None
     if prompt_on_stdin:
         final_cmd.append("-")
+        # Keep the original brief in the dashboard, archive and implicit task title
+        stdin_prompt = prompt
+        playbook_block = "" if no_playbook else pair_store.format_playbook_prompt(wkey)
+        if playbook_block:
+            stdin_prompt += "\n\n" + playbook_block
 
     first_line = next((ln.strip().lstrip("# ").strip() for ln in prompt.splitlines() if ln.strip()), "")[:100]
 
@@ -706,7 +713,7 @@ def _run_codex_process(
 
     exit_code = 1
     try:
-        exit_code = _stream_cli(final_cmd, cwd, prompt if prompt_on_stdin else None, log_file, output,
+        exit_code = _stream_cli(final_cmd, cwd, stdin_prompt, log_file, output,
                                 lambda hint: _publish_live(True, hint))
     finally:
         duration_sec = round(time.monotonic() - t0, 1)
@@ -896,6 +903,7 @@ def cmd_dispatch(args: argparse.Namespace) -> int:
         cmd=cmd,
         prompt=prompt,
         prompt_on_stdin=not review_flags,
+        no_playbook=args.no_playbook,
         sandbox=sandbox,
         task_id=args.task_id or task.get("task_id"),
         start_new_task=bool(target_session and not args.task_id and not task),
@@ -931,6 +939,7 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--prompt", help="Prompt text (use '-' for stdin)")
         p.add_argument("--prompt-file", help="Path to UTF-8 file containing the task brief")
         p.add_argument("--prompt-stdin", action="store_true", help="Read prompt from stdin")
+        p.add_argument("--no-playbook", action="store_true", help="Skip approved workspace notes for this dispatch")
         p.add_argument("--task-id", help="Optional existing Codex Pair task ID to attach this run to")
         p.add_argument("--title", help="Optional human-readable task title")
         p.add_argument("--milestone", help="Optional milestone label")
