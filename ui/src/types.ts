@@ -1,14 +1,20 @@
 import { z } from "zod";
 
 /** 服务端可记录的流程阶段和参与者，空闲状态也用于实时重置 */
-const phase = z.enum(["planning", "awaiting_approval", "codex_coding", "reviewing", "codex_fixing", "done", "blocked", "idle"]).catch("idle");
+const phase = z.enum([
+  "planning", "consulting", "awaiting_approval", "codex_coding", "clarifying", "reviewing",
+  "cross_reviewing", "codex_fixing", "done", "blocked", "idle",
+]).catch("idle");
+const collabMode = z.enum(["standard", "council", "review"]).catch("standard");
 const actor = z.enum(["antigravity", "codex", "user", "idle", "system"]).catch("system");
 export type Phase = z.infer<typeof phase>;
+/** 任务级协作模式，独立于单次运行的命令 */
+export type CollabMode = z.infer<typeof collabMode>;
 
 /** 旧归档缺省或置空的展示文本不影响其余记录的解析 */
 const optionalText = z.string().nullish().transform(value => value ?? "");
 
-/** 仅终端计量的轮次没有输入、输出和缓存明细 */
+/** 新版终端可直接提供逐轮明细，旧记录可能只有计费总量 */
 const count = z.number().int().nonnegative();
 const tokenUsage = z.object({
   source: z.enum(["stdout", "rollout", "rollout+stdout"]).optional(),
@@ -92,10 +98,11 @@ const runFields = {
   last_message_file: z.string().nullish(),
 };
 
-/** 仅详情接口补充 Markdown 预览，日志始终按需读取 */
+/** 详情接口补充原文预览，结构化摘要可在实时事件中独立存在 */
 const eventSchema = z.object({
   ...runFields,
   phase: phase.optional(),
+  round_num: count.optional(),
   event_id: z.string(),
   timestamp: z.string(),
   actor,
@@ -115,6 +122,11 @@ const eventSchema = z.object({
   prompt_truncated: z.boolean().optional(),
   last_message_preview: z.string().nullish(),
   last_message_truncated: z.boolean().optional(),
+  structured_status: z.string().nullish(),
+  structured_result: z.record(z.unknown()).nullish(),
+  result_file: z.string().nullish(),
+  result_preview: z.string().nullish(),
+  result_truncated: z.boolean().optional(),
 });
 export interface TimelineEvent extends z.infer<typeof eventSchema> {}
 
@@ -136,6 +148,7 @@ const taskBase = z.object({
   cwd: z.string(),
   title: z.string(),
   track: z.enum(["track_a", "track_b"]),
+  collab_mode: collabMode.optional(),
   phase,
   active_actor: actor,
   milestone: optionalText,
@@ -170,9 +183,10 @@ const cardSchema = taskBase.extend({
 });
 export interface TaskCard extends z.infer<typeof cardSchema> {}
 
-/** 尚无实时文件时 live 为一个空对象 */
-const liveSchema = z.object({
+/** 单轮快照和最近一次实时更新共用字段，避免递归包含其他运行 */
+const liveRun = z.object({
   ...runFields,
+  round_num: count.optional(),
   workspace_key: z.string().optional(),
   task_id: z.string().optional(),
   updated_at: z.string().optional(),
@@ -184,6 +198,10 @@ const liveSchema = z.object({
   elapsed_sec: z.number().optional(),
   last_action: optionalText,
   stale_process_exited: z.boolean().optional(),
+});
+/** 旧版只有最近一次更新，尚无实时文件时 live 可以为空对象 */
+const liveSchema = liveRun.extend({
+  active_runs: z.array(liveRun).optional(),
 });
 export interface LiveStatus extends z.infer<typeof liveSchema> {}
 

@@ -141,11 +141,12 @@ function Inspector({ state, revision }: { state: DashboardState; revision: numbe
 /** 新任务切换时重置查看器，轮询同一任务时保持页签和抽屉 */
 export function LiveView(props: StageProps & { revision: number }): JSX.Element {
   const { active_task: task, live, active_workspace_key: workspace } = props.state;
-  if (!task && !live.running) return <Onboarding />;
+  if (!task && !live.running && !live.active_runs?.some(run => run.running)) return <Onboarding />;
   // 任务被归档轮换移除时，服务端可能回退到同一工作区的其他记录
   let state = props.state;
   if (live.task_id && task && task.task_id !== live.task_id) {
-    state = live.running ? { ...state, active_task: null } : { ...state, live: { last_action: "" } };
+    state = live.running ? { ...state, active_task: null }
+      : { ...state, live: { last_action: "", active_runs: live.active_runs } };
   }
   return <>
     <CollaborationStage {...props} state={state} />

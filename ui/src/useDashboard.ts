@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { applyTheme, getState, host, readResult } from "./mcp";
-import { dashboardSchema, type DashboardState, type Workspace } from "./types";
+import { dashboardSchema, type DashboardState, type LiveStatus, type Workspace } from "./types";
 import type { Notify } from "./components/Feedback";
 
 /** 当前筛选和最近一次有效快照，手动刷新同时更新历史详情 */
@@ -15,8 +15,9 @@ interface Dashboard {
   refresh: () => void;
 }
 
-/** 运行时跟随日志，空闲时降低桥接器的文件读取频率 */
-function schedulePoll(poll: () => void, running?: boolean): number {
+/** 最近一次更新可能是并行任务之一退出，全部结束后再降低轮询频率 */
+function schedulePoll(poll: () => void, live?: LiveStatus): number {
+  const running = live?.running || live?.active_runs?.some(run => run.running);
   return window.setTimeout(poll, running ? 1500 : 5000);
 }
 
@@ -53,7 +54,7 @@ export function useDashboard(notify: Notify): Dashboard {
     } finally {
       if (request.current === id) {
         setRefreshing(false);
-        timer.current = schedulePoll(poll, latest.current?.live.running);
+        timer.current = schedulePoll(poll, latest.current?.live);
       }
     }
   }, [notify]);
@@ -82,7 +83,7 @@ export function useDashboard(notify: Notify): Dashboard {
         window.clearTimeout(timer.current);
         latest.current = next;
         setState(next);
-        timer.current = schedulePoll(poll, next.live.running);
+        timer.current = schedulePoll(poll, next.live);
       } catch {
         setError("未能读取宿主推送的任务，请刷新重试");
       } finally {

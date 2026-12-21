@@ -362,6 +362,7 @@ button[aria-pressed] { transition-property: box-shadow, border-color; }
 .event-meta .lucide, .session .lucide { width: 12px; height: 12px; }
 .event-meta .mode, .session { border: 1px solid var(--border); padding: 0 6px; background: transparent; }
 .event-meta .mode { letter-spacing: .035em; font-weight: 600; }
+.event-meta .badge { display: block; line-height: 22px; padding-block: 0; overflow: hidden; text-overflow: ellipsis; }
 .event-meta .round-model { max-width: 100%; }
 .round-model b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; }
 .outcome { padding: 0 6px; font-weight: 500; color: var(--accent-text); background: var(--tint); }
@@ -425,8 +426,8 @@ body:has(.modal-shade[data-state="closing"]) #root { pointer-events: none; }
 .modal-meta .row { gap: 5px; }
 .modal-meta [data-tone] { color: var(--ink); font-weight: 500; }
 .modal-meta .lucide { width: 14px; height: 14px; }
-.artifact-tabs { display: flex; gap: 18px; padding-inline: 20px; border-bottom: 1px solid var(--border); }
-.artifact-tabs button { min-height: 40px; font-size: 13px; font-weight: 500; color: var(--text); border-radius: 0; }
+.artifact-tabs { display: flex; gap: 18px; padding-inline: 20px; border-bottom: 1px solid var(--border); overflow-x: auto; }
+.artifact-tabs button { min-width: max-content; min-height: 40px; font-size: 13px; font-weight: 500; color: var(--text); border-radius: 0; }
 .artifact-tabs button:hover { color: var(--ink); }
 .artifact-tabs button[aria-selected="true"] { color: var(--blue); box-shadow: inset 0 -2px var(--blue); }
 .artifact-tabs button:focus-visible, .modal-body:focus-visible { outline-offset: -2px; }
@@ -437,6 +438,9 @@ body:has(.modal-shade[data-state="closing"]) #root { pointer-events: none; }
   background: var(--canvas); position: sticky; top: 0;
 }
 .artifact-tools button { min-height: 28px; }
+.artifact:has(.result-json) { display: flex; flex-direction: column; height: 100%; }
+.result-json { flex: 1; overflow: auto; padding: var(--pad); font-size: 13px; line-height: 1.65; tab-size: 2; }
+.result-json:focus-visible { outline-offset: -2px; }
 .artifact .terminal { display: flex; flex-direction: column; height: 100%; }
 .artifact:has(.terminal) { height: 100%; }
 .artifact .log-body { flex: 1; min-height: 0; max-height: none; }
@@ -451,9 +455,11 @@ body:has(.modal-shade[data-state="closing"]) #root { pointer-events: none; }
   .modal-title { padding: 12px 12px 6px; gap: 5px 8px; }
   .modal-title h2 { font-size: 15px; }
   .modal-meta { gap: 3px 9px; }
+}
+@media (max-width: 620px) {
   .artifact-tabs { gap: 0; padding-inline: 4px; }
   .artifact-tabs button { flex: auto; font-size: 12px; min-height: 38px; }
-  .artifact-tabs .lucide { display: none; }
+  .artifact-tabs :is(.lucide, .tab-suffix) { display: none; }
 }
 /* 任务身份与阶段 */
 .task-head { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; padding: 12px var(--pad); gap: 5px 12px; }

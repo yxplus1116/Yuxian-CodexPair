@@ -1,25 +1,53 @@
-import type { Phase, TokenUsage } from "../types";
+import type { CollabMode, Phase, TokenUsage } from "../types";
 
 /** 同一语义色用于徽标、节点及时间轴 */
 export type Tone = "blue" | "green" | "amber" | "red" | "neutral";
 
-/** 阶段名称与语义色用于任务头部，方向表示协作交接 */
-interface PhaseMeta {
+/** 阶段和结构化结果共用的文字与语义色 */
+interface StatusMeta {
   label: string;
   tone: Tone;
+}
+
+/** 阶段方向表示协作交接 */
+interface PhaseMeta extends StatusMeta {
   direction: "forward" | "reverse" | "still";
 }
 
 export const phases: Record<Phase, PhaseMeta> = {
   planning: { label: "需求分析中", tone: "blue", direction: "forward" },
+  consulting: { label: "方案共议中", tone: "green", direction: "forward" },
   awaiting_approval: { label: "待确认方案", tone: "amber", direction: "still" },
   codex_coding: { label: "Codex 编码中", tone: "green", direction: "forward" },
+  clarifying: { label: "主动协商中", tone: "amber", direction: "reverse" },
   reviewing: { label: "独立审查中", tone: "blue", direction: "reverse" },
+  cross_reviewing: { label: "反向审查中", tone: "green", direction: "forward" },
   codex_fixing: { label: "Codex 修复中", tone: "green", direction: "forward" },
   done: { label: "已验收交付", tone: "green", direction: "still" },
   blocked: { label: "已阻塞", tone: "red", direction: "still" },
   idle: { label: "就绪", tone: "neutral", direction: "still" },
 };
+
+/** 协作模式与任务规模分别展示 */
+export const collabModes: Record<CollabMode, string> = {
+  standard: "标准协作", council: "双模型会诊", review: "反向审查",
+};
+
+const structuredStatuses = new Map<string, StatusMeta>([
+  ["agree", { label: "同意方案", tone: "green" }],
+  ["agree_with_changes", { label: "建议调整", tone: "amber" }],
+  ["challenge", { label: "提出异议", tone: "red" }],
+  ["completed", { label: "已完成", tone: "green" }],
+  ["need_clarification", { label: "待澄清", tone: "amber" }],
+  ["proposal_deviation", { label: "方案偏差", tone: "amber" }],
+  ["need_external_help", { label: "请求协助", tone: "blue" }],
+  ["blocked", { label: "受阻", tone: "red" }],
+]);
+
+/** 未知的自定义契约状态保留原文，避免误报成功或失败 */
+export function structuredStatusMeta(status: string): StatusMeta {
+  return structuredStatuses.get(status) ?? { label: status, tone: "neutral" };
+}
 
 /** 时间分量至少两位 */
 const pad = (value: number): string => String(value).padStart(2, "0");

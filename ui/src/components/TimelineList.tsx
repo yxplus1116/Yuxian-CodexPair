@@ -6,7 +6,7 @@ import { EventActions } from "./ArtifactModal";
 import { timelineActor } from "./timelineActors";
 import type { TaskRecord, TimelineEvent } from "../types";
 import { reducedMotion } from "../useOverlay";
-import { fmtDuration, fmtShortTime, fmtTokens, formatDurationInText, usageTitle } from "../utils/format";
+import { fmtDuration, fmtShortTime, fmtTokens, formatDurationInText, structuredStatusMeta, usageTitle } from "../utils/format";
 import { TimelineOverviewTrigger } from "./TimelineOverview";
 import { EventDetail } from "./EventDetail";
 import { SessionButton } from "./Feedback";
@@ -14,17 +14,21 @@ import { SessionButton } from "./Feedback";
 /** 轮次元数据保持单行高度，只有确实提供计量或退出码时才显示相应字段 */
 function EventMeta({ event }: { event: TimelineEvent }): JSX.Element {
   const usage = event.token_usage;
+  const status = event.structured_status?.trim();
+  const result = status && structuredStatusMeta(status);
   const success = event.exit_code === 0;
   const Result = success ? CheckCircle2 : AlertCircle;
   const model = [event.model, event.effort].filter(Boolean).join(" · ");
   return <div className="wrap event-meta">
     {event.mode && <span className="mode">{event.mode.toUpperCase()}</span>}
+    {result && <span className="badge" data-tone={result.tone} title={status}>{result.label}</span>}
     {event.duration_sec != null && <span><Clock3 strokeWidth={1.75} />{fmtDuration(event.duration_sec)}</span>}
     {usage?.billable_tokens != null && <span title={usageTitle(usage)}>
       <Coins strokeWidth={1.75} />{fmtTokens(usage.billable_tokens)} tok
     </span>}
     {model && <span className="round-model" title={model}><Cpu strokeWidth={1.75} /><b>{model}</b></span>}
-    {event.exit_code != null && <span className="outcome" data-tone={success ? "green" : "red"}>
+    {/* 成功退出也可能在等待澄清，非零退出时仍展示进程错误 */}
+    {event.exit_code != null && (!success || !result) && <span className="outcome" data-tone={success ? "green" : "red"}>
       <Result strokeWidth={1.75} />{success ? "成功" : `失败 (exit ${event.exit_code})`}
     </span>}
     {event.session_id && <SessionButton id={event.session_id} />}
