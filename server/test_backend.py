@@ -1,6 +1,7 @@
 """Isolated regression tests for the Codex Pair bridge and dashboard."""
 
 import json
+import multiprocessing
 import os
 import sqlite3
 import subprocess
@@ -81,6 +82,58 @@ class Sandbox(unittest.TestCase):
         subprocess.run([sys.executable, BRIDGE, *args, "--cwd", self.cwd, "--prompt", "test"],
                        env=dict(os.environ, CODEX_BIN=str(fake)), capture_output=True, check=True)
         return store.load_tasks(self.key)[0]
+
+
+def _append_events(cwd, barrier, worker, count):
+    """Start independent writers together so they contend for the same task archive"""
+    barrier.wait(timeout=15)
+    for index in range(count):
+        store.upsert_task_event(cwd=cwd, task_id="shared", event={
+            "kind": "review", "detail": f"{worker}-{index}",
+        })
+
+
+class WorkspaceLockTests(Sandbox):
+    """Exercise archive updates across real processes and on systems without flock"""
+
+    @unittest.skipIf(store.fcntl is None, "Requires POSIX advisory locks")
+    def test_concurrent_task_events(self):
+        """Every dispatched event must arrive exactly once, including concurrent task creation"""
+        ctx = multiprocessing.get_context("spawn")
+        workers, count = 4, 12
+        barrier = ctx.Barrier(workers)
+        processes = [ctx.Process(target=_append_events, args=(self.cwd, barrier, i, count))
+                     for i in range(workers)]
+        try:
+            for process in processes:
+                process.start()
+            for process in processes:
+                process.join(timeout=25)
+                self.assertEqual(process.exitcode, 0)
+        finally:
+            for process in processes:
+                if process.is_alive():
+                    process.kill()
+                    process.join()
+        task, = store.load_tasks(self.key)
+        self.assertEqual(task["task_id"], "shared")
+        self.assertCountEqual([event["detail"] for event in task["events"]],
+                              [f"{i}-{j}" for i in range(workers) for j in range(count)])
+
+    def test_lock_symlink_rejected(self):
+        """Never lock a redirected file, even if its target is missing"""
+        outside = self.root / "outside"
+        (self.archive / ".lock").symlink_to(outside)
+        with self.assertRaises(ValueError):
+            store.upsert_task_event(cwd=self.cwd, event={"kind": "plan"})
+        self.assertFalse(outside.exists())
+        self.assertFalse((self.archive / "tasks.json").exists())
+
+    def test_no_fcntl_fallback(self):
+        """Single-process writes stay available without POSIX file locks"""
+        with patch.object(store, "fcntl", None):
+            store.upsert_task_event(cwd=self.cwd, event={"kind": "plan"})
+        self.assertEqual(store.load_tasks(self.key)[0]["events"][0]["kind"], "plan")
 
 
 class OutputTests(Sandbox):
@@ -201,6 +254,177 @@ class OpenPairTests(Sandbox):
         self.assertEqual(task["events"][-1]["kind"], "plan")
         self.assertEqual(task["events"][-1]["actor"], "antigravity")
 
+    def test_collaboration_schema_and_updates(self):
+        """The advertised stages and modes must survive both full and mode-only tool calls"""
+        spec = next(tool for tool in mcp_server.TOOLS_SPEC if tool["name"] == "open_codex_pair")
+        props = spec["inputSchema"]["properties"]
+        self.assertEqual(props["phase"]["enum"], [
+            "planning", "consulting", "awaiting_approval", "codex_coding", "clarifying",
+            "reviewing", "cross_reviewing", "codex_fixing", "done", "blocked",
+        ])
+        self.assertEqual(props["event_kind"]["enum"], [
+            "plan", "consult", "approval", "dispatch", "clarify", "review", "cross_review",
+            "review_fix", "completed", "blocked",
+        ])
+        self.assertEqual(props["collab_mode"]["enum"], ["standard", "council", "review"])
+        open_pair = mcp_server.TOOL_HANDLERS["open_codex_pair"]
+        args = {"cwd": str(self.cwd), "task_id": "debate"}
+        open_pair(dict(args, collab_mode="council"))
+        for phase, kind, actor in (("consulting", "consult", "antigravity"), ("clarifying", "clarify", "codex"),
+                                   ("cross_reviewing", "cross_review", "codex")):
+            result = open_pair(dict(args, phase=phase, event_kind=kind, active_actor=actor))
+            state = result["structuredContent"]
+            task = state["active_task"]
+            event = task["events"][-1]
+            self.assertEqual((task["phase"], state["live"]["phase"]), (phase, phase))
+            self.assertEqual((event["kind"], event["actor"]), (kind, actor))
+            self.assertEqual((task["collab_mode"], state["history"][0]["collab_mode"]), ("council", "council"))
+        state = open_pair(dict(args, collab_mode="review"))["structuredContent"]
+        self.assertEqual(state["active_task"]["collab_mode"], "review")
+        self.assertEqual(state["history"][0]["event_count"], 3)
+        self.assertEqual(store.load_tasks(self.key)[0]["collab_mode"], "review")
+        task = open_pair(dict(args, active_actor="codex", event_kind="approval"))["structuredContent"]["active_task"]
+        self.assertEqual(task["events"][-1]["actor"], "user")
+
+    def test_structured_result_previews_and_archive_boundary(self):
+        """Preserve structured results and preview only files inside the archive, without storing previews"""
+        result = self.log.with_suffix(".result.json")
+        result.write_text("prefix" + "审" * 16000)
+        prompt = self.log.with_suffix(".prompt.md")
+        prompt.write_text("brief")
+        last = self.log.with_suffix(".last.md")
+        last.write_text("report")
+        outside = self.root / "outside.json"
+        outside.write_text("private")
+        link = self.log.with_suffix(".link.json")
+        link.symlink_to(outside)
+        fields = {"structured_status": "clarify", "structured_result": {"questions": ["scope?"]},
+                  "result_file": str(result)}
+        task = store.upsert_task_event(cwd=self.cwd, event={
+            "kind": "codex_done", "prompt_file": str(prompt), "last_message_file": str(last), **fields,
+        })
+        for path in (last, outside, link):
+            store.upsert_task_event(cwd=self.cwd, event={"kind": "clarify", "result_file": str(path)})
+        response = mcp_server.TOOL_HANDLERS["codex_pair_get_task_detail"]({
+            "workspace_key": self.key, "task_id": task["task_id"],
+        })
+        self.assertFalse(response["isError"])
+        run, short, denied, redirected = response["structuredContent"]["task"]["events"]
+        self.assertEqual({key: run[key] for key in fields}, fields)
+        self.assertEqual((run["prompt_preview"], run["last_message_preview"]), ("brief", "report"))
+        self.assertEqual((run["result_preview"], run["result_truncated"]), ("审" * 16000, True))
+        self.assertEqual((short["result_preview"], short["result_truncated"]), ("report", False))
+        for event in (denied, redirected):
+            self.assertNotIn("result_preview", event)
+            self.assertNotIn("result_truncated", event)
+        self.assertNotIn("result_preview", store.load_tasks(self.key)[0]["events"][0])
+
+
+class LiveRunTests(Sandbox):
+    """Keep concurrent progress independent of the single legacy dashboard snapshot"""
+
+    def test_legacy_status_without_run_id(self):
+        """A legacy status remains a single file and dead-process repair stays in memory"""
+        path = self.archive / "live.json"
+        payload = {"running": True, "pid": 123, "active_actor": "codex"}
+        now = "2026-12-19T02:00:00Z"
+        with patch.object(store, "utc_now_iso", return_value=now):
+            store.write_live_status(self.key, payload)
+        saved = dict(payload, workspace_key=self.key, updated_at=now)
+        with patch.object(store, "is_pid_alive", return_value=False):
+            self.assertEqual(store.read_live_status(self.key),
+                             dict(saved, running=False, active_actor="idle", stale_process_exited=True))
+        self.assertEqual(json.loads(path.read_text()), saved)
+        self.assertFalse((self.archive / "live_runs").exists())
+
+    def test_run_order_updates_and_legacy_status(self):
+        """Sort by start and update time, replace heartbeats, and finish only the named run"""
+        live_file = self.archive / "live.json"
+        runs = self.archive / "live_runs"
+        for run_id, start, second in (("a", 2, 3), ("b", 2, 1), ("C.1_-", 1, 5)):
+            payload = {"run_id": run_id, "running": True, "started_epoch": start, "pid": os.getpid()}
+            now = f"2026-12-19T02:00:0{second}Z"
+            with patch.object(store, "utc_now_iso", return_value=now):
+                store.write_live_status(self.key, payload)
+            expected = dict(payload, workspace_key=self.key, updated_at=now)
+            self.assertEqual(json.loads(live_file.read_text()), expected)
+            self.assertEqual(json.loads((runs / f"{run_id}.json").read_text()), expected)
+        self.assertEqual([r["run_id"] for r in store.read_live_runs(self.key)], ["C.1_-", "b", "a"])
+        store.write_live_status(self.key, {"run_id": "a", "running": True, "started_epoch": 3})
+        store.write_live_status(self.key, {"run_id": "b", "running": False})
+        self.assertFalse((runs / "b.json").exists())
+        live = store.read_live_status(self.key)
+        self.assertFalse(live["running"])
+        self.assertTrue(store.list_workspaces()[0]["running"])
+        self.assertEqual([(r["run_id"], r["started_epoch"]) for r in live["active_runs"]], [("C.1_-", 1), ("a", 3)])
+
+        store.write_live_status(self.key, {"running": False, "phase": "reviewing"})
+        self.assertNotIn("active_runs", json.loads(live_file.read_text()))
+        self.assertEqual(store.read_live_status(self.key)["active_runs"], live["active_runs"])
+        for run_id in ("a", "C.1_-", "missing"):
+            store.write_live_status(self.key, {"run_id": run_id})
+        self.assertNotIn("active_runs", store.read_live_status(self.key))
+        self.assertFalse(store.list_workspaces()[0]["running"])
+
+    def test_stale_and_malformed_snapshots(self):
+        """One crashed process or malformed file cannot hide other active runs"""
+        runs = self.archive / "live_runs"
+        store.write_live_status(self.key, {"run_id": "alive", "running": True})
+        store.write_live_status(self.key, {"run_id": "dead", "running": True, "pid": 123, "active_actor": "codex"})
+        (runs / "stopped.json").write_text('{"running": false}')
+        (runs / "broken.json").write_text("{")
+        (runs / "list.json").write_text("[]")
+        (runs / "bad.json").write_text('{"run_id":"bad","running":true,"started_epoch":[]}')
+        with patch.object(store, "is_pid_alive", return_value=False):
+            live = store.read_live_status(self.key)
+        self.assertEqual((live["running"], live["stale_process_exited"], live["active_actor"]), (False, True, "idle"))
+        self.assertEqual([r["run_id"] for r in live["active_runs"]], ["alive"])
+        self.assertFalse((runs / "dead.json").exists())
+        self.assertFalse((runs / "stopped.json").exists())
+        (self.archive / "live.json").write_text("[]")
+        self.assertEqual(store.read_live_status(self.key), {"active_runs": live["active_runs"]})
+
+    def test_invalid_ids_and_redirects(self):
+        """Reject unsafe writes before replacing either live file and skip links on read and reset"""
+        store.write_live_status(self.key, {"running": False})
+        live_file = self.archive / "live.json"
+        before = live_file.read_bytes()
+        runs = self.archive / "live_runs"
+        self.assertFalse(runs.exists())
+        for invalid in ("", ".", "..", "../outside", "a/b", "a\\b", "a b", "a\n", None, 42):
+            with self.subTest(run_id=invalid), self.assertRaises(ValueError):
+                store.write_live_status(self.key, {"run_id": invalid, "running": True})
+        runs.symlink_to(self.root)
+        for action in (store.read_live_runs, store.clear_live_runs, store.read_live_status):
+            with self.assertRaises(ValueError):
+                action(self.key)
+        with self.assertRaises(ValueError):
+            store.write_live_status(self.key, {"run_id": "outside", "running": True})
+        runs.unlink()
+        runs.mkdir()
+        outside = self.root / "outside.json"
+        content = '{"run_id":"linked","running":true}'
+        outside.write_text(content)
+        (runs / "linked.json").symlink_to(outside)
+        for running in (True, False):
+            with self.assertRaises(ValueError):
+                store.write_live_status(self.key, {"run_id": "linked", "running": running})
+        self.assertEqual(store.read_live_runs(self.key), [])
+        store.clear_live_runs(self.key)
+        self.assertEqual(outside.read_text(), content)
+        self.assertEqual(live_file.read_bytes(), before)
+
+    def test_reset_all_runs(self):
+        """Manual reset clears every indicator and preserves the configured effort"""
+        for run_id in ("first", "second"):
+            store.write_live_status(self.key, {"run_id": run_id, "running": True, "effort_override": "high"})
+        (self.archive / "live_runs" / "abandoned.tmp").write_text("{")
+        result = mcp_server.TOOL_HANDLERS["codex_pair_reset_live"]({"workspace_key": self.key})
+        live = result["structuredContent"]["live"]
+        self.assertEqual((live["running"], live["active_actor"], live["effort_override"]), (False, "idle", "high"))
+        self.assertNotIn("active_runs", live)
+        self.assertEqual(list((self.archive / "live_runs").iterdir()), [])
+
 
 class DashboardLogTests(Sandbox):
     """Keep dashboard previews and the full-log action tied to the same run"""
@@ -254,6 +478,83 @@ class DashboardLogTests(Sandbox):
         outside.write_text("private")
         for path in (None, str(outside), str(self.log.with_name("missing.log"))):
             self.assertEqual(store.read_tail_with_meta(path, 5, 3), ("", False))
+
+
+class CollaborationTests(Sandbox):
+    """Exercise consultation, clarification and independent review across task updates"""
+
+    def test_mode_and_reopening_phases(self):
+        """Only follow-up phases implicitly reopen a completed task, preserving its mode"""
+        task = store.upsert_task_event(cwd=self.cwd, phase="consulting", collab_mode="council")
+        tid = task["task_id"]
+        for phase in ("reviewing", "cross_reviewing", "clarifying", "codex_fixing", "done"):
+            with self.subTest(phase=phase):
+                store.upsert_task_event(cwd=self.cwd, phase="done", task_id=tid)
+                updated = store.upsert_task_event(cwd=self.cwd, phase=phase)
+                self.assertEqual((updated["task_id"], updated["phase"], updated["collab_mode"]),
+                                 (tid, phase, "council"))
+                self.assertEqual(updated["finished_at"] is None, phase != "done")
+        for phase in ("planning", "consulting", "awaiting_approval", "codex_coding"):
+            with self.subTest(phase=phase):
+                store.upsert_task_event(cwd=self.cwd, task_id=tid, phase="done")
+                updated = store.upsert_task_event(cwd=self.cwd, task_id=tid, phase=phase)
+                self.assertIsNone(updated["finished_at"])
+        store.upsert_task_event(cwd=self.cwd, phase="done", collab_mode="review")
+        self.assertEqual(store.load_tasks(self.key)[0]["collab_mode"], "review")
+        fresh = store.upsert_task_event(cwd=self.cwd, phase="consulting")
+        self.assertNotEqual(fresh["task_id"], tid)
+        self.assertEqual(fresh["collab_mode"], "standard")
+        store.upsert_task_event(cwd=self.cwd, task_id=tid, phase="clarifying")
+        self.assertEqual([t["task_id"] for t in store.load_tasks(self.key)], [tid, fresh["task_id"]])
+        with self.assertRaises(ValueError):
+            store.upsert_task_event(cwd=self.cwd, collab_mode="unknown")
+
+    def test_legacy_mode_is_read_only(self):
+        """Existing archives gain a mode on cards and detail without a data migration"""
+        task = store.upsert_task_event(cwd=self.cwd)
+        del task["collab_mode"]
+        store.save_tasks(self.key, [task])
+        original = (self.archive / "tasks.json").read_bytes()
+        state = store.build_dashboard_state(self.key)
+        for view in (state["active_task"], state["history"][0], store.repair_and_enrich_task(task)):
+            self.assertEqual(view["collab_mode"], "standard")
+        self.assertNotIn("collab_mode", task)
+        self.assertEqual((self.archive / "tasks.json").read_bytes(), original)
+
+    def test_host_turns_exclude_codex_authors(self):
+        """A question from Codex is not another host turn, even when it supplies token usage"""
+        events = [{"kind": kind, "actor": "antigravity"} for kind in ("consult", "clarify", "cross_review")]
+        events.extend([
+            {"kind": "clarify", "actor": "codex", "token_usage": {"billable_tokens": 123}},
+            {"kind": "cross_review", "actor": "codex"},
+            {"kind": "completed", "actor": "idle"},
+            {"kind": "blocked", "actor": "user"},
+        ])
+        usage, = store.compute_model_usage({"events": events})
+        self.assertEqual((usage["actor"], usage["runs"], usage["tokens_available"]), ("antigravity", 5, False))
+
+    def test_resume_fix_rounds_by_phase(self):
+        """Only explicit fixes and pre-phase resumes affect first-pass statistics"""
+        for phase in (None, "", "codex_fixing", "codex_coding", "consulting", "cross_reviewing", "clarifying"):
+            with self.subTest(phase=phase):
+                event = {"kind": "codex_done", "mode": "resume", "phase": phase}
+                card = store.summarize_task_card({"events": [event, dict(event, mode="exec")]})
+                self.assertEqual(card["fix_rounds"], 1 if phase in (None, "", "codex_fixing") else 0)
+
+    def test_wall_time_uses_matching_active_run(self):
+        """Time advances only for running Codex phases, including when another worker just finished"""
+        task = store.upsert_task_event(cwd=self.cwd, phase="consulting")
+        task.update(started_at="2026-12-19T02:00:00Z", updated_at="2026-12-19T02:01:00Z")
+        store.write_live_status(self.key, {"running": True, "run_id": "first", "task_id": task["task_id"]})
+        with patch.object(store, "utc_now_iso", return_value="2026-12-19T02:03:00Z"):
+            self.assertEqual(store._wall_duration(task), 180)
+            store.write_live_status(self.key, {"running": False, "run_id": "other", "task_id": "other"})
+            for phase in ("consulting", "cross_reviewing"):
+                self.assertEqual(store._wall_duration(dict(task, phase=phase)), 180)
+            self.assertEqual(store._wall_duration(dict(task, task_id="other")), 60)
+            self.assertEqual(store._wall_duration(dict(task, phase="clarifying")), 60)
+            store.write_live_status(self.key, {"running": False, "run_id": "first"})
+            self.assertEqual(store._wall_duration(task), 60)
 
 
 class TaskTimingTests(Sandbox):

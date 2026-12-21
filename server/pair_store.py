@@ -14,12 +14,17 @@ import re
 import sqlite3
 import time
 import uuid
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from functools import lru_cache
 from itertools import accumulate
 from pathlib import Path
 from typing import Any, Iterator
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 
 if __package__:
     from . import git_diff
@@ -36,7 +41,15 @@ TOKEN_FIELDS = (
     "output_tokens", "reasoning_output_tokens", "total_tokens",
 )
 USAGE_FIELDS = TOKEN_FIELDS + ("uncached_input_tokens", "billable_tokens")
-HOST_TURNS = {"plan", "review", "dispatch", "review_fix", "completed", "blocked"}
+COLLAB_MODES = ("standard", "council", "review")
+CODEX_RUNNING_PHASES = ("consulting", "codex_coding", "cross_reviewing", "codex_fixing")
+OPEN_PHASES = (
+    "planning", "consulting", "awaiting_approval", "codex_coding",
+    "clarifying", "reviewing", "cross_reviewing", "codex_fixing",
+)
+HOST_TURNS = {
+    "plan", "consult", "dispatch", "clarify", "review", "cross_review", "review_fix", "completed", "blocked",
+}
 HOST_NOTE = "宿主未向插件开放精确 Token 计量（展示协作轮次）"
 _index_busy_until = 0.0
 
@@ -253,12 +266,14 @@ def _wall_duration(task: dict[str, Any]) -> float | None:
     end = task.get("finished_at")
     if not end:
         end = task.get("updated_at")
-        if task.get("phase") in ("codex_coding", "codex_fixing") and task.get("workspace_key"):
+        if task.get("phase") in CODEX_RUNNING_PHASES and task.get("workspace_key"):
             try:
                 live = read_live_status(task["workspace_key"])
             except (OSError, ValueError):
                 live = {}  # The archived update time is still usable.
-            if live.get("running") and live.get("task_id") == task.get("task_id"):
+            # A later update from a different worker may have replaced the legacy live status
+            if any(run.get("running") and run.get("task_id") == task.get("task_id")
+                   for run in (live, *live.get("active_runs", []))):
                 end = utc_now_iso()
     try:
         start = datetime.fromisoformat(task.get("started_at") or "")
@@ -292,13 +307,20 @@ def workspace_key_for_cwd(cwd: str | Path) -> tuple[str, str, str]:
     return f"{slug}-{digest}", name, str(resolved)
 
 
+def _valid_archive_key(value: object) -> bool:
+    """Require a single safe path component for a workspace or run identifier"""
+    return (isinstance(value, str) and value not in (".", "..")
+            and re.fullmatch(r"[A-Za-z0-9._-]+", value) is not None)
+
+
 def _workspace_location(workspace_key: str) -> Path:
     """Reject traversal or symlink redirects before creating or reading workspace data."""
-    if (not isinstance(workspace_key, str) or not re.fullmatch(r"[A-Za-z0-9._-]+", workspace_key)
-            or workspace_key in (".", "..")):
+    if not _valid_archive_key(workspace_key):
         raise ValueError("Invalid workspace_key")
     d = get_data_root() / "workspaces" / workspace_key
-    if any(p.is_symlink() for p in (d.parent, d, d / "meta.json", d / "tasks.json", d / "runs")):
+    if any(p.is_symlink() for p in (
+        d.parent, d, d / "meta.json", d / "tasks.json", d / "runs", d / ".lock", d / "live.json", d / "live_runs",
+    )):
         raise ValueError("Invalid workspace archive")
     return d
 
@@ -307,6 +329,21 @@ def workspace_dir(workspace_key: str) -> Path:
     d = _workspace_location(workspace_key)
     (d / "runs").mkdir(parents=True, exist_ok=True)
     return d
+
+
+@contextmanager
+def _workspace_lock(workspace_key: str) -> Iterator[None]:
+    """Lock a stable inode across archive replacements, yielding unlocked on non-POSIX hosts"""
+    if fcntl is None:
+        yield
+        return
+    path = workspace_dir(workspace_key) / ".lock"
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)  # Closing releases the lock even if a write failed
 
 
 def _workspace_cwd(workspace_key: str) -> Path:
@@ -418,27 +455,81 @@ def is_pid_alive(pid: int | None) -> bool:
         return False
     except PermissionError:
         return True
-    except OSError:
+    except (OSError, OverflowError):
         return False
 
 
 def write_live_status(workspace_key: str, payload: dict[str, Any]) -> None:
+    """Keep the latest update for legacy readers and maintain only the named run's snapshot"""
     payload = dict(payload)
+    if "run_id" in payload and not _valid_archive_key(payload["run_id"]):
+        raise ValueError("Invalid run_id")
+    payload.pop("active_runs", None)  # Derived from files, never persist a previous poll
     payload["workspace_key"] = workspace_key
-    payload["updated_at"] = utc_now_iso()
-    atomic_write_json(workspace_dir(workspace_key) / "live.json", payload)
+    with _workspace_lock(workspace_key):
+        directory = workspace_dir(workspace_key)
+        payload["updated_at"] = utc_now_iso()
+        if "run_id" in payload:
+            snapshot = directory / "live_runs" / f"{payload['run_id']}.json"
+            if snapshot.is_symlink():
+                raise ValueError("Invalid live run archive")
+            if payload.get("running"):
+                atomic_write_json(snapshot, payload)
+            else:
+                snapshot.unlink(missing_ok=True)
+        atomic_write_json(directory / "live.json", payload)
+
+
+def read_live_runs(workspace_key: str) -> list[dict[str, Any]]:
+    """List active runs chronologically, pruning stale snapshots under the writer lock"""
+    directory = _workspace_location(workspace_key) / "live_runs"
+    if not directory.is_dir():
+        return []
+    runs = []
+    with _workspace_lock(workspace_key):
+        for path in directory.glob("*.json"):
+            if path.is_symlink() or not _valid_archive_key(path.stem):
+                continue
+            run = read_json(path, None)
+            if not isinstance(run, dict):
+                continue
+            pid = run.get("pid")
+            if not run.get("running") or (pid is not None and not is_pid_alive(pid)):
+                path.unlink(missing_ok=True)
+                continue
+            if (run.get("run_id") != path.stem or not isinstance(run.get("started_epoch", 0), (int, float))
+                    or not isinstance(run.get("updated_at", ""), str)):
+                continue
+            runs.append(run)
+    return sorted(runs, key=lambda run: (run.get("started_epoch", 0), run.get("updated_at", "")))
+
+
+def clear_live_runs(workspace_key: str) -> None:
+    """Remove local snapshots on manual reset without following links or entering subdirectories"""
+    directory = _workspace_location(workspace_key) / "live_runs"
+    if not directory.is_dir():
+        return
+    with _workspace_lock(workspace_key):
+        for path in directory.iterdir():
+            if not path.is_symlink() and path.is_file():
+                path.unlink(missing_ok=True)
 
 
 def read_live_status(workspace_key: str) -> dict[str, Any]:
+    """Enrich the latest status without changing the running flag of a different run"""
     live = read_json(_workspace_location(workspace_key) / "live.json", {})
     if not isinstance(live, dict):
-        return {}
+        live = {}
+    live.pop("active_runs", None)
     if live.get("running"):
         pid = live.get("pid")
         if pid is not None and not is_pid_alive(pid):
             live["running"] = False
             live["stale_process_exited"] = True
             live["active_actor"] = "idle"
+    active_runs = read_live_runs(workspace_key)
+    if active_runs:
+        live["active_runs"] = active_runs
     return live
 
 
@@ -466,6 +557,7 @@ def upsert_task_event(
     task_id: str | None = None,
     title: str | None = None,
     track: str | None = None,
+    collab_mode: str | None = None,
     phase: str | None = None,
     active_actor: str | None = None,
     milestone: str | None = None,
@@ -484,105 +576,101 @@ def upsert_task_event(
     start_new_task: bool = False,
 ) -> dict[str, Any]:
     """Create or update a task record and optionally append a timeline event."""
+    if collab_mode is not None and collab_mode not in COLLAB_MODES:
+        raise ValueError("Invalid collab_mode")
     wkey, _wdir, meta = ensure_workspace(cwd)
-    tasks = load_tasks(wkey)
-    now = utc_now_iso()
+    with _workspace_lock(wkey):
+        tasks = load_tasks(wkey)
+        now = utc_now_iso()
 
-    target: dict[str, Any] | None = None
-    target_idx: int = -1
+        target: dict[str, Any] | None = None
+        if not start_new_task and tasks:
+            if task_id:
+                for idx, item in enumerate(tasks):
+                    if item.get("task_id") == task_id:
+                        target = tasks.pop(idx)
+                        break
+            elif tasks[0].get("phase") != "done" or phase in (
+                "reviewing", "cross_reviewing", "clarifying", "codex_fixing", "done",
+            ):
+                # Follow-up review and clarification can reopen the most recently completed task
+                target = tasks.pop(0)
 
-    if not start_new_task:
-        if task_id:
-            for idx, item in enumerate(tasks):
-                if item.get("task_id") == task_id:
-                    target = item
-                    target_idx = idx
-                    break
-        elif tasks:
-            # Reuse latest open task unless it's already done/blocked and we are starting fresh planning
-            latest = tasks[0]
-            latest_phase = latest.get("phase")
-            if latest_phase not in ("done",) or phase in ("reviewing", "codex_fixing", "done"):
-                target = latest
-                target_idx = 0
+        if target is None:
+            new_id = task_id or f"{datetime.now().strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
+            target = {
+                "task_id": new_id,
+                "workspace_key": wkey,
+                "workspace_name": meta["name"],
+                "cwd": meta["cwd"],
+                "title": title or "Codex Pair 协作任务",
+                "track": track or "track_a",
+                "collab_mode": collab_mode or "standard",
+                "phase": phase or "planning",
+                "active_actor": active_actor or "antigravity",
+                "milestone": milestone or "",
+                "round_num": round_num if round_num is not None else 0,
+                "max_rounds": max_rounds if max_rounds is not None else 3,
+                "started_at": now,
+                "updated_at": now,
+                "finished_at": None,
+                "codex_session_id": codex_session_id,
+                "codex_model": codex_model,
+                "codex_effort": codex_effort,
+                "git_branch": git_branch,
+                "changed_files": [],
+                "summary": summary or "",
+                "events": [],
+            }
+        else:
+            if title:
+                target["title"] = title
+            if track:
+                target["track"] = track
+            if collab_mode is not None:
+                target["collab_mode"] = collab_mode
+            if phase:
+                target["phase"] = phase
+            if active_actor:
+                target["active_actor"] = active_actor
+            if milestone is not None:
+                target["milestone"] = milestone
+            if summary is not None:
+                target["summary"] = summary
+            if round_num is not None:
+                target["round_num"] = round_num
+            if max_rounds is not None:
+                target["max_rounds"] = max_rounds
+            if codex_session_id:
+                target["codex_session_id"] = codex_session_id
+            if codex_model:
+                target["codex_model"] = codex_model
+            if codex_effort:
+                target["codex_effort"] = codex_effort
+            if git_branch:
+                target["git_branch"] = git_branch
+            target["updated_at"] = now
+            if phase == "done":
+                target["finished_at"] = now
+            elif phase in OPEN_PHASES:
+                target["finished_at"] = None
 
-    if target is None:
-        new_id = task_id or f"{datetime.now().strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
-        target = {
-            "task_id": new_id,
-            "workspace_key": wkey,
-            "workspace_name": meta["name"],
-            "cwd": meta["cwd"],
-            "title": title or "Codex Pair 协作任务",
-            "track": track or "track_a",
-            "phase": phase or "planning",
-            "active_actor": active_actor or "antigravity",
-            "milestone": milestone or "",
-            "round_num": round_num if round_num is not None else 0,
-            "max_rounds": max_rounds if max_rounds is not None else 3,
-            "started_at": now,
-            "updated_at": now,
-            "finished_at": None,
-            "codex_session_id": codex_session_id,
-            "codex_model": codex_model,
-            "codex_effort": codex_effort,
-            "git_branch": git_branch,
-            "changed_files": [],
-            "summary": summary or "",
-            "events": [],
-        }
+        if antigravity_model:
+            target["antigravity_model"] = antigravity_model
+        # Omitted dashboard updates preserve an existing preference; "default" clears it.
+        level = target.get("effort_override") if effort_override is None else effort_override
+        target.update(effort_settings(level))
+        _merge_file_changes(target, changed_files, file_changes)
+        if event:
+            ev = dict(event)
+            ev.setdefault("event_id", f"ev-{uuid.uuid4().hex[:8]}")
+            ev.setdefault("timestamp", now)
+            target.setdefault("events", []).append(ev)
+
         tasks.insert(0, target)
-        target_idx = 0
-    else:
-        if title:
-            target["title"] = title
-        if track:
-            target["track"] = track
-        if phase:
-            target["phase"] = phase
-        if active_actor:
-            target["active_actor"] = active_actor
-        if milestone is not None:
-            target["milestone"] = milestone
-        if summary is not None:
-            target["summary"] = summary
-        if round_num is not None:
-            target["round_num"] = round_num
-        if max_rounds is not None:
-            target["max_rounds"] = max_rounds
-        if codex_session_id:
-            target["codex_session_id"] = codex_session_id
-        if codex_model:
-            target["codex_model"] = codex_model
-        if codex_effort:
-            target["codex_effort"] = codex_effort
-        if git_branch:
-            target["git_branch"] = git_branch
-        target["updated_at"] = now
-        if phase == "done":
-            target["finished_at"] = now
-        elif phase in ("planning", "awaiting_approval", "codex_coding", "reviewing", "codex_fixing"):
-            target["finished_at"] = None
-        # Move updated task to top
-        if target_idx > 0:
-            tasks.pop(target_idx)
-            tasks.insert(0, target)
-
-    if antigravity_model:
-        target["antigravity_model"] = antigravity_model
-    # Omitted dashboard updates preserve an existing preference; "default" clears it.
-    level = target.get("effort_override") if effort_override is None else effort_override
-    target.update(effort_settings(level))
-    _merge_file_changes(target, changed_files, file_changes)
-    if event:
-        ev = dict(event)
-        ev.setdefault("event_id", f"ev-{uuid.uuid4().hex[:8]}")
-        ev.setdefault("timestamp", now)
-        target.setdefault("events", []).append(ev)
-
-    save_tasks(wkey, tasks)
-    set_global_active(wkey, target["task_id"], meta["cwd"])
-    return target
+        save_tasks(wkey, tasks)
+        set_global_active(wkey, target["task_id"], meta["cwd"])
+        return target
 
 
 def list_workspaces() -> list[dict[str, Any]]:
@@ -605,7 +693,7 @@ def list_workspaces() -> list[dict[str, Any]]:
                 "cwd": meta.get("cwd") or "",
                 "updated_at": meta.get("updated_at") or "",
                 "task_count": len(tasks),
-                "running": bool(live.get("running")),
+                "running": bool(live.get("running") or live.get("active_runs")),
             }
         )
     result.sort(key=lambda item: (not item["running"], item.get("updated_at") or ""), reverse=False)
@@ -728,7 +816,7 @@ def compute_model_usage(task: dict[str, Any]) -> list[dict[str, Any]]:
                 "effort": event.get("effort") or task.get("codex_effort"),
                 "duration_sec": event.get("duration_sec"), "tokens_available": bool(usage),
             })
-        elif kind in HOST_TURNS:
+        elif kind in HOST_TURNS and event.get("actor") != "codex":
             rows.append({
                 **usage, "actor": "antigravity", "model": task.get("antigravity_model") or "Antigravity",
                 "tokens_available": bool(usage),
@@ -755,6 +843,7 @@ def repair_and_enrich_task(
     """Build a repaired read view without rewriting old tasks or their nested events."""
     events = [dict(event) for event in task.get("events") or []]
     view = dict(task, events=events)
+    view["collab_mode"] = task.get("collab_mode") or "standard"
     view.update(effort_settings(task.get("effort_override")))
     sessions: dict[str, list[dict[str, Any]]] = {}
     for run in events:
@@ -806,7 +895,9 @@ def _task_card(task: dict[str, Any]) -> dict[str, Any]:
     dispatch_count = sum(1 for e in events if e.get("kind") in ("codex_done", "dispatch"))
     codex_runs = [e for e in events if e.get("kind") == "codex_done"]
     # Older bridges only used resume to mark a review fix and did not record phase.
-    fix_rounds = sum(1 for e in codex_runs if e.get("mode") == "resume" and e.get("phase") != "codex_coding")
+    fix_rounds = sum(
+        1 for e in codex_runs if e.get("mode") == "resume" and e.get("phase") in (None, "", "codex_fixing")
+    )
     return {
         "task_id": task.get("task_id"),
         "workspace_key": task.get("workspace_key"),
@@ -814,6 +905,7 @@ def _task_card(task: dict[str, Any]) -> dict[str, Any]:
         "cwd": task.get("cwd"),
         "title": task.get("title"),
         "track": task.get("track"),
+        "collab_mode": task.get("collab_mode") or "standard",
         "phase": task.get("phase"),
         "active_actor": task.get("active_actor"),
         "milestone": task.get("milestone"),
