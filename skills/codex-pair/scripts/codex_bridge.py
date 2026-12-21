@@ -472,11 +472,50 @@ def _schema_path(args: argparse.Namespace) -> Path | None:
 _RESULT_SECTIONS = {
     "questions": ("待澄清问题", ("topic", "question", "recommended")),
     "capability_requests": ("外部协助", ("type", "query", "context")),
-    "deviations": ("方案偏差", ("planned", "proposed_or_actual", "reason")),
+    "deviations": ("方案偏差", ("planned", "proposed_or_actual", "reason", "evidence", "requires_user_decision")),
     "risks": ("风险", ("severity", "area", "detail")),
     "open_questions": ("待确认问题", ("question", "recommended")),
     "counter_proposals": ("替代方案", ("topic", "proposal", "rationale")),
 }
+
+
+def _preview_field(value: object) -> str | bool | list[str]:
+    """Bound structured fields while retaining evidence arrays and explicit decision flags"""
+    if isinstance(value, str):
+        return _brief(value, 100)
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, list):
+        items = []
+        for item in value:
+            if text := _brief(item, 60):
+                items.append(text)
+                if len(items) == 3:
+                    break
+        return items
+    return ""
+
+
+def _result_field(value: object) -> str:
+    """Render structured fields without inferring a decision from a missing legacy flag"""
+    value = _preview_field(value)
+    if isinstance(value, bool):
+        return "需用户确认" if value else "技术调整"
+    if isinstance(value, list):
+        return ", ".join(value)
+    return value
+
+
+def _requires_decision(item: object) -> bool:
+    """Only an explicit boolean marks a pending user decision"""
+    return isinstance(item, dict) and item.get("requires_user_decision") is True
+
+
+def _compact_deviation(item: object) -> dict[str, Any] | str:
+    """Bound oversized deviation fields while retaining the evidence array and boolean flag"""
+    if not isinstance(item, dict):
+        return _brief(item)
+    return {field: _preview_field(item[field]) for field in _RESULT_SECTIONS["deviations"][1] if field in item}
 
 
 def _result_lines(result: dict[str, Any], key: str) -> list[str]:
@@ -488,7 +527,7 @@ def _result_lines(result: dict[str, Any], key: str) -> list[str]:
     lines = []
     for item in values[:3]:
         if isinstance(item, dict):
-            parts = [_brief(item.get(field), 100) for field in fields]
+            parts = [_result_field(item.get(field)) for field in fields]
             text = " · ".join(part for part in parts if part)
         else:
             text = _brief(item)
@@ -497,19 +536,30 @@ def _result_lines(result: dict[str, Any], key: str) -> list[str]:
     return lines
 
 
+def _fits_result(result: dict[str, Any]) -> bool:
+    """Measure serialized timeline data including JSON escaping and field names"""
+    return len(json.dumps(result, ensure_ascii=False)) <= STRUCTURED_RESULT_LIMIT
+
+
 def _bounded_result(result: dict[str, Any]) -> dict[str, Any]:
     """Keep small responses intact and prioritize handoff data in oversized timeline entries"""
-    if len(json.dumps(result, ensure_ascii=False)) <= STRUCTURED_RESULT_LIMIT:
+    if _fits_result(result):
         return result
-    preview: dict[str, Any] = {key: _brief(result[key], 600)
+    preview: dict[str, Any] = {key: _brief(result[key], 600 if key == "summary" else 180)
                                for key in ("status", "verdict", "summary") if key in result}
-    for key in _RESULT_SECTIONS:
+    # Reserve space for the CLI decision indicator before questions can fill the preview
+    for key in sorted(_RESULT_SECTIONS, key=lambda name: name != "deviations"):
         items = result.get(key)
         if not isinstance(items, list):
             continue
+        if key == "deviations":
+            # Stable sorting preserves archive order within each group, including legacy entries
+            items = sorted(items, key=_requires_decision, reverse=True)[:5]
+            if not _fits_result({**preview, key: items}):
+                items = [_compact_deviation(item) for item in items]
         for item in items[:5]:
             candidate = [*preview.get(key, []), item]
-            if len(json.dumps({**preview, key: candidate}, ensure_ascii=False)) > STRUCTURED_RESULT_LIMIT:
+            if not _fits_result({**preview, key: candidate}):
                 break
             preview[key] = candidate
     return preview
@@ -530,6 +580,9 @@ def _archive_answer(last_file: Path, fallback: str) -> tuple[str, dict[str, Any]
     status = str(result.get("status") or result.get("verdict"))
     label = "状态" if "status" in result else "结论"
     sections = [f"**{label}** `{_brief(status)}`", _brief(result.get("summary"), 600)]
+    deviations = result.get("deviations")
+    if isinstance(deviations, list) and any(map(_requires_decision, deviations)):
+        sections.append("**注意：方案偏差需用户确认**")
     for key, (heading, _) in _RESULT_SECTIONS.items():
         lines = _result_lines(result, key)
         if lines:
@@ -554,6 +607,9 @@ def _handoff(
         return ("blocked", f"Codex 第 {round_num} 轮异常退出（exit {exit_code}，{duration}）",
                 f"Codex 执行失败（exit {exit_code}），等待 Antigravity 诊断")
     if mode in ("exec", "resume", "fork"):
+        if status == "request_review":
+            return ("reviewing", f"Codex 第 {round_num} 轮请求骨架审查（{duration}）",
+                    "Codex 请求提前审查关键骨架，等待 Antigravity 核查")
         if status in HANDOFF_STATUSES:
             return ("clarifying", f"Codex 第 {round_num} 轮请求确认（{duration}）",
                     "Codex 请求澄清或协助，等待 Antigravity 回复")
@@ -656,6 +712,7 @@ def _run_codex_process(
     milestone: str | None,
     no_playbook: bool = False,
     collab_mode: str | None = None,
+    collab_depth: str | None = None,
     effort: str | None = None,
     model: str | None = None,
     start_new_task: bool = False,
@@ -720,6 +777,7 @@ def _run_codex_process(
         start_new_task=start_new_task,
         title=task_title or first_line or "Codex Pair 编码任务",
         collab_mode=collab_mode,
+        collab_depth=collab_depth,
         phase=phase,
         active_actor="codex",
         milestone=milestone,
@@ -889,6 +947,8 @@ def _run_codex_process(
         "git_branch": git_after.get("branch"),
         "changed_files": git_after.get("changed_files") or [],
     }
+    if task_rec.get("collab_depth") in pair_store.COLLAB_DEPTHS:
+        record["collab_depth"] = task_rec["collab_depth"]
     if summary_json_path:
         pair_store.atomic_write_json(Path(summary_json_path), record)
     _print_result(record, git_after)
@@ -918,6 +978,10 @@ def _print_result(record: dict[str, Any], git_after: dict[str, Any]) -> None:
         print(f"result_file      : {record['result_file']}")
         if result.get("verdict"):
             print(f"verdict          : {_brief(result['verdict'])}")
+        deviations = result.get("deviations")
+        if isinstance(deviations, list) and deviations:
+            decision = "需用户确认" if any(map(_requires_decision, deviations)) else "无待确认标记"
+            print(f"deviations       : 预览 {len(deviations)} 项（{decision}）")
         for key in ("questions", "open_questions", "capability_requests"):
             for line in _result_lines(result, key):
                 print(f"{key}: {line}")
@@ -1075,6 +1139,7 @@ def _dispatch(args: argparse.Namespace) -> int:
         task_title=args.title,
         milestone=args.milestone,
         collab_mode=args.collab_mode,
+        collab_depth=args.collab_depth,
         resuming=resuming,
         fallback_session_id=target_session if resuming else None,
         summary_json_path=args.json_summary,
@@ -1216,6 +1281,8 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--title", help="Optional human-readable task title")
         p.add_argument("--milestone", help="Optional milestone label")
         p.add_argument("--collab-mode", choices=pair_store.COLLAB_MODES, help="Collaboration mode for this task")
+        p.add_argument("--collab-depth", choices=pair_store.COLLAB_DEPTHS, default=None,
+                       help="Collaboration depth for this task (omit to preserve the current depth)")
         p.add_argument("--model", help="Optional model override (omit to use ~/.codex/config.toml)")
         p.add_argument("--effort", "-e", help="Task reasoning effort; resume inherits it, 'default' clears it")
         p.add_argument("--skip-git-repo-check", action="store_true", help="Allow non-git directory")

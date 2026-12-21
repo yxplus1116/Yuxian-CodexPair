@@ -485,13 +485,13 @@ class OutputSchemaTests(unittest.TestCase):
             for child in schema["properties"].values():
                 self.assert_strict(child)
         else:
-            self.assertEqual(schema["type"], "string")
+            self.assertIn(schema["type"], ("string", "boolean"))
 
     def test_builtin_schemas(self):
         """Lock down the entry points and every handoff status"""
         for name, key, choices in (
             ("consult", "verdict", ["agree", "agree_with_changes", "challenge"]),
-            ("run", "status", ["completed", "need_clarification", "proposal_deviation",
+            ("run", "status", ["completed", "request_review", "need_clarification", "proposal_deviation",
                                "need_external_help", "blocked"]),
         ):
             with self.subTest(name=name):
@@ -499,6 +499,21 @@ class OutputSchemaTests(unittest.TestCase):
                 schema = json.loads(path.read_text())
                 self.assert_strict(schema)
                 self.assertEqual(schema["properties"][key]["enum"], choices)
+
+    def test_run_deviation_contract(self):
+        """New runs must declare evidence and an explicit decision even for technical adjustments"""
+        schema = json.loads((codex_bridge.SCHEMAS_DIR / "run-output.schema.json").read_text())
+        fields = {
+            "planned": {"type": "string"},
+            "proposed_or_actual": {"type": "string"},
+            "reason": {"type": "string"},
+            "evidence": {"type": "array", "items": {"type": "string"}},
+            "requires_user_decision": {"type": "boolean"},
+        }
+        self.assertEqual(schema["properties"]["deviations"], {
+            "type": "array", "items": {"type": "object", "additionalProperties": False,
+                                       "required": list(fields), "properties": fields},
+        })
 
 
 class BridgeCliTests(Sandbox):
@@ -740,6 +755,120 @@ sys.exit(int(os.environ.get("CLI_EXIT", 0)))
                     self.assertIn(text, done["detail"])
                 for text in ("structured_status", "result_file", "Which file?", "check form"):
                     self.assertIn(text, console.split("=== CODEX PAIR BRIDGE RESULT ===")[1])
+
+    def test_collab_depth_dispatch_and_resume(self):
+        """Depth belongs to the task and is never passed as an unsupported child CLI flag"""
+        session = "11111111-1111-4111-8111-111111111111"
+        for mode, depth, expected in (("run", "deep", "deep"), ("resume", None, "deep"),
+                                      ("resume", "pair", "pair"), ("fork", "fast", "fast"),
+                                      ("consult", "critical", "critical"), ("review", "deep", "deep")):
+            with self.subTest(mode=mode, depth=depth):
+                args = [mode, "--task-id", "depth", "--prompt", "check"]
+                if mode in ("fork", "resume"):
+                    args.extend(["--session", session])
+                if depth is not None:
+                    args.extend(["--collab-depth", depth])
+                record, request, _ = self.dispatch(*args)
+                self.assertNotIn("--collab-depth", request["argv"])
+                self.assertEqual(record["collab_depth"], expected)
+                task, = store.load_tasks(self.key)
+                self.assertEqual(task["collab_depth"], expected)
+        fresh, _, _ = self.dispatch("run", "--task-id", "fresh", "--prompt", "start")
+        self.assertNotIn("collab_depth", fresh)
+        self.assertNotIn("collab_depth", store.load_tasks(self.key)[0])
+        with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+            codex_bridge.build_parser().parse_args(["run", "--collab-depth", "invalid"])
+
+    def test_request_review_and_resume_rounds(self):
+        """A skeleton review can lead to a normal continuation or a counted review fix"""
+        answer = json.dumps({"status": "request_review", "summary": "Check the skeleton"})
+        record, _, _ = self.dispatch("run", "--schema", "run", "--prompt", "build", answer=answer)
+        task, = store.load_tasks(self.key)
+        self.assertEqual((record["next_phase"], task["phase"], task["active_actor"]),
+                         ("reviewing", "reviewing", "antigravity"))
+        self.assertEqual(task["summary"], "Codex 请求提前审查关键骨架，等待 Antigravity 核查")
+        self.assertIn("第 1 轮请求骨架审查", task["events"][-1]["title"])
+        self.assertEqual(store.read_live_status(self.key)["last_action"], task["events"][-1]["title"])
+        for phase, expected in (("codex_coding", 0), ("codex_fixing", 1)):
+            resumed, _, _ = self.dispatch("resume", "--task-id", record["task_id"], "--phase", phase,
+                                          "--schema", "run", "--prompt", "continue", answer=answer)
+            self.assertEqual(resumed["next_phase"], "reviewing")
+            task, = store.load_tasks(self.key)
+            self.assertEqual(store.summarize_task_card(task)["fix_rounds"], expected)
+
+    def test_request_review_failure_precedence(self):
+        """A review request never overrides an interruption or a failed process"""
+        self.assertEqual(codex_bridge.HANDOFF_STATUSES,
+                         ("need_clarification", "proposal_deviation", "need_external_help"))
+        for mode in ("exec", "resume", "fork"):
+            for code, interrupted, expected in ((0, False, "reviewing"), (0, True, "blocked"), (7, False, "blocked")):
+                with self.subTest(mode=mode, code=code, interrupted=interrupted):
+                    phase, title, _ = codex_bridge._handoff("codex_coding", mode, 2, code, 1, "request_review",
+                                                            interrupted=interrupted)
+                    self.assertEqual(phase, expected)
+                    self.assertEqual("请求骨架审查" in title, expected == "reviewing")
+
+    def test_deviation_fields_and_legacy_answers(self):
+        """Bound evidence independently and never infer a decision for historical deviations"""
+        legacy = dict(planned="old", proposed_or_actual="new", reason="safer")
+        evidence = [" ", None, 7, False, {"ignored": True}, "\x1b[31mfirst\x1b[0m\nline", "x" * 90, "last", "extra"]
+        result = dict(status="completed", summary="done", deviations=[
+            dict(legacy, evidence=evidence, requires_user_decision=True),
+            dict(legacy, evidence=[], requires_user_decision=False),
+            legacy,
+        ])
+        self.assertEqual(codex_bridge._result_lines(result, "deviations"), [
+            "old · new · safer · first line, " + "x" * 59 + "…, last · 需用户确认",
+            "old · new · safer · 技术调整",
+            "old · new · safer",
+        ])
+        for value in (None, 1, {}, [], True, False):
+            self.assertEqual(codex_bridge._brief(value), "")
+        record, _, console = self.dispatch("run", "--prompt", "build", answer=json.dumps(result))
+        self.assertEqual(record["structured_result"], result)
+        detail = store.load_tasks(self.key)[0]["events"][-1]["detail"]
+        self.assertIn("技术调整", detail)
+        self.assertIn("需用户确认", console)
+        result["deviations"] = [legacy, dict(legacy, requires_user_decision=1), "legacy text"]
+        _, _, console = self.dispatch("run", "--prompt", "build", answer=json.dumps(result))
+        self.assertIn("无待确认标记", console)
+        self.assertNotIn("需用户确认", store.load_tasks(self.key)[0]["events"][-1]["detail"])
+
+    def test_sixth_decision_in_small_archive(self):
+        """A single late flag must warn even when all items fit in the structured record"""
+        deviations = [dict(planned=str(index), requires_user_decision=index == 6) for index in range(1, 7)]
+        result = dict(status="completed", summary="done", deviations=deviations)
+        record, _, console = self.dispatch("run", "--prompt", "check", answer=json.dumps(result))
+        self.assertEqual(record["structured_result"], result)
+        detail = store.load_tasks(self.key)[0]["events"][-1]["detail"]
+        self.assertIn("方案偏差需用户确认", detail)
+        self.assertIn("预览 6 项（需用户确认）", console)
+
+    def test_oversized_deviations_preserve_late_decisions(self):
+        """A sixth decision survives both truncation limits, even with other large sections"""
+        huge = "x" * codex_bridge.STRUCTURED_RESULT_LIMIT
+        deviations = [dict(planned=str(index), proposed_or_actual="change", reason="why",
+                           evidence=[], requires_user_decision=index >= 6) for index in range(1, 8)]
+        deviations[0]["reason"] = huge
+        deviations[5]["evidence"] = [huge, "proof"]
+        result = dict(status="proposal_deviation", summary="s" * 600, deviations=deviations,
+                      questions=[dict(topic="t" * 100, question="q" * 3500, recommended="r" * 100)] * 3,
+                      capability_requests=[dict(type="web_search", query="q" * 100, context="c" * 100)] * 3)
+        record, _, console = self.dispatch("run", "--schema", "run", "--prompt", "build", answer=json.dumps(result))
+        done = store.load_tasks(self.key)[0]["events"][-1]
+        self.assertEqual(len(done["detail"]), 2000)
+        self.assertEqual(done["detail"].split("\n\n")[2], "**注意：方案偏差需用户确认**")
+        preview = record["structured_result"]
+        self.assertEqual(done["structured_result"], preview)
+        self.assertLessEqual(len(json.dumps(preview, ensure_ascii=False)), codex_bridge.STRUCTURED_RESULT_LIMIT)
+        items = preview["deviations"]
+        self.assertEqual([item["planned"] for item in items], ["6", "7", "1", "2", "3"])
+        self.assertIs(items[0]["requires_user_decision"], True)
+        self.assertEqual(items[0]["evidence"], ["x" * 59 + "…", "proof"])
+        self.assertIs(items[2]["requires_user_decision"], False)
+        self.assertEqual(len(items[2]["reason"]), 100)
+        self.assertEqual(json.loads(Path(record["result_file"]).read_text()), result)
+        self.assertIn("deviations       : 预览 5 项（需用户确认）", console.split("=== CODEX PAIR BRIDGE RESULT ===")[1])
 
     def test_custom_schema_and_failed_exit(self):
         """The output file wins over a streamed answer and a failed exit always blocks"""
@@ -1061,6 +1190,27 @@ class OpenPairTests(Sandbox):
         self.assertEqual(store.load_tasks(self.key)[0]["collab_mode"], "review")
         task = open_pair(dict(args, active_actor="codex", event_kind="approval"))["structuredContent"]["active_task"]
         self.assertEqual(task["events"][-1]["actor"], "user")
+
+    def test_depth_only_update(self):
+        """A depth-only MCP call updates the existing task without adding an event or changing mode"""
+        schema = next(tool for tool in mcp_server.TOOLS_SPEC if tool["name"] == "open_codex_pair")["inputSchema"]
+        field = schema["properties"]["collab_depth"]
+        self.assertEqual((field["type"], field["enum"]), ("string", list(store.COLLAB_DEPTHS)))
+        self.assertNotIn("collab_depth", schema.get("required", []))
+        open_pair = mcp_server.TOOL_HANDLERS["open_codex_pair"]
+        args = {"cwd": str(self.cwd)}
+        task = open_pair(dict(args, collab_mode="council", collab_depth="pair"))["structuredContent"]["active_task"]
+        self.assertEqual(task["collab_depth"], "pair")
+        for update in ({"collab_depth": "critical"}, {"phase": "reviewing"}, {}):
+            state = open_pair(dict(args, **update))["structuredContent"]
+            for view in (state["active_task"], state["history"][0], store.load_tasks(self.key)[0]):
+                self.assertEqual((view["task_id"], view["collab_depth"], view["collab_mode"]),
+                                 (task["task_id"], "critical", "council"))
+            self.assertEqual(state["history"][0]["event_count"], 0)
+        with self.assertRaisesRegex(ValueError, "Invalid collab_depth"):
+            open_pair(dict(args, collab_depth="unknown"))
+        fresh = open_pair(dict(args, start_new_task=True))["structuredContent"]["active_task"]
+        self.assertIsNone(fresh["collab_depth"])
 
     def test_structured_result_previews_and_archive_boundary(self):
         """Preserve structured results and preview only files inside the archive, without storing previews"""
@@ -1429,6 +1579,13 @@ class LiveBridgeTests(FakeAppServer):
         with self.isolated_listener(), redirect_stdout(StringIO()), redirect_stderr(self.stderr):
             return codex_bridge.main([mode, "--cwd", str(self.cwd), "--prompt", "brief", "--live-control",
                                       "--json-summary", str(self.summary), *args])
+
+    def test_builtin_run_schema_forwarded(self):
+        """The live turn receives the entire strict contract selected by the bridge"""
+        self.assertEqual(self.dispatch("run", "--schema", "run"), 0)
+        turn, = [packet for packet in self.packets() if packet.get("method") == "turn/start"]
+        expected = json.loads((codex_bridge.SCHEMAS_DIR / "run-output.schema.json").read_text())
+        self.assertEqual(turn["params"]["outputSchema"], expected)
 
     def test_run_and_resume(self):
         """Share options, advisory context and archive semantics with the default exec path"""
@@ -1955,6 +2112,42 @@ class CollaborationTests(Sandbox):
         self.assertEqual([t["task_id"] for t in store.load_tasks(self.key)], [tid, fresh["task_id"]])
         with self.assertRaises(ValueError):
             store.upsert_task_event(cwd=self.cwd, collab_mode="unknown")
+
+    def test_collab_depth_lifecycle(self):
+        """Preserve omitted depth on updates and leave it unset on the next independent task"""
+        self.assertEqual(store.COLLAB_DEPTHS, ("fast", "pair", "deep", "critical"))
+        for depth in store.COLLAB_DEPTHS:
+            task = store.upsert_task_event(cwd=self.cwd, collab_depth=depth)
+            self.assertEqual(task["collab_depth"], depth)
+            updated = store.upsert_task_event(cwd=self.cwd, summary="continue")
+            self.assertEqual(updated["task_id"], task["task_id"])
+            self.assertEqual(store.summarize_task_card(updated)["collab_depth"], depth)
+        before = (self.archive / "tasks.json").read_bytes()
+        for invalid in ("", "standard", "DEEP", False):
+            with self.assertRaisesRegex(ValueError, "Invalid collab_depth"):
+                store.upsert_task_event(cwd=self.cwd, collab_depth=invalid)
+        self.assertEqual((self.archive / "tasks.json").read_bytes(), before)
+        store.upsert_task_event(cwd=self.cwd, phase="done")
+        fresh = store.upsert_task_event(cwd=self.cwd, phase="planning")
+        self.assertNotIn("collab_depth", fresh)
+        self.assertEqual(store.load_tasks(self.key)[1]["collab_depth"], "critical")
+
+    def test_legacy_depth_and_deviations_are_read_only(self):
+        """Missing or unknown depth reads as unset without migrating archives or nested deviations"""
+        legacy = {"planned": "a", "proposed_or_actual": "b", "reason": "c"}
+        task = store.upsert_task_event(cwd=self.cwd, event={
+            "kind": "codex_done", "structured_result": {"deviations": [legacy]},
+        })
+        path = self.archive / "tasks.json"
+        for raw in (task, dict(task, collab_depth="unknown")):
+            store.save_tasks(self.key, [raw])
+            original = path.read_bytes()
+            state = store.build_dashboard_state(self.key)
+            for view in (state["active_task"], state["history"][0], store.repair_and_enrich_task(raw)):
+                self.assertIsNone(view["collab_depth"])
+            self.assertEqual(state["active_task"]["events"][0]["structured_result"]["deviations"], [legacy])
+            self.assertEqual(path.read_bytes(), original)
+            self.assertEqual(store.load_tasks(self.key), [raw])
 
     def test_legacy_mode_is_read_only(self):
         """Existing archives gain a mode on cards and detail without a data migration"""
@@ -2874,14 +3067,27 @@ if "-o" in args:
         return json.loads(summary.read_text()), json.loads((self.root / f"{lane}.request").read_text())
 
     def test_concurrent_workers(self):
+        """Both workers complete normally"""
+        self.assert_concurrent_workers("completed", "completed")
+
+    def test_review_worker_finishes_first(self):
+        """A later completion preserves the earlier worker's review request"""
+        self.assert_concurrent_workers("request_review", "completed")
+
+    def test_review_worker_finishes_last(self):
+        """The review worker can also be the final worker to hand back the task"""
+        self.assert_concurrent_workers("completed", "request_review")
+
+    def assert_concurrent_workers(self, first_status, second_status):
         """A deterministic barrier lets one process complete while the other still owns its turn"""
         store.upsert_task_event(cwd=self.cwd, task_id="race", codex_session_id=self.source)
         store.upsert_playbook_item(self.key, rule="parent instructions", status="enabled")
         self.file.write_text("parent\n")
+        lanes = (("one", self.child, first_status), ("two", self.sibling, second_status))
         with ThreadPoolExecutor(2) as pool:
             jobs = {lane: pool.submit(self.run_lane, lane, "run", "--prompt", "edit",
-                                      THREAD=thread, EDIT="1", WAIT="1")
-                    for lane, thread in (("one", self.child), ("two", self.sibling))}
+                                      THREAD=thread, EDIT="1", WAIT="1", ANSWER=answer)
+                    for lane, thread, answer in lanes}
             try:
                 end = time.monotonic() + 25
                 while not all((self.root / f"{lane}.ready").exists() for lane in jobs):
@@ -2896,7 +3102,7 @@ if "-o" in args:
                 task, = store.load_tasks(self.key)
                 self.assertEqual((task["phase"], task["active_actor"]), ("codex_coding", "codex"))
                 self.assertEqual({w["worker_id"]: w["status"] for w in task["workers"]},
-                                 {"one": "completed", "two": "running"})
+                                 {"one": first_status, "two": "running"})
                 self.assertEqual(first["cwd"], str(self.cwd))
                 self.assertEqual(first["archive_cwd"], str(self.cwd))
                 self.assertEqual(Path(first["log_file"]).parent, self.archive / "runs")
@@ -2921,9 +3127,13 @@ if "-o" in args:
         self.assertFalse(task.get("file_changes"))
         self.assertEqual(task["round_num"], 2)
         self.assertFalse(store.read_live_runs(self.key))
-        for summary in (first, second):
+        for summary, expected in ((first, first_status), (second, second_status)):
             worker, = [w for w in task["workers"] if w["worker_id"] == summary["worker_id"]]
             done, = [e for e in task["events"] if e["kind"] == "codex_done" and e["run_id"] == worker["run_id"]]
+            self.assertEqual(worker["status"], expected)
+            self.assertEqual(done["structured_status"], expected)
+            self.assertEqual(summary["structured_status"], expected)
+            self.assertEqual("请求骨架审查" in done["title"], expected == "request_review")
             self.assertTrue(worker["dirty"])
             self.assertEqual(worker["changed_files"], ["a.txt"])
             for key in ("worker_id", "session_id", "worktree_path", "worktree_branch", "base_commit",

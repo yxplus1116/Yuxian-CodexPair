@@ -5,7 +5,7 @@
   "properties": {
     "status": {
       "type": "string",
-      "enum": ["completed", "need_clarification", "proposal_deviation", "need_external_help", "blocked"]
+      "enum": ["completed", "request_review", "need_clarification", "proposal_deviation", "need_external_help", "blocked"]
     },
     "summary": {"type": "string"},
     "questions": {
@@ -41,11 +41,13 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["planned", "proposed_or_actual", "reason"],
+        "required": ["planned", "proposed_or_actual", "reason", "evidence", "requires_user_decision"],
         "properties": {
           "planned": {"type": "string"},
           "proposed_or_actual": {"type": "string"},
-          "reason": {"type": "string"}
+          "reason": {"type": "string"},
+          "evidence": {"type": "array", "items": {"type": "string"}},
+          "requires_user_decision": {"type": "boolean"}
         }
       }
     },
