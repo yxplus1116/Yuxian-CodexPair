@@ -16,6 +16,9 @@ const actor = z.enum(["antigravity", "codex", "user", "idle", "system"]).catch("
 export type Phase = z.infer<typeof phase>;
 /** 任务级协作模式，独立于单次运行的命令 */
 export type CollabMode = z.infer<typeof collabMode>;
+/** 协作深度独立于审批轨道和协作模式，未知值按未指定处理 */
+export const collabDepths = ["fast", "pair", "deep", "critical"] as const;
+export type CollabDepth = typeof collabDepths[number];
 
 /** 旧归档缺省或置空的展示文本不影响其余记录的解析 */
 const optionalText = z.string().nullish().transform(value => value ?? "");
@@ -242,6 +245,7 @@ const taskBase = z.object({
   title: z.string(),
   track: z.enum(["track_a", "track_b"]),
   collab_mode: collabMode.optional(),
+  collab_depth: z.enum(collabDepths).nullish().catch(undefined),
   phase,
   active_actor: actor,
   milestone: optionalText,

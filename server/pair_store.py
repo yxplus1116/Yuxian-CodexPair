@@ -43,6 +43,7 @@ TOKEN_FIELDS = (
 )
 USAGE_FIELDS = TOKEN_FIELDS + ("uncached_input_tokens", "billable_tokens")
 COLLAB_MODES = ("standard", "council", "review")
+COLLAB_DEPTHS = ("fast", "pair", "deep", "critical")
 PLAYBOOK_CATEGORIES = ("convention", "command", "pitfall", "boundary")
 PLAYBOOK_STATUSES = ("pending", "enabled")
 PLAYBOOK_MAX_ITEMS = 30
@@ -804,6 +805,7 @@ def upsert_task_event(
     title: str | None = None,
     track: str | None = None,
     collab_mode: str | None = None,
+    collab_depth: str | None = None,
     phase: str | None = None,
     active_actor: str | None = None,
     milestone: str | None = None,
@@ -826,6 +828,8 @@ def upsert_task_event(
     """Create or update a task record and optionally append a timeline event."""
     if collab_mode is not None and collab_mode not in COLLAB_MODES:
         raise ValueError("Invalid collab_mode")
+    if collab_depth is not None and collab_depth not in COLLAB_DEPTHS:
+        raise ValueError("Invalid collab_depth")
     if worker_update is not None:
         # A candidate is not the parent checkout or its continuation session
         codex_session_id = git_branch = None
@@ -906,6 +910,9 @@ def upsert_task_event(
             elif phase in OPEN_PHASES:
                 target["finished_at"] = None
 
+        # Only an explicit depth changes the task, including on resume or worker completion
+        if collab_depth is not None:
+            target["collab_depth"] = collab_depth
         # Allocate the dispatch number and its event in the same locked write
         if increment_round and round_num is None:
             target["round_num"] = int(target.get("round_num") or 0) + 1
@@ -1109,6 +1116,8 @@ def repair_and_enrich_task(
     events = [dict(event) for event in task.get("events") or []]
     view = dict(task, events=events, workers=[dict(w) for w in task.get("workers") or []])
     view["collab_mode"] = task.get("collab_mode") or "standard"
+    depth = task.get("collab_depth")
+    view["collab_depth"] = depth if depth in COLLAB_DEPTHS else None
     view.update(effort_settings(task.get("effort_override")))
     sessions: dict[str, list[dict[str, Any]]] = {}
     for run in events:
@@ -1157,6 +1166,7 @@ def summarize_task_card(task: dict[str, Any], *, shared: set[str] | None = None)
 
 def _task_card(task: dict[str, Any]) -> dict[str, Any]:
     """Reuse an already repaired view when an active task also appears in history."""
+    depth = task.get("collab_depth")
     events = task.get("events") or []
     dispatch_count = sum(1 for e in events if e.get("kind") in ("codex_done", "dispatch"))
     codex_runs = [e for e in events if e.get("kind") == "codex_done"]
@@ -1172,6 +1182,7 @@ def _task_card(task: dict[str, Any]) -> dict[str, Any]:
         "title": task.get("title"),
         "track": task.get("track"),
         "collab_mode": task.get("collab_mode") or "standard",
+        "collab_depth": depth if depth in COLLAB_DEPTHS else None,
         "phase": task.get("phase"),
         "active_actor": task.get("active_actor"),
         "milestone": task.get("milestone"),

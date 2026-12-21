@@ -7,7 +7,7 @@ description: >-
   coordinate approved worktree races and keep the side pane in sync.
 ---
 
-# Codex Pair 2.0 orchestration
+# Codex Pair 2.1 orchestration
 
 ## 1. Ownership and preflight
 
@@ -43,23 +43,44 @@ Only `standard` (default), `council` and `review` are valid for bridge `--collab
 Map host-only `race` to `standard` with isolated worker metadata (Section 4). Track governs scope and approval.
 Open the task in the dashboard (Section 3) before the first dispatch.
 
+### Adaptive collaboration depth
+
+Antigravity selects depth from risk and uncertainty. Announce the choice and reason in one sentence.
+- `fast` for narrow, low-risk edits with an obvious check. Verify the diff and run that check.
+- `pair` for routine work. Trace affected callers and verify the main flow and a boundary case.
+- `deep` for cross-module changes. Check integration points, failure paths and compatibility.
+- `critical` for high-impact changes. Challenge assumptions and verify recovery and rollback.
+
+Depth is independent of mode, effort and track. Even `fast` never bypasses Track B approval.
+Persist optional `collab_depth` via `open_codex_pair` or `--collab-depth` on any dispatch. Omit on resume to preserve it.
+
+Use the [Disagreement Resolution Matrix](references/prompt-templates.md#disagreement-resolution-matrix) across tracks.
+Trace callers and reproduce code issues. Compare baseline and candidate benchmarks under the same conditions.
+Weigh compatibility, migration, rollback and cost for architecture. Use `browser` for UI. Users decide business rules.
+Limit each technical issue to **2 evidence rounds** within existing budgets of 1 automatic consult,
+1 council rebuttal, 2 clarification handoffs and 3 fix rounds. Stop when the first applicable limit is reached.
+
 ### Standard · Track A — small and clear
 
-For a localized fix, test or enhancement with clear acceptance and no breaking contract, record `track_a`.
-Skip pre-consultation. Go straight to `run --schema run` with the active handoff rule from Templates 1–2.
-Codex must ask on a blocker and never guess. Independently verify before closing.
+For a clear, local, nonbreaking fix, test or enhancement, record `track_a`. Skip consultation and use
+`run --schema run` with Templates 1–2. Require active handoff on blockers. Independently verify before closing.
 
 ### Standard · Track B — automatic co-design
 
 Use `track_b` for large features, refactoring, upgrades, migrations, high-risk changes or ambiguous requirements.
 
-1. **Deep discovery.** Trace entry points, callers, dependencies, tests and build commands. Draft the plan,
-   identifying invariants, reusable code, compatibility obligations and unknowns.
-2. **One automatic read-only consultation.** Send Template 6 via `consult` before presenting the plan.
-   Its defaults are `read-only` and [consult-output.schema.json](references/schemas/consult-output.schema.json).
-   Check the verdict, risks, counter-proposals, reusable code pointers and open questions against the repository.
-3. **One decision authority.** Antigravity synthesizes verified findings into a Consensus Plan. Limit automatic
-   consultation to **1 round**. Put unresolved architectural choices, options and a recommendation to the user.
+1. **Deep discovery.** Trace entry points, callers, dependencies, tests and build commands.
+   Identify invariants, reusable code, compatibility obligations and unknowns before choosing a lead.
+2. **One automatic consultation.** Use `consult` with its default `read-only` sandbox and
+   [consult schema](references/schemas/consult-output.schema.json). Choose one Template 6 variant to avoid anchoring.
+   - Product, new flows or UI → Antigravity drafts and Codex challenges the proposed design.
+   - Internals, performance, databases or legacy refactors → Codex drafts from neutral requirements and
+     invariants only. Antigravity challenges product, UX, documentation and contract risks.
+   - High-risk architecture or major refactors → use dual-blind plans. Record a private plan first,
+     send only neutral requirements and invariants, then compare both plans before synthesis.
+   - Start either independent draft with a fresh `consult`. Add `--no-playbook` if notes reveal preset solutions.
+3. **Consensus Plan.** Antigravity verifies the verdict, risks, alternatives, reuse pointers and open questions
+   against the repository. Present unresolved architectural choices, options and a recommendation to the user.
    Cover goals and exclusions, design, compatibility and rollback, ordered testable milestones, allowed and
    protected paths, exact verification commands and risks.
 4. Call `open_codex_pair` with `phase: "awaiting_approval"`, `active_actor: "user"` and `event_kind: "plan"`.
@@ -146,8 +167,8 @@ Include the Active Handoff Guardrail in **every** implementation or fix brief. F
 Use shell redirection under `~/.cache/antigravity-codex-bridge/tmp/`. Never use `write_file` for `/tmp/*.md`.
 Run the setup and **one** selected dispatch in the same shell so the exit trap removes the brief.
 Set `bridge` as above, `repo` to the absolute workspace, `task` to the recorded task ID, `title` to the stable title
-and `mode` to the mapped bridge mode. Without MCP, choose a unique `--task-id` for a new request and reuse it
-across dispatches. Omitting it can attach work to an unrelated recent task.
+and `mode` to the mapped bridge mode. Set `depth` to the announced tier for the initial dispatch.
+Without MCP, reuse a unique `--task-id` per request to avoid attaching work to an unrelated recent task.
 
 ```bash
 brief_dir="$HOME/.cache/antigravity-codex-bridge/tmp"
@@ -159,17 +180,17 @@ cat > "$brief" <<'BRIEF'
 BRIEF
 ```
 
-**Plan challenge or council.** Use `standard` for Track B or `council` for independent investigation.
+**Planning or council.** Use `standard` for Track B or `council` for independent investigation.
 ```bash
 python3 "$bridge" consult --cwd "$repo" --task-id "$task" --title "$title" \
-  --collab-mode "$mode" --prompt-file "$brief"
+  --collab-mode "$mode" --collab-depth "$depth" --prompt-file "$brief"
 ```
 
 **Implementation.** Start a fresh coding session for a new request, post-merge iteration or explicit reset.
 Carry only relevant decisions and pointers. Aim for 20K–40K tokens of context across related turns.
 ```bash
 python3 "$bridge" run --schema run --cwd "$repo" --task-id "$task" --title "$title" \
-  --collab-mode "$mode" --prompt-file "$brief"
+  --collab-mode "$mode" --collab-depth "$depth" --prompt-file "$brief"
 ```
 
 **Continuation.** Save the coding `session_id` as `session` separately from consultation and review IDs.
@@ -192,8 +213,10 @@ python3 "$bridge" review --collab-mode review --uncommitted --cwd "$repo" \
   Schema options are mutually exclusive. `--output-schema <PATH>` selects a custom contract and `--no-schema`
   disables the default contract. `review` accepts neither a schema nor `--image`.
 - Use `run_command` with `WaitMsBeforeAsync: 10000` and `NotificationTimeoutSeconds: 300`.
-  When backgrounded, notify the user in one sentence, finish any independent preparation and yield for automatic wakeup.
-  Never poll in a loop. On a 300s notification check `manage_task{status}` once and allow progressing work to finish.
+  When backgrounded, notify the user in one sentence. Do bounded read-only prep, then yield for automatic wakeup.
+  Trace callers and impact, prepare a browser checklist or measure a stable, isolated pre-change performance baseline.
+  For Track B or core logic, prepare 1–3 private blind tests outside the repo. Run them immediately after handoff.
+  No host code writes, polling or dashboard updates mid-run. Check `manage_task{status}` once per 300s notification.
 
 ### Live control
 
@@ -248,7 +271,9 @@ Keep its branch by default. Never use `--force` to discard unreviewed dirty work
 
 ## 5. Act on the handoff
 
-Read `next_phase`, `structured_status`, `session_id` and the full `result_file` when present.
+Read `next_phase`, `structured_status` and `session_id`. **Always read the full `result_file` before adjudicating**
+structured output. Previews can omit decisions. Inspect every pending race lane's report before accepting a winner,
+even when the last worker completed normally. Resolve requests with the correct child.
 Exit 0 alone proves only process success. Check the working tree for partial edits before continuing.
 
 - Nonzero exit or `next_phase: blocked` (including `status: blocked`) takes precedence. Stop automatic dispatch,
@@ -256,13 +281,18 @@ Exit 0 alone proves only process success. Check the working tree for partial edi
 - Successful `consult` returns to `planning`. Successful `review` returns to `reviewing`.
   For `run`, `resume` and `fork`, independently review `completed` in `reviewing`. Investigate missing or invalid
   expected output before accepting any result.
+- **Early skeleton review.** Plan at most **1** checkpoint per justified milestone when a wrong interface would
+  cause widespread rework (Templates 3–4). `request_review` hands control to Antigravity in `reviewing`.
+  Check the skeleton, callers and focused tests before bulk edits. Record `review` and continue via Template 9
+  with `resume --phase codex_coding --schema run` on the same session. This leaves `fix_rounds` unchanged.
+  Use a fix round for an actual defect. A paused turn cannot be steered.
 - For `next_phase: clarifying`, group related questions into one reply. Cap clarification handoffs at
   **2 per milestone** across all three statuses. On a further request, stop and escalate as `blocked`.
 
 | `structured_status` | Antigravity action |
 | --- | --- |
 | `need_clarification` | Resolve `questions` by ID from requirements or code. Ask the user and wait if a decision remains. |
-| `proposal_deviation` | Compare `deviations` with the agreed contract. Accept or reject within scope. Obtain user approval before any contract change. |
+| `proposal_deviation` | Check each `planned`, `proposed_or_actual` and `reason` against the contract. Require concrete `file:line` or repro strings in `deviations[].evidence` and an accurate boolean `deviations[].requires_user_decision`. Resolve in-scope technical adjustments only. Wait for the user on true or any scope, business or contract change, even if misflagged. |
 | `need_external_help` | Read each `capability_requests` entry and relay verified evidence using the routes below. |
 
 - `web_search` → use `search_web` for live docs, release notes or issues. Verify source and version, then return the relevant fact and citation.
@@ -276,8 +306,6 @@ coding session. If essential evidence is unavailable, explain the gap and escala
 
 ## 6. Verify independently and close
 
-- **Blind checks.** For Track B or core logic, you may prepare 1–3 independent boundary or failure cases
-  outside the working tree while Codex works. Keep them unseen until handoff and run them immediately afterward.
 - **Audit every implementation and fix.** Inspect `git status`, staged and unstaged diffs and new files.
   Check protected paths, deletions, weakened tests, swallowed errors, security, compatibility and temporary files.
   Independently rerun relevant tests, typecheck, lint and build. Exercise 1–3 adversarial cases.
@@ -286,6 +314,10 @@ coding session. If essential evidence is unavailable, explain the gap and escala
   with `resume --phase codex_fixing --schema run --image "<SCREENSHOT_PATH>"`. Recheck after the fix.
 - **Review loop.** Log verified findings as `reviewing` / `review`. Use Template 5 with `resume --phase codex_fixing --schema run`.
   Include `file:line`, a minimal reproduction, expected behavior and regression check. Repeat independent verification.
+- **Layer 3 Reverse QA.** Codex reproduces first, fixes confirmed defects and preserves verified partial work.
+  Use `proposal_deviation` for a disproved finding or a safer alternative with side-effect evidence.
+  An inconclusive repro needs more evidence. Use `need_external_help` for missing capabilities or
+  `need_clarification` for conflicts. Antigravity verifies the evidence and escalates scope or contract changes.
 - **Circuit breaker.** At most **3 review-fix rounds per milestone or issue**. Count fixes separately from
   consultations, clarifications and milestone dispatches. Stop earlier after two consecutive non-converging fixes,
   an unapproved contract or architecture change, or an external blocker. Record `blocked` and escalate with evidence.

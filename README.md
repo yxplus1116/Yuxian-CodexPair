@@ -1,6 +1,14 @@
-# Codex Pair 2.0 for Antigravity
+# Codex Pair 2.1 for Antigravity
 
 Start with `/codex-pair` in a project chat. Antigravity investigates, plans and independently verifies the work. Your local Codex CLI challenges plans, implements approved changes and reviews diffs. Open **Codex Pair** from the side-pane **+** menu or left sidebar to follow the task.
+
+## What's new in 2.1
+
+- **Adaptive depth.** Antigravity announces `fast` (极速), `pair` (结对), `deep` (深度) or `critical` (关键) based on risk. History shows the selected depth. Track B always requires your approval.
+- **Independent planning.** Antigravity leads product and UI drafts. Codex leads deep technical work from neutral requirements. For high-risk designs, both plan independently before comparing trade-offs.
+- **Parallel verification prep.** While Codex codes, Antigravity traces callers and prepares private boundary checks against a stable baseline. It runs them after handoff.
+- **Early skeleton review.** Before a wide migration, Codex can pause once at a planned interface checkpoint. Look for **骨架审查** (`request_review`) in the timeline or candidate lane. Continuing after review leaves the fix count unchanged.
+- **Layer 3 Reverse QA.** Codex reproduces findings before fixing them and can challenge a mistaken or risky fix with evidence. Antigravity checks the full report and asks you before changing scope or contracts.
 
 ## Choose a workflow
 
@@ -12,7 +20,9 @@ Start with `/codex-pair` in a project chat. Antigravity investigates, plans and 
 | `/codex-pair --mode review Review my uncommitted changes` | Codex reviews the changes and Antigravity verifies each finding. You can also specify a base branch or commit. |
 | `/codex-pair --mode race Compare two ways to speed up this parser` | After explicit approval, Codex implements competing strategies in separate Git worktrees. Compare them before choosing a winner. |
 
-Antigravity interprets `--mode`. The bridge and MCP accept only `standard`, `council` and `review`. A race uses `--collab-mode standard`, MCP `collab_mode: "standard"` and isolated worker IDs. All five dispatch commands (`run`, `resume`, `fork`, `consult`, `review`) use your local `~/.codex/config.toml` defaults unless you request a model or effort override (`--model`, `--effort` or `-e`). A coding resume inherits task effort overrides.
+Antigravity interprets `--mode`. The bridge and MCP accept only `standard`, `council` and `review` as collaboration modes. A race uses `--collab-mode standard`, MCP `collab_mode: "standard"` and isolated worker IDs.
+
+All five dispatch commands (`run`, `resume`, `fork`, `consult`, `review`) use your local `~/.codex/config.toml` defaults unless you request a model or effort override (`--model`, `--effort` or `-e`). A coding resume inherits task effort overrides. Collaboration depth is separate. Set it with `--collab-depth` or the `collab_depth` field of `open_codex_pair`. Omit it on resume to keep the stored value.
 
 ## Work from the dashboard
 

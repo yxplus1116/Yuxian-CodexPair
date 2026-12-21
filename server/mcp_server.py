@@ -94,6 +94,11 @@ TOOLS_SPEC: list[dict[str, Any]] = [
                         "or review (Codex reverse review)."
                     ),
                 },
+                "collab_depth": {
+                    "type": "string",
+                    "enum": list(pair_store.COLLAB_DEPTHS),
+                    "description": "Optional collaboration depth. Omit to keep the task's current depth.",
+                },
                 "phase": {
                     "type": "string",
                     "enum": [*pair_store.OPEN_PHASES, "done", "blocked"],
@@ -338,6 +343,7 @@ def _handle_open_codex_pair(args: dict[str, Any]) -> dict[str, Any]:
         for k in (
             "title",
             "collab_mode",
+            "collab_depth",
             "phase",
             "active_actor",
             "summary",
@@ -373,6 +379,7 @@ def _handle_open_codex_pair(args: dict[str, Any]) -> dict[str, Any]:
             title=args.get("title"),
             track=args.get("track"),
             collab_mode=args.get("collab_mode"),
+            collab_depth=args.get("collab_depth"),
             phase=args.get("phase"),
             active_actor=args.get("active_actor"),
             milestone=args.get("milestone"),

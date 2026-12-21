@@ -3,8 +3,8 @@ import {
   AlertCircle, CheckCircle2, CircleDashed, ClipboardCheck, Clock3, Code2, FileSearch, Flag,
   Folder, GitBranch, Layers3, MessageCircleQuestion, MessagesSquare, Repeat, ScanSearch, Search, Zap, type LucideIcon,
 } from "lucide-react";
-import type { Phase, TaskRecord } from "../types";
-import { collabModes, fmtDuration, phases } from "../utils/format";
+import type { CollabDepth, Phase, TaskRecord } from "../types";
+import { collabDepthsMeta, collabModes, fmtDuration, phases } from "../utils/format";
 import { SessionButton } from "./Feedback";
 
 /** 实时与回放使用相同的阶段名称和颜色 */
@@ -17,6 +17,12 @@ const phaseIcons: Record<Phase, LucideIcon> = {
 export function PhaseBadge({ phase }: { phase: Phase }): JSX.Element {
   const Icon = phaseIcons[phase];
   return <span className="badge" data-tone={phases[phase].tone}><Icon strokeWidth={1.75} />{phases[phase].label}</span>;
+}
+
+/** 历史摘要与详情只标注已知的协作深度，旧归档不推断默认值 */
+export function DepthBadge({ depth }: { depth?: CollabDepth | null }): JSX.Element | null {
+  const meta = depth && collabDepthsMeta[depth];
+  return meta?.label ? <span className="badge" data-tone={meta.tone} title="协作深度">{meta.label}</span> : null;
 }
 
 /** 实时舞台只展示任务身份，历史详情默认保留阶段和会话操作 */
@@ -44,6 +50,7 @@ export function TaskHeading({ task, phase, compact = false, workspace, session, 
         {!compact && <PhaseBadge phase={phase} />}
         {!compact && task && <span className="badge"><Track strokeWidth={1.75} />{milestone ? "大需求里程碑" : "小改动直跑"}</span>}
         {!compact && mode && mode !== "standard" && <span className="badge">{collabModes[mode]}</span>}
+        {!compact && <DepthBadge depth={task?.collab_depth} />}
       </div>
       <div className="wrap task-info">
         {project && <span title={task?.cwd}><Folder strokeWidth={1.75} />{project}</span>}
