@@ -84,17 +84,17 @@ TOOLS_SPEC: list[dict[str, Any]] = [
                     "enum": ["track_a", "track_b"],
                     "description": "track_a (small direct execution) or track_b (large plan-then-approve).",
                 },
+                "collab_mode": {
+                    "type": "string",
+                    "enum": list(pair_store.COLLAB_MODES),
+                    "description": (
+                        "Collaboration orchestration mode: standard, council (dual-model debate), "
+                        "or review (Codex reverse review)."
+                    ),
+                },
                 "phase": {
                     "type": "string",
-                    "enum": [
-                        "planning",
-                        "awaiting_approval",
-                        "codex_coding",
-                        "reviewing",
-                        "codex_fixing",
-                        "done",
-                        "blocked",
-                    ],
+                    "enum": [*pair_store.OPEN_PHASES, "done", "blocked"],
                     "description": "Current pipeline stage.",
                 },
                 "active_actor": {
@@ -114,9 +114,12 @@ TOOLS_SPEC: list[dict[str, Any]] = [
                     "type": "string",
                     "enum": [
                         "plan",
+                        "consult",
                         "approval",
                         "dispatch",
+                        "clarify",
                         "review",
+                        "cross_review",
                         "review_fix",
                         "completed",
                         "blocked",
@@ -240,6 +243,7 @@ def _handle_open_codex_pair(args: dict[str, Any]) -> dict[str, Any]:
         args.get(k) is not None
         for k in (
             "title",
+            "collab_mode",
             "phase",
             "active_actor",
             "summary",
@@ -274,6 +278,7 @@ def _handle_open_codex_pair(args: dict[str, Any]) -> dict[str, Any]:
             task_id=args.get("task_id"),
             title=args.get("title"),
             track=args.get("track"),
+            collab_mode=args.get("collab_mode"),
             phase=args.get("phase"),
             active_actor=args.get("active_actor"),
             milestone=args.get("milestone"),
@@ -351,21 +356,15 @@ def _handle_get_task_detail(args: dict[str, Any]) -> dict[str, Any]:
 
     # Enrich each run event with compact previews (full log still loadable on demand)
     enriched = pair_store.repair_and_enrich_task(found, shared=pair_store.shared_sessions(tasks))
-    events_out: list[dict[str, Any]] = []
-    for ev in enriched["events"]:
-        e = dict(ev)
-        if e.get("prompt_file"):
-            ok, txt, trunc = pair_store.safe_read_artifact(e["prompt_file"], max_chars=16000)
+    for event in enriched["events"]:
+        for artifact in ("prompt", "last_message", "result"):
+            path = event.get(f"{artifact}_file")
+            if not path:
+                continue
+            ok, txt, trunc = pair_store.safe_read_artifact(path, max_chars=16000)
             if ok:
-                e["prompt_preview"] = txt
-                e["prompt_truncated"] = trunc
-        if e.get("last_message_file"):
-            ok, txt, trunc = pair_store.safe_read_artifact(e["last_message_file"], max_chars=16000)
-            if ok:
-                e["last_message_preview"] = txt
-                e["last_message_truncated"] = trunc
-        events_out.append(e)
-    enriched["events"] = events_out
+                event[f"{artifact}_preview"] = txt
+                event[f"{artifact}_truncated"] = trunc
 
     return {
         "content": [{"type": "text", "text": f"Loaded task {tid}"}],
@@ -417,6 +416,7 @@ def _handle_reset_live(args: dict[str, Any]) -> dict[str, Any]:
     wkey = str(args.get("workspace_key") or "")
     if wkey:
         previous = pair_store.read_live_status(wkey)
+        pair_store.clear_live_runs(wkey)
         pair_store.write_live_status(
             wkey,
             {

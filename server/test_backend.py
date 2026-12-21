@@ -1,12 +1,14 @@
 """Isolated regression tests for the Codex Pair bridge and dashboard."""
 
 import json
+import multiprocessing
 import os
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
@@ -81,6 +83,447 @@ class Sandbox(unittest.TestCase):
         subprocess.run([sys.executable, BRIDGE, *args, "--cwd", self.cwd, "--prompt", "test"],
                        env=dict(os.environ, CODEX_BIN=str(fake)), capture_output=True, check=True)
         return store.load_tasks(self.key)[0]
+
+
+def _append_events(cwd, barrier, worker, count):
+    """Start independent writers together so they contend for the same task archive"""
+    barrier.wait(timeout=15)
+    for index in range(count):
+        store.upsert_task_event(cwd=cwd, task_id="shared", event={
+            "kind": "review", "detail": f"{worker}-{index}",
+        })
+
+
+class WorkspaceLockTests(Sandbox):
+    """Exercise archive updates across real processes and on systems without flock"""
+
+    @unittest.skipIf(store.fcntl is None, "Requires POSIX advisory locks")
+    def test_concurrent_task_events(self):
+        """Every dispatched event must arrive exactly once, including concurrent task creation"""
+        ctx = multiprocessing.get_context("spawn")
+        workers, count = 4, 12
+        barrier = ctx.Barrier(workers)
+        processes = [ctx.Process(target=_append_events, args=(self.cwd, barrier, i, count))
+                     for i in range(workers)]
+        try:
+            for process in processes:
+                process.start()
+            for process in processes:
+                process.join(timeout=25)
+                self.assertEqual(process.exitcode, 0)
+        finally:
+            for process in processes:
+                if process.is_alive():
+                    process.kill()
+                    process.join()
+        task, = store.load_tasks(self.key)
+        self.assertEqual(task["task_id"], "shared")
+        self.assertCountEqual([event["detail"] for event in task["events"]],
+                              [f"{i}-{j}" for i in range(workers) for j in range(count)])
+
+    def test_lock_symlink_rejected(self):
+        """Never lock a redirected file, even if its target is missing"""
+        outside = self.root / "outside"
+        (self.archive / ".lock").symlink_to(outside)
+        with self.assertRaises(ValueError):
+            store.upsert_task_event(cwd=self.cwd, event={"kind": "plan"})
+        self.assertFalse(outside.exists())
+        self.assertFalse((self.archive / "tasks.json").exists())
+
+    def test_no_fcntl_fallback(self):
+        """Single-process writes stay available without POSIX file locks"""
+        with patch.object(store, "fcntl", None):
+            store.upsert_task_event(cwd=self.cwd, event={"kind": "plan"})
+        self.assertEqual(store.load_tasks(self.key)[0]["events"][0]["kind"], "plan")
+
+
+class OutputSchemaTests(unittest.TestCase):
+    """Keep the built-in contracts compatible with strict Structured Outputs"""
+
+    def assert_strict(self, schema):
+        """Check every nested object, including records inside arrays"""
+        if schema["type"] == "array":
+            self.assert_strict(schema["items"])
+        elif schema["type"] == "object":
+            self.assertIs(schema["additionalProperties"], False)
+            self.assertCountEqual(schema["required"], schema["properties"].keys())
+            for child in schema["properties"].values():
+                self.assert_strict(child)
+        else:
+            self.assertEqual(schema["type"], "string")
+
+    def test_builtin_schemas(self):
+        """Lock down the entry points and every handoff status"""
+        for name, key, choices in (
+            ("consult", "verdict", ["agree", "agree_with_changes", "challenge"]),
+            ("run", "status", ["completed", "need_clarification", "proposal_deviation",
+                               "need_external_help", "blocked"]),
+        ):
+            with self.subTest(name=name):
+                path = BRIDGE.parents[1] / "references" / "schemas" / f"{name}-output.schema.json"
+                schema = json.loads(path.read_text())
+                self.assert_strict(schema)
+                self.assertEqual(schema["properties"][key]["enum"], choices)
+
+
+class BridgeCliTests(Sandbox):
+    """Exercise actual bridge processes with deterministic, offline CLI responses"""
+
+    def setUp(self):
+        """Capture the actual child's argument list, cwd, stdin text and device type"""
+        super().setUp()
+        self.fake = self.root / "codex"
+        self.fake.write_text(f"#!{sys.executable}\n" + """
+import json, os, sys
+from pathlib import Path
+out = Path(sys.argv[sys.argv.index("-o") + 1])
+request = dict(argv=sys.argv[1:], cwd=os.getcwd(), prompt=sys.stdin.read(),
+               devnull=os.path.samestat(os.fstat(0), os.stat(os.devnull)))
+Path(__file__).with_name(out.name + ".request").write_text(json.dumps(request))
+if "CLI_ANSWER" in os.environ:
+    out.write_text(os.environ["CLI_ANSWER"])
+sys.stdout.write(os.environ.get("CLI_STREAM", ""))
+sys.exit(int(os.environ.get("CLI_EXIT", 0)))
+""")
+        self.fake.chmod(0o700)
+
+    def dispatch(self, *args, stream="", answer=None, exit_code=0, stdin=""):
+        """Return the archived summary, actual CLI inputs and bridge console for one run"""
+        env = dict(os.environ, CODEX_BIN=str(self.fake), CLI_STREAM=stream, CLI_EXIT=str(exit_code))
+        if answer is not None:
+            env["CLI_ANSWER"] = answer
+        with tempfile.TemporaryDirectory(dir=self.root) as directory:
+            summary = Path(directory) / "summary.json"
+            proc = subprocess.run([sys.executable, BRIDGE, *args, "--cwd", self.cwd, "--json-summary", summary],
+                                  env=env, capture_output=True, input=stdin, text=True, timeout=25)
+            self.assertEqual(proc.returncode, exit_code, proc.stderr)
+            record = json.loads(summary.read_text())
+        request = json.loads((self.root / (record["run_id"] + ".last.md.request")).read_text())
+        return record, request, proc.stdout
+
+    @unittest.skipIf(store.fcntl is None, "Requires POSIX advisory locks")
+    def test_concurrent_bridge_rounds(self):
+        """Each parallel CLI dispatch and its completion share one distinct round number"""
+        workers = 6
+        with ThreadPoolExecutor(workers) as pool:
+            futures = [pool.submit(self.dispatch, "run", "--task-id", "shared", "--prompt", str(i))
+                       for i in range(workers)]
+            rounds = {record["run_id"]: record["round_num"] for record, _, _ in (f.result() for f in futures)}
+        self.assertCountEqual(rounds.values(), range(1, workers + 1))
+        task, = store.load_tasks(self.key)
+        self.assertEqual(task["round_num"], workers)
+        for run_id, number in rounds.items():
+            start, end = [event for event in task["events"] if event["run_id"] == run_id]
+            self.assertEqual((start["kind"], end["kind"]), ("dispatch", "codex_done"))
+            for event in (start, end):
+                self.assertEqual(event["round_num"], number)
+                self.assertIn(f"第 {number} 轮", event["title"])
+
+    def test_explicit_round_wins(self):
+        """Formatting a round placeholder preserves other literal braces and caller data"""
+        event = {"title": "{round_num} {literal}"}
+        task = store.upsert_task_event(cwd=self.cwd, event=event, increment_round=True, round_num=7)
+        self.assertEqual((task["round_num"], task["events"][0]["title"]), (7, "7 {literal}"))
+        self.assertEqual(event["title"], "{round_num} {literal}")
+
+    def test_json_stream_and_exact_usage(self):
+        """Native usage wins over the local index and command payloads never fill the terminal"""
+        self.make_rollout(dict(input_tokens=9000, output_tokens=500))
+        first = dict(input_tokens=100, cached_input_tokens=70, cache_write_input_tokens=3,
+                     output_tokens=15, reasoning_output_tokens=2)
+        second = dict(input_tokens=200, cached_input_tokens=50, output_tokens=45, total_tokens=250)
+        command = dict(type="command_execution", command="/bin/zsh -lc 'git status'",
+                       aggregated_output="noisy-output" * 1000, exit_code=0)
+        events = [
+            dict(type="thread.started", thread_id="aabb-1234"), dict(type="turn.started"),
+            dict(type="item.started", item=dict(type="tool_call", tool="exec")),
+            dict(type="item.started", item=dict(command, exit_code=None)),
+            dict(type="item.completed", item=command),
+            dict(type="item.completed", item=dict(type="agent_message", phase="commentary", text="Checking files")),
+            dict(type="turn.completed", usage=first), dict(type="turn.started"),
+            dict(type="item.completed", item=dict(type="agent_message", phase="final_answer", text="All done")),
+            dict(type="turn.completed", usage=second),
+        ]
+        stream = "\n".join(map(json.dumps, events)) + "\n"
+        record, request, console = self.dispatch("run", "--prompt", "task", stream=stream)
+        self.assertIn("--json", request["argv"])
+        self.assertNotIn("--color", request["argv"])
+        self.assertNotIn("--output-schema", request["argv"])
+        self.assertEqual(record["session_id"], "aabb-1234")
+        self.assertEqual(Path(record["last_message_file"]).read_text(), "All done")
+        expected = dict(source="stdout", input_tokens=300, cached_input_tokens=120, cache_write_input_tokens=3,
+                        output_tokens=60, reasoning_output_tokens=2, total_tokens=365,
+                        uncached_input_tokens=180, billable_tokens=240, cache_hit_rate=0.4)
+        task = store.repair_and_enrich_task(store.load_tasks(self.key)[0])
+        self.assertEqual(record["token_usage"], expected)
+        self.assertEqual(task["events"][-1]["token_usage"], expected)
+        self.assertEqual(task["events"][-1]["detail"], "All done")
+        log = Path(record["log_file"]).read_text()
+        self.assertIn(log, console)
+        for text in ("git status", "exit 0", "Checking files", "All done", "240"):
+            self.assertIn(text, log)
+        for text in ("aggregated_output", "noisy-output", "item.completed"):
+            self.assertNotIn(text, console)
+
+    def test_live_updates_before_fast_process_exit(self):
+        """Even a run shorter than one heartbeat exposes the native session and progress hints"""
+        stream = "\n".join(map(json.dumps, [
+            dict(type="thread.started", thread_id="live-session"),
+            dict(type="item.started", item=dict(type="command_execution", command="npm test")),
+            dict(type="item.completed", item=dict(type="agent_message", phase="commentary", text="Read tests")),
+        ]))
+        with (patch.dict(os.environ, CODEX_BIN=str(self.fake), CLI_STREAM=stream),
+              patch.object(codex_bridge, "CODEX_CONFIG_PATH", self.root / "no-config"),
+              patch.object(store, "write_live_status", wraps=store.write_live_status) as publish,
+              patch.object(sys, "stdout")):
+            self.assertEqual(codex_bridge.main(["consult", "--cwd", str(self.cwd), "--prompt", "Assess"]), 0)
+        live = [entry.args[1] for entry in publish.call_args_list if entry.args[1].get("running")]
+        self.assertEqual(live[1]["session_id"], "live-session")
+        self.assertEqual([item["last_action"] for item in live[-2:]], ["正在运行自动化测试", "Read tests"])
+        self.assertTrue(all(item["phase"] == "consulting" for item in live))
+        self.assertEqual(store.read_live_runs(self.key), [])
+
+    def test_native_hints_and_malformed_events(self):
+        """Classify commands without exposing their arguments in live status"""
+        parser = codex_bridge.CodexStream()
+        for item, hint in (
+            (dict(type="command_execution", command="/bin/zsh -lc 'npm test'"), "正在运行自动化测试"),
+            (dict(type="agent_message", phase="commentary", text="Reading docs"), "Reading docs"),
+            (dict(type="file_change", changes=[{"path": "src/index.py"}]), "正在修改 index.py"),
+            (dict(type="mcp_tool_call", tool="docs"), "正在调用 docs"),
+            (dict(type="reasoning", text="private"), "正在分析任务"),
+            (dict(type="web_search", query="abc"), "正在搜索网页"),
+        ):
+            line, actual = parser.feed(json.dumps(dict(type="item.completed", item=item)))
+            self.assertEqual(actual, hint)
+            self.assertNotIn("private", line)
+        for event in (dict(type="turn.failed", error={"message": "retry"}), dict(type="error", message="retry")):
+            self.assertEqual(parser.feed(json.dumps(event))[1], "retry")
+        for event in (dict(type="item.completed", item=[]), dict(type="turn.completed", usage={"input_tokens": -1})):
+            parser.feed(json.dumps(event))
+        self.assertIsNone(parser.usage)
+        for text in ('{"type":', '{"type": 1}', "normal output\n"):
+            self.assertEqual(parser.feed(text)[0], text)
+
+    def test_plain_text_fallback_and_opt_out(self):
+        """Unmodified banners still supply session and token information even in default JSON mode"""
+        for mode, flags in (("run", []), ("run", ["--no-json"]), ("resume", ["--no-json"])):
+            record, request, _ = self.dispatch(mode, "--prompt", "work", *flags, stream=BANNER + BODY)
+            argv = request["argv"]
+            self.assertEqual("--json" in argv, not flags)
+            self.assertEqual("--color" in argv, bool(flags and mode == "run"))
+            self.assertNotIn("--output-schema", argv)
+            self.assertEqual(Path(record["log_file"]).read_text(), BANNER + BODY)
+            self.assertEqual(record["session_id"], "aabb-1234")
+            self.assertEqual(record["token_usage"], {"source": "stdout", "billable_tokens": 466376})
+
+    def test_structured_handoffs(self):
+        """Both exec and resume publish the actual handoff phase to all readers"""
+        for index, (status, phase) in enumerate((
+            ("need_clarification", "clarifying"), ("proposal_deviation", "clarifying"),
+            ("need_external_help", "clarifying"), ("blocked", "blocked"), ("completed", "reviewing"),
+        )):
+            with self.subTest(status=status):
+                mode = "resume" if index % 2 else "run"
+                result = dict(status=status, summary="检查结果", residual_risks=[], verification=[],
+                              questions=[dict(id="a", topic="path", question="Which file?",
+                                              options=["a"], recommended="a")],
+                              capability_requests=[dict(type="browser_verify", query="check form", context="mobile")],
+                              deviations=[dict(planned="before", proposed_or_actual="after", reason="safer")])
+                stream = json.dumps(dict(type="item.completed", item=dict(
+                    type="agent_message", phase="final_answer", text=json.dumps(result))))
+                record, request, console = self.dispatch(
+                    mode, "--schema", "run", "--prompt", "build", "--collab-mode", "council", stream=stream)
+                argv = request["argv"]
+                self.assertIn("--json", argv)
+                self.assertEqual(Path(argv[argv.index("--output-schema") + 1]).name, "run-output.schema.json")
+                self.assertEqual((record["next_phase"], record["next_actor"]), (phase, "antigravity"))
+                task = store.load_tasks(self.key)[0]
+                self.assertEqual(task["collab_mode"], "council")
+                for item in (task, store.read_live_status(self.key)):
+                    self.assertEqual((item["phase"], item["active_actor"]), (phase, "antigravity"))
+                done = task["events"][-1]
+                if phase in ("clarifying", "blocked"):
+                    self.assertNotIn("完成", done["title"])
+                    self.assertEqual(done["title"], store.read_live_status(self.key)["last_action"])
+                for item in (record, done):
+                    self.assertEqual(item["structured_status"], status)
+                    self.assertEqual(item["structured_result"], result)
+                    self.assertEqual(json.loads(Path(item["result_file"]).read_text()), result)
+                for text in (status, "Which file?", "check form", "safer"):
+                    self.assertIn(text, done["detail"])
+                for text in ("structured_status", "result_file", "Which file?", "check form"):
+                    self.assertIn(text, console.split("=== CODEX PAIR BRIDGE RESULT ===")[1])
+
+    def test_custom_schema_and_failed_exit(self):
+        """The output file wins over a streamed answer and a failed exit always blocks"""
+        schema = self.root / "custom schema.json"
+        schema.write_text('{"type":"object"}')
+        result = dict(status="completed", summary="a" * 25000, questions=[{"question": "keep this"}])
+        stream = json.dumps(dict(type="item.completed", item=dict(
+            type="agent_message", phase="final_answer", text='{"status":"need_clarification"}')))
+        record, request, _ = self.dispatch("run", "--output-schema", schema, "--prompt", "build",
+                                           stream=stream, answer=json.dumps(result), exit_code=7)
+        self.assertIn(str(schema), request["argv"])
+        self.assertEqual((record["structured_status"], record["next_phase"]), ("completed", "blocked"))
+        self.assertEqual(store.read_live_status(self.key)["phase"], "blocked")
+        self.assertEqual(json.loads(Path(record["result_file"]).read_text()), result)
+        self.assertEqual(record["structured_result"]["questions"], result["questions"])
+        self.assertLessEqual(len(json.dumps(record["structured_result"], ensure_ascii=False)),
+                             codex_bridge.STRUCTURED_RESULT_LIMIT)
+
+    def test_resume_new_phases_and_noncontract_answer(self):
+        """A resumed consultation or reverse review is not counted as a review fix"""
+        for phase in ("consulting", "cross_reviewing"):
+            record, request, _ = self.dispatch("resume", "--phase", phase, "--no-schema",
+                                                "--prompt", "continue", answer='{"extra":true}')
+            self.assertNotIn("--output-schema", request["argv"])
+            self.assertNotIn("structured_status", record)
+            self.assertEqual((record["phase"], record["next_phase"]), (phase, "reviewing"))
+            task = store.load_tasks(self.key)[0]
+            self.assertEqual(task["events"][-1]["detail"], '{"extra":true}')
+            self.assertEqual(store.summarize_task_card(task)["fix_rounds"], 0)
+
+    def prepare_read_only_task(self):
+        """Seed pending edits, a distinct archived change and private local CLI preferences"""
+        self.enterContext(patch.dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull))
+        subprocess.run(["git", "init", "-q", self.cwd], check=True)
+        subprocess.run(["git", "-C", self.cwd, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                        "commit", "--allow-empty", "-qm", "base"], check=True)
+        (self.cwd / "pending.txt").write_text("pending")
+        config = self.root / ".codex/config.toml"
+        config.parent.mkdir()
+        config.write_text('model = "local-model"\nmodel_reasoning_effort = "local-effort"\n')
+        change = dict(path="previous.txt", status="M", added=2, deleted=1, is_binary=False)
+        return store.upsert_task_event(cwd=self.cwd, task_id="planned", changed_files=[change["path"]],
+                                       file_changes=[change], effort_override="prior")
+
+    def assert_read_only(self, before, record, request, kind, phase, next_phase):
+        """A read-only operation must not claim unrelated worktree edits or force local defaults"""
+        argv = request["argv"]
+        self.assertNotIn("-m", argv)
+        self.assertFalse(any(value.startswith("model_reasoning_effort=") for value in argv))
+        self.assertEqual((record["model"], record["effort"]), ("local-model", "local-effort"))
+        self.assertEqual((record["sandbox"], record["phase"], record["next_phase"]), ("read-only", phase, next_phase))
+        self.assertEqual(record["git_head_before"], git_diff.git_head(self.cwd))
+        self.assertEqual(record["git_head_after"], record["git_head_before"])
+        self.assertTrue(record["git_branch"])
+        self.assertFalse(list((self.archive / "runs").glob("*.diff")))
+        task, = store.load_tasks(self.key)
+        self.assertEqual(task["changed_files"], before["changed_files"])
+        self.assertEqual(task["file_changes"], before["file_changes"])
+        self.assertEqual(task["phase"], next_phase)
+        self.assertEqual(store.read_live_status(self.key)["phase"], next_phase)
+        start, done = task["events"][-2:]
+        self.assertEqual((start["actor"], start["kind"], start["phase"]), ("antigravity", kind, phase))
+        self.assertEqual((done["actor"], done["kind"], done["phase"]), ("codex", "codex_done", phase))
+        self.assertEqual(done["mode"], record["mode"])
+
+    def test_consult_defaults_and_archived_verdict(self):
+        """Consultation challenges a plan, records the verdict and returns to planning"""
+        before = self.prepare_read_only_task()
+        result = dict(verdict="challenge", summary="Check locking", risks=[
+            dict(severity="high", area="store", detail="lost events")], counter_proposals=[],
+            open_questions=[dict(question="Which lock?", options=["flock"], recommended="flock")],
+            reusable_code_pointers=["server/pair_store.py"])
+        record, request, console = self.dispatch(
+            "consult", "--prompt", "plan", "--collab-mode", "council", "--task-id", "planned",
+            "--ephemeral", "--image", self.cwd / "image.png", "--milestone", "M2", answer=json.dumps(result))
+        self.assert_read_only(before, record, request, "consult", "consulting", "planning")
+        argv = request["argv"]
+        self.assertEqual(argv[0], "exec")
+        self.assertEqual(argv[argv.index("-s") + 1], "read-only")
+        self.assertEqual(Path(argv[argv.index("--output-schema") + 1]).name, "consult-output.schema.json")
+        self.assertTrue({"--json", "--ephemeral", "-i"} <= set(argv))
+        self.assertEqual((record["mode"], record["collab_mode"]), ("consult", "council"))
+        self.assertEqual(json.loads(Path(record["result_file"]).read_text()), result)
+        done = store.load_tasks(self.key)[0]["events"][-1]
+        self.assertEqual(done["structured_status"], "challenge")
+        for text in ("challenge", "Check locking", "lost events", "Which lock?"):
+            self.assertIn(text, done["detail"])
+        self.assertIn("verdict", console)
+
+    def test_consult_resume_and_schema_controls(self):
+        """A resumed consultation uses the selected conversation with read-only sandbox config"""
+        store.upsert_task_event(cwd=self.cwd, codex_session_id="existing", effort_override="prior")
+        for selection in (("--last",), ("--session", "existing")):
+            record, request, _ = self.dispatch("consult", *selection, "--prompt", "ask", "--no-schema", "--no-json")
+            argv = request["argv"]
+            self.assertEqual(argv[:2], ["exec", "resume"])
+            self.assertTrue({'sandbox_mode="read-only"', "existing"} <= set(argv))
+            self.assertFalse({"-C", "-s", "--json", "--color", "--output-schema"} & set(argv))
+            self.assertFalse(any(v.startswith("model_reasoning_effort=") for v in argv))
+            self.assertEqual((record["mode"], record["next_phase"]), ("consult", "planning"))
+        schema = self.root / "custom.json"
+        schema.write_text('{"type":"object"}')
+        record, request, _ = self.dispatch("consult", "--prompt", "ask", "--output-schema", schema, "--no-json",
+                                           "--model", "model-x", "-e", "low", exit_code=3)
+        argv = request["argv"]
+        self.assertEqual(argv[argv.index("--output-schema") + 1], str(schema))
+        self.assertTrue({"--color", "never", "-m", "model-x", 'model_reasoning_effort="low"'} <= set(argv))
+        self.assertEqual(record["next_phase"], "blocked")
+
+    def test_review_native_scopes(self):
+        """Native scopes always run in the target cwd with no prompt and a null input device"""
+        before = self.prepare_read_only_task()
+        for scope in ((), ("--uncommitted",), ("--base", "main"), ("--commit", "c0ffee")):
+            with self.subTest(scope=scope):
+                record, request, _ = self.dispatch(
+                    "review", *scope, "--collab-mode", "review", "--task-id", "planned", "--title", "Review M2",
+                    "--ephemeral", "--worktree", "--skip-git-repo-check", answer="Findings", stdin="not a prompt")
+                self.assert_read_only(before, record, request, "cross_review", "cross_reviewing", "reviewing")
+                argv = request["argv"]
+                self.assertEqual(argv[:2], ["exec", "review"])
+                self.assertEqual(request["cwd"], str(self.cwd))
+                self.assertTrue(request["devnull"])
+                self.assertEqual(request["prompt"], "")
+                self.assertEqual((record["mode"], record["collab_mode"]), ("review", "review"))
+                self.assertFalse({"-", "-C", "-s", "--cd", "--sandbox", "--color", "--output-schema"} & set(argv))
+                self.assertTrue({"--json", "--worktree", "--ephemeral", "--skip-git-repo-check"} <= set(argv))
+                self.assertEqual(argv[argv.index("--title") + 1], "Review M2")
+                expected = scope or ("--uncommitted",)
+                offset = argv.index(expected[0])
+                self.assertEqual(argv[offset:offset + len(expected)], list(expected))
+                self.assertEqual(len({"--uncommitted", "--base", "--commit"} & set(argv)), 1)
+
+    def test_review_prompt_scope_and_overrides(self):
+        """Custom instructions carry any requested scope in the prompt instead of conflicting flags"""
+        path = self.root / "brief.md"
+        path.write_text("Focus on UI")
+        for scope, source, expected in (
+            ((), ("--prompt", "Focus on UI"), None),
+            (("--base", "release"), ("--prompt-file", path), "release"),
+            (("--commit", "abcd123"), ("--prompt-stdin",), "abcd123"),
+            (("--uncommitted",), ("--prompt", "Focus on UI"), "uncommitted"),
+        ):
+            with self.subTest(scope=scope):
+                record, request, _ = self.dispatch("review", *scope, *source, "--model", "reverse",
+                                                    "--effort", "low", "--no-json", stdin="Focus on UI")
+                argv = request["argv"]
+                self.assertEqual(argv[-1], "-")
+                self.assertFalse(request["devnull"])
+                self.assertFalse({"--json", "-C", "-s", "--color", "--output-schema",
+                                  "--uncommitted", "--base", "--commit"} & set(argv))
+                self.assertTrue({"-m", "reverse", 'model_reasoning_effort="low"'} <= set(argv))
+                prompt = request["prompt"]
+                self.assertEqual(Path(record["prompt_file"]).read_text().strip(), prompt)
+                if expected:
+                    self.assertIn(expected, prompt.splitlines()[0])
+                    self.assertTrue(prompt.endswith("\n\nFocus on UI"))
+                else:
+                    self.assertEqual(prompt, "Focus on UI")
+
+    def test_invalid_options_stop_before_dispatch(self):
+        """Conflicting review scopes and missing schemas cannot create a running task"""
+        for args in (("review", "--base", "main", "--uncommitted"), ("review", "--schema", "run"),
+                     ("run", "--schema", "run", "--no-schema"),
+                     ("consult", "--output-schema", self.root / "missing.json")):
+            proc = subprocess.run([sys.executable, BRIDGE, *args, "--cwd", self.cwd, "--prompt", "test"],
+                                  env=dict(os.environ, CODEX_BIN=str(self.fake)), capture_output=True, timeout=15)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertNotIn(b"Traceback", proc.stderr)
+        self.assertEqual(store.load_tasks(self.key), [])
+        self.assertEqual(store.read_live_status(self.key), {})
 
 
 class OutputTests(Sandbox):
@@ -201,6 +644,177 @@ class OpenPairTests(Sandbox):
         self.assertEqual(task["events"][-1]["kind"], "plan")
         self.assertEqual(task["events"][-1]["actor"], "antigravity")
 
+    def test_collaboration_schema_and_updates(self):
+        """The advertised stages and modes must survive both full and mode-only tool calls"""
+        spec = next(tool for tool in mcp_server.TOOLS_SPEC if tool["name"] == "open_codex_pair")
+        props = spec["inputSchema"]["properties"]
+        self.assertEqual(props["phase"]["enum"], [
+            "planning", "consulting", "awaiting_approval", "codex_coding", "clarifying",
+            "reviewing", "cross_reviewing", "codex_fixing", "done", "blocked",
+        ])
+        self.assertEqual(props["event_kind"]["enum"], [
+            "plan", "consult", "approval", "dispatch", "clarify", "review", "cross_review",
+            "review_fix", "completed", "blocked",
+        ])
+        self.assertEqual(props["collab_mode"]["enum"], ["standard", "council", "review"])
+        open_pair = mcp_server.TOOL_HANDLERS["open_codex_pair"]
+        args = {"cwd": str(self.cwd), "task_id": "debate"}
+        open_pair(dict(args, collab_mode="council"))
+        for phase, kind, actor in (("consulting", "consult", "antigravity"), ("clarifying", "clarify", "codex"),
+                                   ("cross_reviewing", "cross_review", "codex")):
+            result = open_pair(dict(args, phase=phase, event_kind=kind, active_actor=actor))
+            state = result["structuredContent"]
+            task = state["active_task"]
+            event = task["events"][-1]
+            self.assertEqual((task["phase"], state["live"]["phase"]), (phase, phase))
+            self.assertEqual((event["kind"], event["actor"]), (kind, actor))
+            self.assertEqual((task["collab_mode"], state["history"][0]["collab_mode"]), ("council", "council"))
+        state = open_pair(dict(args, collab_mode="review"))["structuredContent"]
+        self.assertEqual(state["active_task"]["collab_mode"], "review")
+        self.assertEqual(state["history"][0]["event_count"], 3)
+        self.assertEqual(store.load_tasks(self.key)[0]["collab_mode"], "review")
+        task = open_pair(dict(args, active_actor="codex", event_kind="approval"))["structuredContent"]["active_task"]
+        self.assertEqual(task["events"][-1]["actor"], "user")
+
+    def test_structured_result_previews_and_archive_boundary(self):
+        """Preserve structured results and preview only files inside the archive, without storing previews"""
+        result = self.log.with_suffix(".result.json")
+        result.write_text("prefix" + "审" * 16000)
+        prompt = self.log.with_suffix(".prompt.md")
+        prompt.write_text("brief")
+        last = self.log.with_suffix(".last.md")
+        last.write_text("report")
+        outside = self.root / "outside.json"
+        outside.write_text("private")
+        link = self.log.with_suffix(".link.json")
+        link.symlink_to(outside)
+        fields = {"structured_status": "clarify", "structured_result": {"questions": ["scope?"]},
+                  "result_file": str(result)}
+        task = store.upsert_task_event(cwd=self.cwd, event={
+            "kind": "codex_done", "prompt_file": str(prompt), "last_message_file": str(last), **fields,
+        })
+        for path in (last, outside, link):
+            store.upsert_task_event(cwd=self.cwd, event={"kind": "clarify", "result_file": str(path)})
+        response = mcp_server.TOOL_HANDLERS["codex_pair_get_task_detail"]({
+            "workspace_key": self.key, "task_id": task["task_id"],
+        })
+        self.assertFalse(response["isError"])
+        run, short, denied, redirected = response["structuredContent"]["task"]["events"]
+        self.assertEqual({key: run[key] for key in fields}, fields)
+        self.assertEqual((run["prompt_preview"], run["last_message_preview"]), ("brief", "report"))
+        self.assertEqual((run["result_preview"], run["result_truncated"]), ("审" * 16000, True))
+        self.assertEqual((short["result_preview"], short["result_truncated"]), ("report", False))
+        for event in (denied, redirected):
+            self.assertNotIn("result_preview", event)
+            self.assertNotIn("result_truncated", event)
+        self.assertNotIn("result_preview", store.load_tasks(self.key)[0]["events"][0])
+
+
+class LiveRunTests(Sandbox):
+    """Keep concurrent progress independent of the single legacy dashboard snapshot"""
+
+    def test_legacy_status_without_run_id(self):
+        """A legacy status remains a single file and dead-process repair stays in memory"""
+        path = self.archive / "live.json"
+        payload = {"running": True, "pid": 123, "active_actor": "codex"}
+        now = "2026-12-19T02:00:00Z"
+        with patch.object(store, "utc_now_iso", return_value=now):
+            store.write_live_status(self.key, payload)
+        saved = dict(payload, workspace_key=self.key, updated_at=now)
+        with patch.object(store, "is_pid_alive", return_value=False):
+            self.assertEqual(store.read_live_status(self.key),
+                             dict(saved, running=False, active_actor="idle", stale_process_exited=True))
+        self.assertEqual(json.loads(path.read_text()), saved)
+        self.assertFalse((self.archive / "live_runs").exists())
+
+    def test_run_order_updates_and_legacy_status(self):
+        """Sort by start and update time, replace heartbeats, and finish only the named run"""
+        live_file = self.archive / "live.json"
+        runs = self.archive / "live_runs"
+        for run_id, start, second in (("a", 2, 3), ("b", 2, 1), ("C.1_-", 1, 5)):
+            payload = {"run_id": run_id, "running": True, "started_epoch": start, "pid": os.getpid()}
+            now = f"2026-12-19T02:00:0{second}Z"
+            with patch.object(store, "utc_now_iso", return_value=now):
+                store.write_live_status(self.key, payload)
+            expected = dict(payload, workspace_key=self.key, updated_at=now)
+            self.assertEqual(json.loads(live_file.read_text()), expected)
+            self.assertEqual(json.loads((runs / f"{run_id}.json").read_text()), expected)
+        self.assertEqual([r["run_id"] for r in store.read_live_runs(self.key)], ["C.1_-", "b", "a"])
+        store.write_live_status(self.key, {"run_id": "a", "running": True, "started_epoch": 3})
+        store.write_live_status(self.key, {"run_id": "b", "running": False})
+        self.assertFalse((runs / "b.json").exists())
+        live = store.read_live_status(self.key)
+        self.assertFalse(live["running"])
+        self.assertTrue(store.list_workspaces()[0]["running"])
+        self.assertEqual([(r["run_id"], r["started_epoch"]) for r in live["active_runs"]], [("C.1_-", 1), ("a", 3)])
+
+        store.write_live_status(self.key, {"running": False, "phase": "reviewing"})
+        self.assertNotIn("active_runs", json.loads(live_file.read_text()))
+        self.assertEqual(store.read_live_status(self.key)["active_runs"], live["active_runs"])
+        for run_id in ("a", "C.1_-", "missing"):
+            store.write_live_status(self.key, {"run_id": run_id})
+        self.assertNotIn("active_runs", store.read_live_status(self.key))
+        self.assertFalse(store.list_workspaces()[0]["running"])
+
+    def test_stale_and_malformed_snapshots(self):
+        """One crashed process or malformed file cannot hide other active runs"""
+        runs = self.archive / "live_runs"
+        store.write_live_status(self.key, {"run_id": "alive", "running": True})
+        store.write_live_status(self.key, {"run_id": "dead", "running": True, "pid": 123, "active_actor": "codex"})
+        (runs / "stopped.json").write_text('{"running": false}')
+        (runs / "broken.json").write_text("{")
+        (runs / "list.json").write_text("[]")
+        (runs / "bad.json").write_text('{"run_id":"bad","running":true,"started_epoch":[]}')
+        with patch.object(store, "is_pid_alive", return_value=False):
+            live = store.read_live_status(self.key)
+        self.assertEqual((live["running"], live["stale_process_exited"], live["active_actor"]), (False, True, "idle"))
+        self.assertEqual([r["run_id"] for r in live["active_runs"]], ["alive"])
+        self.assertFalse((runs / "dead.json").exists())
+        self.assertFalse((runs / "stopped.json").exists())
+        (self.archive / "live.json").write_text("[]")
+        self.assertEqual(store.read_live_status(self.key), {"active_runs": live["active_runs"]})
+
+    def test_invalid_ids_and_redirects(self):
+        """Reject unsafe writes before replacing either live file and skip links on read and reset"""
+        store.write_live_status(self.key, {"running": False})
+        live_file = self.archive / "live.json"
+        before = live_file.read_bytes()
+        runs = self.archive / "live_runs"
+        self.assertFalse(runs.exists())
+        for invalid in ("", ".", "..", "../outside", "a/b", "a\\b", "a b", "a\n", None, 42):
+            with self.subTest(run_id=invalid), self.assertRaises(ValueError):
+                store.write_live_status(self.key, {"run_id": invalid, "running": True})
+        runs.symlink_to(self.root)
+        for action in (store.read_live_runs, store.clear_live_runs, store.read_live_status):
+            with self.assertRaises(ValueError):
+                action(self.key)
+        with self.assertRaises(ValueError):
+            store.write_live_status(self.key, {"run_id": "outside", "running": True})
+        runs.unlink()
+        runs.mkdir()
+        outside = self.root / "outside.json"
+        content = '{"run_id":"linked","running":true}'
+        outside.write_text(content)
+        (runs / "linked.json").symlink_to(outside)
+        for running in (True, False):
+            with self.assertRaises(ValueError):
+                store.write_live_status(self.key, {"run_id": "linked", "running": running})
+        self.assertEqual(store.read_live_runs(self.key), [])
+        store.clear_live_runs(self.key)
+        self.assertEqual(outside.read_text(), content)
+        self.assertEqual(live_file.read_bytes(), before)
+
+    def test_reset_all_runs(self):
+        """Manual reset clears every indicator and preserves the configured effort"""
+        for run_id in ("first", "second"):
+            store.write_live_status(self.key, {"run_id": run_id, "running": True, "effort_override": "high"})
+        (self.archive / "live_runs" / "abandoned.tmp").write_text("{")
+        result = mcp_server.TOOL_HANDLERS["codex_pair_reset_live"]({"workspace_key": self.key})
+        live = result["structuredContent"]["live"]
+        self.assertEqual((live["running"], live["active_actor"], live["effort_override"]), (False, "idle", "high"))
+        self.assertNotIn("active_runs", live)
+        self.assertEqual(list((self.archive / "live_runs").iterdir()), [])
+
 
 class DashboardLogTests(Sandbox):
     """Keep dashboard previews and the full-log action tied to the same run"""
@@ -254,6 +868,83 @@ class DashboardLogTests(Sandbox):
         outside.write_text("private")
         for path in (None, str(outside), str(self.log.with_name("missing.log"))):
             self.assertEqual(store.read_tail_with_meta(path, 5, 3), ("", False))
+
+
+class CollaborationTests(Sandbox):
+    """Exercise consultation, clarification and independent review across task updates"""
+
+    def test_mode_and_reopening_phases(self):
+        """Only follow-up phases implicitly reopen a completed task, preserving its mode"""
+        task = store.upsert_task_event(cwd=self.cwd, phase="consulting", collab_mode="council")
+        tid = task["task_id"]
+        for phase in ("reviewing", "cross_reviewing", "clarifying", "codex_fixing", "done"):
+            with self.subTest(phase=phase):
+                store.upsert_task_event(cwd=self.cwd, phase="done", task_id=tid)
+                updated = store.upsert_task_event(cwd=self.cwd, phase=phase)
+                self.assertEqual((updated["task_id"], updated["phase"], updated["collab_mode"]),
+                                 (tid, phase, "council"))
+                self.assertEqual(updated["finished_at"] is None, phase != "done")
+        for phase in ("planning", "consulting", "awaiting_approval", "codex_coding"):
+            with self.subTest(phase=phase):
+                store.upsert_task_event(cwd=self.cwd, task_id=tid, phase="done")
+                updated = store.upsert_task_event(cwd=self.cwd, task_id=tid, phase=phase)
+                self.assertIsNone(updated["finished_at"])
+        store.upsert_task_event(cwd=self.cwd, phase="done", collab_mode="review")
+        self.assertEqual(store.load_tasks(self.key)[0]["collab_mode"], "review")
+        fresh = store.upsert_task_event(cwd=self.cwd, phase="consulting")
+        self.assertNotEqual(fresh["task_id"], tid)
+        self.assertEqual(fresh["collab_mode"], "standard")
+        store.upsert_task_event(cwd=self.cwd, task_id=tid, phase="clarifying")
+        self.assertEqual([t["task_id"] for t in store.load_tasks(self.key)], [tid, fresh["task_id"]])
+        with self.assertRaises(ValueError):
+            store.upsert_task_event(cwd=self.cwd, collab_mode="unknown")
+
+    def test_legacy_mode_is_read_only(self):
+        """Existing archives gain a mode on cards and detail without a data migration"""
+        task = store.upsert_task_event(cwd=self.cwd)
+        del task["collab_mode"]
+        store.save_tasks(self.key, [task])
+        original = (self.archive / "tasks.json").read_bytes()
+        state = store.build_dashboard_state(self.key)
+        for view in (state["active_task"], state["history"][0], store.repair_and_enrich_task(task)):
+            self.assertEqual(view["collab_mode"], "standard")
+        self.assertNotIn("collab_mode", task)
+        self.assertEqual((self.archive / "tasks.json").read_bytes(), original)
+
+    def test_host_turns_exclude_codex_authors(self):
+        """A question from Codex is not another host turn, even when it supplies token usage"""
+        events = [{"kind": kind, "actor": "antigravity"} for kind in ("consult", "clarify", "cross_review")]
+        events.extend([
+            {"kind": "clarify", "actor": "codex", "token_usage": {"billable_tokens": 123}},
+            {"kind": "cross_review", "actor": "codex"},
+            {"kind": "completed", "actor": "idle"},
+            {"kind": "blocked", "actor": "user"},
+        ])
+        usage, = store.compute_model_usage({"events": events})
+        self.assertEqual((usage["actor"], usage["runs"], usage["tokens_available"]), ("antigravity", 5, False))
+
+    def test_resume_fix_rounds_by_phase(self):
+        """Only explicit fixes and pre-phase resumes affect first-pass statistics"""
+        for phase in (None, "", "codex_fixing", "codex_coding", "consulting", "cross_reviewing", "clarifying"):
+            with self.subTest(phase=phase):
+                event = {"kind": "codex_done", "mode": "resume", "phase": phase}
+                card = store.summarize_task_card({"events": [event, dict(event, mode="exec")]})
+                self.assertEqual(card["fix_rounds"], 1 if phase in (None, "", "codex_fixing") else 0)
+
+    def test_wall_time_uses_matching_active_run(self):
+        """Time advances only for running Codex phases, including when another worker just finished"""
+        task = store.upsert_task_event(cwd=self.cwd, phase="consulting")
+        task.update(started_at="2026-12-19T02:00:00Z", updated_at="2026-12-19T02:01:00Z")
+        store.write_live_status(self.key, {"running": True, "run_id": "first", "task_id": task["task_id"]})
+        with patch.object(store, "utc_now_iso", return_value="2026-12-19T02:03:00Z"):
+            self.assertEqual(store._wall_duration(task), 180)
+            store.write_live_status(self.key, {"running": False, "run_id": "other", "task_id": "other"})
+            for phase in ("consulting", "cross_reviewing"):
+                self.assertEqual(store._wall_duration(dict(task, phase=phase)), 180)
+            self.assertEqual(store._wall_duration(dict(task, task_id="other")), 60)
+            self.assertEqual(store._wall_duration(dict(task, phase="clarifying")), 60)
+            store.write_live_status(self.key, {"running": False, "run_id": "first"})
+            self.assertEqual(store._wall_duration(task), 60)
 
 
 class TaskTimingTests(Sandbox):

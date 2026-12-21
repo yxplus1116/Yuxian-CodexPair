@@ -65,7 +65,10 @@ const statuses = [
   { id: "blocked", label: "需介入" },
 ] as const;
 type Status = typeof statuses[number]["id"];
-const activePhases = new Set<Phase>(["planning", "awaiting_approval", "codex_coding", "reviewing", "codex_fixing"]);
+const activePhases = new Set<Phase>([
+  "planning", "consulting", "awaiting_approval", "codex_coding", "clarifying",
+  "reviewing", "cross_reviewing", "codex_fixing",
+]);
 
 /** 计数和列表共用同一组阶段判断 */
 function hasStatus(card: TaskCard, status: Status): boolean {

@@ -1,0 +1,67 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["status", "summary", "questions", "capability_requests", "deviations", "residual_risks", "verification"],
+  "properties": {
+    "status": {
+      "type": "string",
+      "enum": ["completed", "need_clarification", "proposal_deviation", "need_external_help", "blocked"]
+    },
+    "summary": {"type": "string"},
+    "questions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "topic", "question", "options", "recommended"],
+        "properties": {
+          "id": {"type": "string"},
+          "topic": {"type": "string"},
+          "question": {"type": "string"},
+          "options": {"type": "array", "items": {"type": "string"}},
+          "recommended": {"type": "string"}
+        }
+      }
+    },
+    "capability_requests": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["type", "query", "context"],
+        "properties": {
+          "type": {"type": "string", "enum": ["web_search", "browser_verify", "design_decision"]},
+          "query": {"type": "string"},
+          "context": {"type": "string"}
+        }
+      }
+    },
+    "deviations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["planned", "proposed_or_actual", "reason"],
+        "properties": {
+          "planned": {"type": "string"},
+          "proposed_or_actual": {"type": "string"},
+          "reason": {"type": "string"}
+        }
+      }
+    },
+    "residual_risks": {"type": "array", "items": {"type": "string"}},
+    "verification": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["command", "result", "detail"],
+        "properties": {
+          "command": {"type": "string"},
+          "result": {"type": "string", "enum": ["pass", "fail", "not_run"]},
+          "detail": {"type": "string"}
+        }
+      }
+    }
+  }
+}

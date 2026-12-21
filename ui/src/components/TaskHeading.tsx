@@ -1,16 +1,17 @@
 import type { ReactNode } from "react";
 import {
   AlertCircle, CheckCircle2, CircleDashed, ClipboardCheck, Clock3, Code2, FileSearch, Flag,
-  Folder, GitBranch, Layers3, Repeat, Search, Zap, type LucideIcon,
+  Folder, GitBranch, Layers3, MessageCircleQuestion, MessagesSquare, Repeat, ScanSearch, Search, Zap, type LucideIcon,
 } from "lucide-react";
 import type { Phase, TaskRecord } from "../types";
-import { fmtDuration, phases } from "../utils/format";
+import { collabModes, fmtDuration, phases } from "../utils/format";
 import { SessionButton } from "./Feedback";
 
 /** 实时与回放使用相同的阶段名称和颜色 */
 const phaseIcons: Record<Phase, LucideIcon> = {
-  planning: Search, awaiting_approval: ClipboardCheck, codex_coding: Code2, codex_fixing: Repeat,
-  reviewing: FileSearch, done: CheckCircle2, blocked: AlertCircle, idle: CircleDashed,
+  planning: Search, consulting: MessagesSquare, awaiting_approval: ClipboardCheck, codex_coding: Code2,
+  clarifying: MessageCircleQuestion, reviewing: FileSearch, cross_reviewing: ScanSearch,
+  codex_fixing: Repeat, done: CheckCircle2, blocked: AlertCircle, idle: CircleDashed,
 };
 
 export function PhaseBadge({ phase }: { phase: Phase }): JSX.Element {
@@ -34,12 +35,15 @@ export function TaskHeading({ task, phase, compact = false, workspace, session, 
   const project = task?.workspace_name || workspace;
   const milestone = task?.track === "track_b";
   const Track = milestone ? Layers3 : Zap;
+  const mode = task?.collab_mode;
   return (
     <div className="task-head" data-compact={compact}>
       <div className="wrap task-title">
         <h2 title={task?.title}>{task?.title || "Codex Pair 实时协作"}</h2>
+        {compact && children}
         {!compact && <PhaseBadge phase={phase} />}
         {!compact && task && <span className="badge"><Track strokeWidth={1.75} />{milestone ? "大需求里程碑" : "小改动直跑"}</span>}
+        {!compact && mode && mode !== "standard" && <span className="badge">{collabModes[mode]}</span>}
       </div>
       <div className="wrap task-info">
         {project && <span title={task?.cwd}><Folder strokeWidth={1.75} />{project}</span>}
@@ -47,7 +51,7 @@ export function TaskHeading({ task, phase, compact = false, workspace, session, 
         {task?.milestone && <span title={task.milestone}><Flag strokeWidth={1.75} />{task.milestone}</span>}
         {task && <span><Repeat strokeWidth={1.75} />轮次 {task.round_num} / {task.max_rounds}</span>}
         {task?.wall_duration_sec != null && <span
-          title={`端到端总耗时 ${fmtDuration(task.wall_duration_sec)}\nCodex 累计编码 ${fmtDuration(task.total_codex_sec)}`}>
+          title={`端到端总耗时 ${fmtDuration(task.wall_duration_sec)}\nCodex 累计运行 ${fmtDuration(task.total_codex_sec)}`}>
           <Clock3 strokeWidth={1.75} />总耗时 {fmtDuration(task.wall_duration_sec)}
         </span>}
       </div>

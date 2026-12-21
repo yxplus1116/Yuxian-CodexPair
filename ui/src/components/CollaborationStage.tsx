@@ -4,7 +4,7 @@ import {
   AlertCircle, CheckCircle2, CirclePause, Loader2, Timer, type LucideIcon,
 } from "lucide-react";
 import { AntigravityLogo, CodexLogo } from "./BrandLogos";
-import type { DashboardState, LiveStatus, Phase, TaskKey } from "../types";
+import type { DashboardState, LiveStatus, Phase, TaskKey, TimelineEvent } from "../types";
 import { useHoverPanel } from "../useOverlay";
 import { fmtDuration, phases, readableSummary, type Tone } from "../utils/format";
 import { CodexSpecs } from "./ModelUsagePanel";
@@ -13,8 +13,11 @@ import { TaskHeading } from "./TaskHeading";
 /** 交接方向与状态共用任务阶段，审批中不传输信号 */
 const signals: Record<Phase, { icon: LucideIcon; label: string }> = {
   planning: { icon: Loader2, label: "评估方案" },
+  consulting: { icon: Loader2, label: "方案共议" },
   awaiting_approval: { icon: CirclePause, label: "等待确认" },
   codex_coding: { icon: Loader2, label: "派发编码" },
+  clarifying: { icon: Loader2, label: "主动协商" },
+  cross_reviewing: { icon: Loader2, label: "反向审查" },
   codex_fixing: { icon: Loader2, label: "返工修复" },
   reviewing: { icon: Loader2, label: "回传审查" },
   done: { icon: CheckCircle2, label: "协作闭环" },
@@ -92,7 +95,7 @@ function Conduit({ phase, live, wall, coding, replay }: {
       </span>
       {live.running ? <Elapsed key={live.run_id} live={live} /> : phase === "done" && wall != null
         ? <span className="elapsed"><Timer strokeWidth={1.75} />总耗时 {fmtDuration(wall)}</span>
-        : coding != null && <span className="elapsed" title="Codex 累计编码"><Timer strokeWidth={1.75} />{fmtDuration(coding)}</span>}
+        : coding != null && <span className="elapsed" title="Codex 累计运行"><Timer strokeWidth={1.75} />{fmtDuration(coding)}</span>}
     </button>
   </div>;
 }
@@ -111,8 +114,11 @@ interface AgentProps {
 function agentStatuses(phase: Phase, live: LiveStatus): [string, string] {
   switch (phase) {
     case "planning": return ["规划中", "就绪"];
+    case "consulting": return ["待反馈", live.running ? "共议中" : "准备中"];
     case "awaiting_approval": return ["待确认", "就绪"];
     case "codex_coding": return ["等待回传", live.running ? "编码中" : "准备中"];
+    case "clarifying": return ["协商中", "已请求"];
+    case "cross_reviewing": return ["待反馈", live.running ? "审查中" : "准备中"];
     case "codex_fixing": return ["等待回传", live.running ? "修复中" : "准备中"];
     case "reviewing": return ["审查中", "已回传"];
     case "done": return ["已完成", "已完成"];
@@ -137,6 +143,10 @@ const standbyCopy: Record<Phase, { antigravity: StandbyCopy; codex: StandbyCopy 
     antigravity: ["正在梳理需求与实施范围", "规划进展将同步到本任务时间轴"],
     codex: ["编码环境已就绪，等待派单", "Antigravity 完成代码摸底后将自动派发明确改动范围与验收标准"],
   },
+  consulting: {
+    antigravity: ["已提交方案，等待意见", "收到反馈后将核对风险与备选方案"],
+    codex: ["正在准备方案共议", "将结合项目代码评估方案与实施风险"],
+  },
   awaiting_approval: {
     antigravity: ["落地方案已就绪，等待确认", "确认后将切出独立分支并派发 Codex 开始编码实施"],
     codex: ["等待方案确认，随即实施", "确认后将按既定分支与约束直接编写代码并运行自动化验证"],
@@ -144,6 +154,14 @@ const standbyCopy: Record<Phase, { antigravity: StandbyCopy; codex: StandbyCopy 
   codex_coding: {
     antigravity: ["已下发施工单，静候编码", "收到代码改动后将自动执行独立审查、构建校验与边界测试"],
     codex: ["正在准备本轮编码", "本机进程启动后，这里将同步编码进度"],
+  },
+  clarifying: {
+    antigravity: ["等待确认协作请求", "请在时间轴查看 Codex 提出的问题或需要的协助"],
+    codex: ["已发出协作请求", "等待 Antigravity 确认后继续执行"],
+  },
+  cross_reviewing: {
+    antigravity: ["已提交改动，等待审查", "收到审查意见后将逐项核实"],
+    codex: ["正在准备反向审查", "将检查指定范围内的代码改动和回归风险"],
   },
   codex_fixing: {
     antigravity: ["已反馈审查意见，静候修复", "修复完成后将立即执行回归复验，确认全部问题闭环"],
@@ -270,7 +288,7 @@ function Agent({ codex = false, active, phase, label, description, children }: A
 }
 
 /** 非运行状态遵循任务的审查或阻塞结果，重置和死亡进程不得继续显示编码动画 */
-function currentPhase({ active_task: task, live }: DashboardState): Phase {
+function currentPhase(task: DashboardState["active_task"], live: LiveStatus): Phase {
   if (live.running) return live.phase || "codex_coding";
   if (live.stale_process_exited || (live.active_actor === "idle" && !live.task_id && live.phase === "done")) return "idle";
   return task?.phase ?? "idle";
@@ -282,7 +300,7 @@ export interface StageProps {
   onReplay: (task: TaskKey) => void;
 }
 
-/** 规划和审查只展示对应的宿主事件，避免将派单或返修指令当作进度 */
+/** 协商只采用最新请求之后的宿主回复，避免将上一轮方案或审查当成本轮回答 */
 function hostActivity(phase: Phase, task: DashboardState["active_task"], active: boolean): string {
   if (phase === "done" || phase === "blocked") return readableSummary(task?.summary);
   if (phase === "awaiting_approval") {
@@ -290,16 +308,41 @@ function hostActivity(phase: Phase, task: DashboardState["active_task"], active:
     return [task?.summary, plan?.detail].map(readableSummary).find(text => text.includes("\n")) ?? "";
   }
   if (!active) return "";
+  if (phase === "clarifying") {
+    const latest = task?.events.slice().reverse().find(item =>
+      item.kind === "codex_done" || (item.actor === "codex" && item.kind === "clarify")
+      || (item.actor === "antigravity" && ["clarify", "consult", "plan", "review"].includes(item.kind)));
+    if (latest?.actor === "antigravity") {
+      const reply = readableSummary(latest.detail) || readableSummary(latest.title);
+      if (reply) return reply;
+    }
+    if (latest?.structured_status === "need_external_help") return "Codex 请求协助，等待 Antigravity 处理";
+    if (latest?.structured_status === "proposal_deviation") return "Codex 提出方案调整，等待 Antigravity 确认";
+    return "Codex 请求澄清，等待 Antigravity 回复";
+  }
   const kind = phase === "planning" ? "plan" : "review";
   const latest = task?.events.slice().reverse().find(item => item.actor === "antigravity" && item.kind === kind);
   return readableSummary(latest?.detail) || readableSummary(latest?.title)
     || (phase === "planning" ? "正在分析代码库，梳理需求与实施范围" : "正在独立审查本轮改动与测试结果");
 }
 
+/** 协商时省略桥接器生成的状态行，让卡片优先显示问题和请求正文 */
+function codexActivity(phase: Phase, live: LiveStatus, last?: TimelineEvent): string {
+  if (live.running) return live.last_action.trim() || phases[phase].label;
+  if (!last || (phase !== "clarifying" && phase !== "done")) return "";
+  const detail = last.structured_status ? last.detail.replace(/^\*\*(?:状态|结论)\*\* .*\n+/, "") : last.detail;
+  const summary = last.structured_result?.summary;
+  return readableSummary(detail) || readableSummary(typeof summary === "string" ? summary : last.last_message_preview);
+}
+
 /** 任务头部、交接状态与当前活动共用实时快照 */
 export function CollaborationStage({ state, onReplay }: StageProps): JSX.Element {
-  const { active_task: task, live, active_workspace_key: workspace } = state;
-  const phase = currentPhase(state);
+  const { active_task: task, live: latest, active_workspace_key: workspace } = state;
+  const runs = latest.active_runs?.filter(run => run.running) ?? [];
+  // 最近更新可能来自刚退出的进程。仅在 Codex 持有当前任务时接续同任务的运行
+  const live = latest.running || (task && task.active_actor !== "codex") ? latest
+    : runs.slice().reverse().find(run => !task || run.task_id === task.task_id) ?? latest;
+  const phase = currentPhase(task, live);
   const rows = task?.model_usage ?? [];
   const codex = rows.filter(row => row.actor === "codex");
   const duration = codex.length ? codex.reduce((sum, row) => sum + (row.duration_sec ?? 0), 0) : undefined;
@@ -308,15 +351,18 @@ export function CollaborationStage({ state, onReplay }: StageProps): JSX.Element
   const effort = live.effort || live.effort_override || task?.effort_override || task?.codex_effort || last?.effort;
   const source = live.effort_source ?? (live.effort_override ? "override" : task?.effort_source);
   const override = source ? source === "override" : Boolean(task?.effort_override);
-  const planningActive = task?.active_actor === "antigravity" && (phase === "planning" || phase === "reviewing");
+  const planningActive = task?.active_actor === "antigravity"
+    && (phase === "planning" || phase === "reviewing" || phase === "clarifying");
   const planning = hostActivity(phase, task, planningActive);
-  const outcome = live.running ? live.last_action.trim() || "正在执行派工单"
-    : phase === "done" ? readableSummary(last?.detail) || readableSummary(last?.last_message_preview) : "";
+  const outcome = codexActivity(phase, live, last);
   const [hostLabel, codexLabel] = agentStatuses(phase, live);
   return (
     <section className="card stage" aria-label="协作任务">
       <TaskHeading compact task={task} phase={phase}
-        workspace={state.workspaces.find(item => item.workspace_key === workspace)?.name} />
+        workspace={state.workspaces.find(item => item.workspace_key === workspace)?.name}>
+        {(runs.length > 1 || (!latest.running && runs.length > 0)) &&
+          <span className="badge" data-tone="green">工作区运行中 {runs.length}</span>}
+      </TaskHeading>
       <div className="arena">
         <Agent active={planningActive} phase={phase} label={hostLabel} description={planning}>
           {task?.antigravity_model && <span className="spec-model" title={task.antigravity_model}>{task.antigravity_model}</span>}
