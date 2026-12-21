@@ -9,6 +9,7 @@ import { useHoverPanel } from "../useOverlay";
 import { fmtDuration, phases, readableSummary, type Tone } from "../utils/format";
 import { CodexSpecs } from "./ModelUsagePanel";
 import { TaskHeading } from "./TaskHeading";
+import { ControlBar } from "./ControlBar";
 
 /** 交接方向与状态共用任务阶段，审批中不传输信号 */
 const signals: Record<Phase, { icon: LucideIcon; label: string }> = {
@@ -297,6 +298,7 @@ function currentPhase(task: DashboardState["active_task"], live: LiveStatus): Ph
 /** 从实时快照定位到当前任务的历史回放 */
 export interface StageProps {
   state: DashboardState;
+  canSendMessage: boolean;
   onReplay: (task: TaskKey) => void;
 }
 
@@ -336,7 +338,7 @@ function codexActivity(phase: Phase, live: LiveStatus, last?: TimelineEvent): st
 }
 
 /** 任务头部、交接状态与当前活动共用实时快照 */
-export function CollaborationStage({ state, onReplay }: StageProps): JSX.Element {
+export function CollaborationStage({ state, onReplay, canSendMessage }: StageProps): JSX.Element {
   const { active_task: task, live: latest, active_workspace_key: workspace } = state;
   const runs = latest.active_runs?.filter(run => run.running) ?? [];
   // 最近更新可能来自刚退出的进程。仅在 Codex 持有当前任务时接续同任务的运行
@@ -373,6 +375,7 @@ export function CollaborationStage({ state, onReplay }: StageProps): JSX.Element
           <CodexSpecs rows={rows} model={model} effort={effort} override={override} />
         </Agent>
       </div>
+      {canSendMessage && task && task.phase === phase && <ControlBar task={task} />}
     </section>
   );
 }

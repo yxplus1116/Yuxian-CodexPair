@@ -1,7 +1,8 @@
 import { App, applyDocumentTheme, applyHostStyleVariables, type McpUiHostContext } from "@modelcontextprotocol/ext-apps/app-with-deps";
 import { z } from "zod";
 import {
-  artifactSchema, dashboardSchema, diffRequest, diffSchema, taskSchema,
+  artifactSchema, dashboardSchema, diffRequest, diffSchema, playbookResponseSchema, taskSchema,
+  type HostCapabilities, type PlaybookResponse, type SavePlaybookParams,
   type Artifact, type DashboardState, type DiffRequest, type FileDiff, type TaskKey, type TaskRecord,
 } from "./types";
 
@@ -20,6 +21,40 @@ declare module "@modelcontextprotocol/ext-apps/app-with-deps" {
 
 /** 面板复用同一 MCP 连接，禁用未使用的 WebMCP 工具发现 */
 export const host = new App({ name: "Codex Pair", version: "4.0.0" }, {}, { webMcpBridge: false });
+
+/** 只有声明支持文本块的通道才可用，单独授权上下文时不显示发送按钮 */
+export function textCapabilities(caps?: ReturnType<typeof host.getHostCapabilities>): HostCapabilities {
+  return { canSendMessage: Boolean(caps?.message?.text), canUpdateContext: Boolean(caps?.updateModelContext?.text) };
+}
+
+/** 发送被拒或通信中断都不能视为成功，由调用方保留草稿并提示核对 */
+async function confirmDelivery(request: () => Promise<unknown>, operation: string): Promise<void> {
+  let result: unknown;
+  try {
+    result = await request();
+  } catch {
+    throw new Error(`未能确认${operation}，请先核对对话再重试`);
+  }
+  const ack = paneResult.safeParse(result);
+  if (!ack.success || ack.data.isError) throw new Error(`宿主未确认${operation}，请核对后重试`);
+}
+
+/** 仅由用户主动触发，将文本送入当前对话 */
+export function sendChatMessage(text: string): Promise<void> {
+  return confirmDelivery(() => host.sendMessage({ role: "user", content: [{ type: "text", text }] }), "发送消息");
+}
+
+/** 上下文更新会整体替换上次内容，传入任务的完整批注 */
+export function attachModelContext(label: string, text: string): Promise<void> {
+  return confirmDelivery(() => host.updateModelContext({
+    content: [{ type: "text", text, _meta: { "com.google.antigravity/ui": { label } } }],
+  }), "附加批注");
+}
+
+/** 显式撤回附加内容，不删除面板中的批注 */
+export function clearModelContext(): Promise<void> {
+  return confirmDelivery(() => host.updateModelContext({ content: [] }), "撤回批注");
+}
 
 /** 宿主只发送变化的字段，缺省时保留既有主题 */
 export function applyTheme(context?: McpUiHostContext): void {
@@ -46,6 +81,33 @@ export async function getState(workspace: string): Promise<DashboardState> {
     arguments: workspace ? { workspace_key: workspace } : {},
   }, { timeout: 12000 });
   return readResult(result, dashboardSchema);
+}
+
+/** 校验读写返回的工作区身份，拒绝把其他项目的约定显示在当前列表 */
+async function playbookRequest(name: string, args: { workspace_key: string; item_id?: string }): Promise<PlaybookResponse> {
+  const result = await host.callServerTool({ name, arguments: { ...args } });
+  const response = readResult(result, playbookResponseSchema);
+  if (response.workspace_key !== args.workspace_key) throw new Error("项目记忆与所选工作区不一致，请刷新");
+  return response;
+}
+
+/** 读取选中项目的建议和已启用约定 */
+export function getPlaybook(workspace_key: string): Promise<PlaybookResponse> {
+  return playbookRequest("codex_pair_get_playbook", { workspace_key });
+}
+
+/** 通过应用专用工具保存用户创建、修订或审核的约定 */
+export async function savePlaybookItem(params: SavePlaybookParams): Promise<PlaybookResponse> {
+  const result = await playbookRequest("codex_pair_save_playbook_item", params);
+  if (!result.item || (params.item_id && params.item_id !== result.item.id)) throw new Error("未能确认保存的约定，请刷新核对");
+  return result;
+}
+
+/** 删除操作以返回的完整快照为准，可识别已被其他面板删除的记录 */
+export async function deletePlaybookItem(workspace_key: string, item_id: string): Promise<PlaybookResponse> {
+  const result = await playbookRequest("codex_pair_delete_playbook_item", { workspace_key, item_id });
+  if (result.deleted === undefined) throw new Error("未能确认删除结果，请刷新核对");
+  return result;
 }
 
 /** 仅清除指定项目的运行标志，不中断 CLI 进程 */

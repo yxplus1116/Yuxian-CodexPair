@@ -156,7 +156,7 @@ function ArtifactModal({
         close();
       } else if (e.key === "Tab") {
         const items = Array.from(panel.current.querySelectorAll<HTMLElement>(
-          'button:enabled, input:enabled, summary, [tabindex="0"]',
+          'button:enabled, input:enabled, textarea:enabled, summary, [tabindex="0"]',
         )).filter(item => item.tabIndex >= 0 && item.getClientRects().length);
         const index = items.findIndex(item => item === document.activeElement);
         if (index === -1 || index === (e.shiftKey ? 0 : items.length - 1)) {

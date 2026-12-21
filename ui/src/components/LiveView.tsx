@@ -130,7 +130,8 @@ function Inspector({ state, revision }: { state: DashboardState; revision: numbe
         </div>
         <MarkdownView text={prompt} />
       </> : <div className="empty"><FileText strokeWidth={1.75} />本轮尚未下发派工单</div>)}
-      {active === "files" && (task ? <FileDiffWorkbench task={task} files={files} revision={revision} live={live.running} />
+      {active === "files" && (task ? <FileDiffWorkbench task={task} files={files}
+        revision={live.running ? `${revision}/${live.updated_at}` : revision} live={live.running} />
         : <div className="empty">暂无任务文件记录</div>)}
       {active === "timeline" && (task ? <LiveTimeline task={task} revision={revision} jump={jump} descending={descending} />
         : <div className="empty">暂无事件记录</div>)}

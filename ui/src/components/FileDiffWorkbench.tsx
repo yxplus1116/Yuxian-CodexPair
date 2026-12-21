@@ -1,13 +1,16 @@
-import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   Check, ChevronDown, ChevronsUpDown, ClipboardCopy, Columns2, ExternalLink, FileCode2, FolderOpen,
   LoaderCircle, Rows2, Search, X,
 } from "lucide-react";
 import { getFileDiff, openFile } from "../mcp";
+import { useReview } from "../ReviewDrafts";
+import { sameTask, type ReviewDraft } from "../utils/review";
 import type { FileDiff, TaskRecord } from "../types";
 import { useListbox } from "../useListbox";
 import { DiffView } from "./DiffView";
+import { DraftBar } from "./ReviewNotes";
 import { CopyButton, Feedback, Notice, copyText } from "./Feedback";
 import { Delta, FileListView, GitStatus, fileKind, fileTotals, type ChangedFile } from "./FileListView";
 
@@ -47,6 +50,9 @@ interface WorkbenchProps {
   revision?: string | number;
 }
 
+/** 跳转仅保留定位信息，草稿正文只由上层会话保存 */
+type DraftJump = Pick<ReviewDraft, "id" | "file_path" | "run_id">;
+
 /** 路径只在有效响应后用于可选的宿主操作，打开失败不影响代码阅读 */
 function DiffHeader({ diff, cwd }: { diff: FileDiff; cwd: string }): JSX.Element {
   const [opening, setOpening] = useState(false);
@@ -83,41 +89,75 @@ function DiffHeader({ diff, cwd }: { diff: FileDiff; cwd: string }): JSX.Element
   </header>;
 }
 
-/** 只按稳定的任务与文件标识读取，卸载和重试后忽略上一次响应 */
-function Viewer({ task, path, runId, split }: Omit<WorkbenchProps, "files"> & {
-  path: string; split: boolean;
+/** 刷新期间保留当前补丁和编辑器，卸载和重试后忽略上一次响应 */
+function Viewer({ task, path, runId, split, revision, reload, live, jump }: Omit<WorkbenchProps, "files"> & {
+  path: string; split: boolean; reload: number; jump?: DraftJump;
 }): JSX.Element {
   const { workspace_key, task_id } = task;
+  const file = useMemo(() => ({ workspace_key, task_id, run_id: runId ?? "", file_path: path }),
+    [workspace_key, task_id, runId, path]);
+  const content = useRef<HTMLDivElement>(null);
+  const located = useRef<DraftJump>();
+  const notify = useContext(Feedback);
   const [diff, setDiff] = useState<FileDiff>();
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
   useEffect(() => {
     let active = true;
     void getFileDiff({ workspace_key, task_id, file_path: path, ...(runId ? { run_id: runId } : {}) })
-      .then(data => { if (active) setDiff(data); })
+      .then(data => {
+        if (!active) return;
+        setFailed(false);
+        // 心跳可能未改变任何代码，复用正文避免数千行随每次轮询重绘
+        setDiff(previous => previous && previous.raw_diff === data.raw_diff && previous.source === data.source
+          && previous.status === data.status && previous.commit_ref === data.commit_ref
+          && previous.truncated === data.truncated && previous.is_binary === data.is_binary
+          && previous.added === data.added && previous.deleted === data.deleted ? previous : data);
+      })
       .catch(() => { if (active) setFailed(true); });
     return () => { active = false; };
-  }, [workspace_key, task_id, runId, path, retry]);
-  if (failed) return <Notice error={`无法加载 ${path} 的差异，请检查归档或工作区文件`}
-    retry={() => { setFailed(false); setRetry(value => value + 1); }} />;
+  }, [workspace_key, task_id, runId, path, retry, task.updated_at, revision, live, reload]);
+  useEffect(() => {
+    if (!jump || !diff || located.current === jump) return;
+    located.current = jump;
+    const target = content.current?.querySelector<HTMLElement>(`[data-note="${jump.id}"]`);
+    if (!target) {
+      notify("代码已变更，请在批注草稿栏核对原文", true);
+      return;
+    }
+    target.scrollIntoView({ block: "center", inline: "nearest" });
+    (target.querySelector("textarea") ?? target).focus({ preventScroll: true });
+  }, [diff, jump, notify]);
+  const retryLoad = (): void => { setFailed(false); setRetry(value => value + 1); };
+  if (!diff && failed) return <Notice error={`无法加载 ${path} 的差异，请检查归档或工作区文件`} retry={retryLoad} />;
   if (!diff) return <Notice loading="正在读取文件差异" />;
-  return <>
+  return <div className="diff-content" ref={content}>
+    {failed && <p className="diff-warning wrap" role="alert">刷新失败，仍显示上次差异
+      <button className="link" onClick={retryLoad}>重试</button></p>}
     <DiffHeader diff={diff} cwd={task.cwd} />
-    <DiffView diff={diff} split={split} />
-  </>;
+    <DiffView diff={diff} split={split} file={file} />
+  </div>;
 }
 
-/** 文件列表始终与差异并排，只有代码对比的默认模式跟随工作台宽度 */
-export function FileDiffWorkbench({ task, files, runId, revision, live = false }: WorkbenchProps): JSX.Element {
+/** 草稿跳转可临时查看其他轮次；手动选择文件后回到原工作台范围 */
+export function FileDiffWorkbench({ task, files, runId: baseRun, revision, live = false }: WorkbenchProps): JSX.Element {
+  const { drafts, setDrafts } = useReview();
   const root = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const [wide, setWide] = useState(false);
   const [selected, setSelected] = useState<string>();
+  const [jump, setJump] = useState<DraftJump>();
   const [reload, setReload] = useState(0);
   const [filter, setFilter] = useState<Filter>("all");
   const [query, setQuery] = useState("");
   const [manualSplit, setManualSplit] = useState<boolean>();
   const split = manualSplit ?? wide;
+  // 文件完全移出本轮列表时可能没有新的补丁可读，仍保留原文和编辑入口
+  useEffect(() => {
+    const missing = drafts.filter(row => sameTask(row, task) && row.run_id === (baseRun ?? "") && !row.stale
+      && row.file_path !== jump?.file_path && !files.some(file => file.path === row.file_path));
+    if (missing.length) setDrafts(rows => rows.map(row => missing.includes(row) ? { ...row, stale: true } : row));
+  }, [drafts, task, files, baseRun, jump, setDrafts]);
   useLayoutEffect(() => {
     const pane = root.current;
     if (!pane) return;
@@ -138,10 +178,15 @@ export function FileDiffWorkbench({ task, files, runId, revision, live = false }
     counts[kind]++;
     if (filter === "all" || filter === kind) matches.push(file);
   }
-  const path = matches.find(file => file.path === selected)?.path ?? matches[0]?.path;
+  const path = jump?.file_path ?? matches.find(file => file.path === selected)?.path ?? matches[0]?.path;
+  const runId = jump ? jump.run_id || undefined : baseRun;
+  const otherScope = jump && (runId !== baseRun || !matches.some(file => file.path === path));
   const totals = fileTotals(files);
   return <div className="workbench" ref={root}>
-    {!files.length ? <div className="empty"><FolderOpen strokeWidth={1.75} />当前任务暂无改动文件</div> : <>
+    <DraftBar task={task} onJump={({ id, file_path, run_id }) => {
+      setFilter("all"); setQuery(""); setSelected(file_path); setJump({ id, file_path, run_id });
+    }} />
+    {!files.length && !jump ? <div className="empty"><FolderOpen strokeWidth={1.75} />当前任务暂无改动文件</div> : <>
       <div className="diff-toolbar">
         <div className="row diff-total"><FileCode2 strokeWidth={1.75} />共 {files.length} 个文件
           <Delta {...totals} />
@@ -150,12 +195,12 @@ export function FileDiffWorkbench({ task, files, runId, revision, live = false }
           <div className="row search">
             <Search strokeWidth={1.75} />
             <input ref={search} type="search" placeholder="搜索文件路径" aria-label="搜索文件路径" value={query}
-              onChange={event => setQuery(event.target.value)} />
+              onChange={event => { setJump(undefined); setQuery(event.target.value); }} />
             {query && <button className="icon" aria-label="清除文件搜索" onClick={() => {
               setQuery(""); search.current?.focus();
             }}><X strokeWidth={1.75} /></button>}
           </div>
-          <FileFilterSelect value={filter} counts={counts} onChange={setFilter} />
+          <FileFilterSelect value={filter} counts={counts} onChange={value => { setJump(undefined); setFilter(value); }} />
         </div>
         <div className="segments modes" role="group" aria-label="差异视图">
           <button aria-label="Unified 单栏" title="Unified 单栏" aria-pressed={!split} onClick={() => setManualSplit(false)}>
@@ -166,16 +211,22 @@ export function FileDiffWorkbench({ task, files, runId, revision, live = false }
           </button>
         </div>
       </div>
-      {!matches.length ? <div className="empty">没有匹配的文件
+      {otherScope && <div className="wrap diff-warning">
+        正在查看批注来源 · {runId || "任务级差异"}
+        <button className="link" onClick={() => setJump(undefined)}>返回原对比</button>
+      </div>}
+      {!matches.length && !jump ? <div className="empty">没有匹配的文件
         <button className="link" onClick={() => { setFilter("all"); setQuery(""); }}>重置筛选</button>
       </div> : <div className="diff-layout" data-dual="true">
         <FileListView files={matches} selected={path} onSelect={name => {
           // 运行时再次点击同一文件也要读取磁盘上的最新内容
           if (live && name === path) setReload(value => value + 1);
+          setJump(undefined);
           setSelected(name);
         }} />
-        {path && <div className="viewer" key={JSON.stringify([task.workspace_key, task.task_id, runId, path, revision, task.updated_at, live, reload])}>
-          <Viewer task={task} path={path} runId={runId} split={split} />
+        {path && <div className="viewer" key={JSON.stringify([task.workspace_key, task.task_id, runId ?? "", path])}>
+          <Viewer task={task} path={path} runId={runId} split={split} revision={revision} live={live}
+            reload={reload} jump={jump} />
         </div>}
       </div>}
     </>}
@@ -185,7 +236,8 @@ export function FileDiffWorkbench({ task, files, runId, revision, live = false }
 /** 历史任务的全量改动按需展开，避免加载尚未查看的补丁 */
 export function FileChangesSection(props: WorkbenchProps): JSX.Element | null {
   const [open, setOpen] = useState(false);
-  if (!props.files.length) return null;
+  const { drafts } = useReview();
+  if (!props.files.length && !drafts.some(draft => sameTask(draft, props.task))) return null;
   return <section className="changes-section">
     <button className="changes-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
       <FileCode2 strokeWidth={1.75} />改动文件

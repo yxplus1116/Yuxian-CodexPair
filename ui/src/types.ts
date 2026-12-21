@@ -1,5 +1,11 @@
 import { z } from "zod";
 
+/** 宿主分别授权文本消息和下轮上下文，连接前两者均关闭 */
+export interface HostCapabilities {
+  canSendMessage: boolean;
+  canUpdateContext: boolean;
+}
+
 /** 服务端可记录的流程阶段和参与者，空闲状态也用于实时重置 */
 const phase = z.enum([
   "planning", "consulting", "awaiting_approval", "codex_coding", "clarifying", "reviewing",
@@ -14,8 +20,48 @@ export type CollabMode = z.infer<typeof collabMode>;
 /** 旧归档缺省或置空的展示文本不影响其余记录的解析 */
 const optionalText = z.string().nullish().transform(value => value ?? "");
 
-/** 新版终端可直接提供逐轮明细，旧记录可能只有计费总量 */
 const count = z.number().int().nonnegative();
+
+/** 项目记忆的分类、审批状态及来源与工作区存储保持一致 */
+export const playbookCategory = z.enum(["convention", "command", "pitfall", "boundary"]);
+export const playbookStatus = z.enum(["pending", "enabled"]);
+export const playbookItemSchema = z.object({
+  id: z.string().min(1),
+  category: playbookCategory,
+  rule: z.string().min(1),
+  status: playbookStatus,
+  enabled: z.boolean(),
+  provenance: z.enum(["user", "model"]),
+  source_task_id: z.string().nullish(),
+  created_at: z.string(),
+  updated_at: z.string(),
+}).refine(item => item.enabled === (item.status === "enabled") && (!item.enabled || item.provenance === "user"));
+export type PlaybookItem = z.infer<typeof playbookItemSchema>;
+
+/** 轮询只带计数，规则正文仅在用户打开项目记忆时获取 */
+export const playbookSummarySchema = z.object({ enabled_count: count, pending_count: count, total_count: count });
+export type PlaybookSummary = z.infer<typeof playbookSummarySchema>;
+export const playbookResponseSchema = z.object({
+  workspace_key: z.string().min(1),
+  items: z.array(playbookItemSchema),
+  summary: playbookSummarySchema,
+  item: playbookItemSchema.optional(),
+  deleted: z.boolean().optional(),
+});
+export type PlaybookResponse = z.infer<typeof playbookResponseSchema>;
+
+/** 应用端保存时只提交可编辑字段，来源和审计时间由服务端维护 */
+export interface SavePlaybookParams {
+  workspace_key: string;
+  item_id?: string;
+  category: PlaybookItem["category"];
+  rule: string;
+  enabled?: boolean;
+  status?: PlaybookItem["status"];
+  source_task_id?: string;
+}
+
+/** 新版终端可直接提供逐轮明细，旧记录可能只有计费总量 */
 const tokenUsage = z.object({
   source: z.enum(["stdout", "rollout", "rollout+stdout"]).optional(),
   billable_tokens: count.optional(),
@@ -221,6 +267,7 @@ export const dashboardSchema = z.object({
   server_time: z.string(),
   data_root: z.string(),
   active_workspace_key: z.string().nullable(),
+  playbook_summary: playbookSummarySchema.optional(),
   workspaces: z.array(workspaceSchema),
   live: liveSchema,
   live_log_tail: z.string(),
@@ -246,4 +293,4 @@ export const artifactSchema = z.object({ path: z.string(), content: z.string(), 
 export interface Artifact extends z.infer<typeof artifactSchema> {}
 
 /** 一级导航只在当前面板内保存 */
-export type View = "live" | "history";
+export type View = "live" | "history" | "playbook";
