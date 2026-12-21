@@ -5,7 +5,7 @@ Features:
 - Auto-discovers local Codex CLI (CODEX_BIN, PATH, ChatGPT.app bundle, IDE extensions).
 - Preserves local ~/.codex/config.toml defaults (model & reasoning effort) unless explicitly overridden.
 - Enforces non-interactive execution (`approval_policy="never"`) and explicit sandbox mode
-  on BOTH `exec` and `exec resume`.
+  on exec, resume and fork.
 - Streams output live while updating real-time telemetry (`live.json`) and full historical
   task timelines (`tasks.json`) consumed by the Codex Pair MCP App dashboard.
 """
@@ -34,12 +34,14 @@ sys.path.insert(0, str(PLUGIN_ROOT / "server"))
 import git_diff  # noqa: E402
 import live_bus  # noqa: E402
 import pair_store  # noqa: E402
+import worktree_mgr  # noqa: E402
 
 
 CODEX_CONFIG_PATH = Path.home() / ".codex" / "config.toml"
 SCHEMAS_DIR = SCRIPT_DIR.parent / "references" / "schemas"
 STRUCTURED_RESULT_LIMIT = 12000
 HANDOFF_STATUSES = ("need_clarification", "proposal_deviation", "need_external_help")
+SESSION_UUID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 
 
 def _version_sort_key(path: Path) -> tuple[int, ...]:
@@ -402,7 +404,8 @@ def _resume_target(
         if task_id and task["task_id"] != task_id:
             continue
         sessions = [task.get("codex_session_id")]
-        sessions.extend(e.get("session_id") for e in reversed(task.get("events") or []))
+        sessions.extend(e.get("session_id") for e in reversed(task.get("events") or [])
+                        if not (e.get("worker_id") or e.get("worktree_path")))
         if session_id and not task_id and session_id not in sessions:
             continue
         target = session_id or next((sid for sid in sessions if sid), None)
@@ -415,6 +418,28 @@ def _resume_target(
         if not session_id or (not has_session and active.get("phase") != "done"):
             return active, session_id
     return {}, session_id
+
+
+def _dispatch_target(args: argparse.Namespace, wkey: str) -> tuple[dict[str, Any], str | None]:
+    """Resolve a fork source or a continuation without borrowing a sibling conversation"""
+    worker = getattr(args, "isolated_worker", None)
+    if worker is not None and args.command == "resume":
+        tasks = pair_store.load_tasks(wkey)
+        matches = [(task, lane) for task in tasks if not args.task_id or task["task_id"] == args.task_id
+                   for lane in task.get("workers") or [] if lane["worker_id"] == worker]
+        if len(matches) > 1:
+            raise ValueError("Multiple tasks contain this worker. Specify --task-id.")
+        task, lane = matches[0] if matches else ({}, {})
+        session = args.session or lane.get("session_id")
+        if not session or not SESSION_UUID.fullmatch(session):
+            raise ValueError("Isolated resume requires --session UUID or a recorded worker session")
+        return task, session
+    if args.command == "fork" and worker is not None and not args.session and not args.task_id:
+        raise ValueError("Isolated fork requires --session or an explicit --task-id with a session")
+    task, session = _resume_target(wkey, args.task_id, args.session)
+    if args.command == "fork" and (not session or not SESSION_UUID.fullmatch(session)):
+        raise ValueError("Fork requires --session UUID or a recorded task session for --last")
+    return task, session
 
 
 def _add_dispatch_options(
@@ -528,7 +553,7 @@ def _handoff(
     if exit_code:
         return ("blocked", f"Codex 第 {round_num} 轮异常退出（exit {exit_code}，{duration}）",
                 f"Codex 执行失败（exit {exit_code}），等待 Antigravity 诊断")
-    if mode in ("exec", "resume"):
+    if mode in ("exec", "resume", "fork"):
         if status in HANDOFF_STATUSES:
             return ("clarifying", f"Codex 第 {round_num} 轮请求确认（{duration}）",
                     "Codex 请求澄清或协助，等待 Antigravity 回复")
@@ -601,11 +626,26 @@ def _revision(cwd: Path) -> tuple[str, str]:
     return head, branch
 
 
+def _fork_for_live_turn(cmd: list[str], cwd: Path, sandbox: str, log: Path, publish: Callable[[str], None]) -> str:
+    """Fork without a prompt, then let the existing live transport resume only the new thread"""
+    source = cmd[-1]
+    fork = [cmd[0], "exec", "-C", str(cwd), "fork", "--config", f'sandbox_mode="{sandbox}"',
+            "--config", 'approval_policy="never"', "--json", source]
+    stream = CodexStream()
+    code = _stream_cli(fork, cwd, None, log, stream, publish)
+    session = stream.session_id
+    if code or not session or not SESSION_UUID.fullmatch(session) or session.lower() == source.lower():
+        raise RuntimeError("Cannot verify a new fork session for live control")
+    return session
+
+
 def _run_codex_process(
     *,
     mode: str,
     phase: str,
-    cwd: Path,
+    archive_cwd: Path,
+    execution_cwd: Path,
+    worker: dict[str, Any] | None,
     cmd: list[str],
     cfg: dict[str, Any],
     prompt: str,
@@ -625,11 +665,11 @@ def _run_codex_process(
     live_options: live_bus.LiveOptions | None = None,
 ) -> int:
     """Archive one dispatch and publish its actual handoff after the CLI exits"""
-    wkey, wdir, _meta = pair_store.ensure_workspace(cwd)
+    wkey, wdir, _meta = pair_store.ensure_workspace(archive_cwd)
     settings = pair_store.effort_settings(effort)
     detected_effort = settings["effort_override"] or cfg.get("model_reasoning_effort")
     detected_model = model or cfg.get("model")
-    git_head_before, branch_before = _revision(cwd)
+    git_head_before, branch_before = _revision(execution_cwd)
     rollout_before = (
         pair_store.read_rollout_token_totals(fallback_session_id)
         if resuming and fallback_session_id else None
@@ -637,7 +677,7 @@ def _run_codex_process(
 
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")[:19]
     run_id = f"{stamp}-p{os.getpid()}-{mode}"
-    runs_dir = wdir / "runs"
+    runs_dir = wdir.resolve() / "runs"
     prompt_file = runs_dir / f"{run_id}.prompt.md"
     log_file = runs_dir / f"{run_id}.log"
     last_message_file = runs_dir / f"{run_id}.last.md"
@@ -665,9 +705,17 @@ def _run_codex_process(
         "run_id": run_id, "mode": mode, "phase": phase, "sandbox": sandbox,
         "prompt_file": str(prompt_file), "log_file": str(log_file),
     }
+    if worker:
+        run_fields.update(worker_id=worker["worker_id"], worktree_path=worker["worktree_path"],
+                          worktree_branch=worker["branch"], base_commit=worker["base_commit"],
+                          base_ref=worker["base_ref"], archive_cwd=str(archive_cwd),
+                          execution_cwd=str(execution_cwd))
+    if mode == "fork":
+        # A fork creates a new session. Its source must never become the worker's resume target
+        run_fields["source_session_id"] = cmd[-1]
 
     task_rec = pair_store.upsert_task_event(
-        cwd=cwd,
+        cwd=archive_cwd,
         task_id=task_id,
         start_new_task=start_new_task,
         title=task_title or first_line or "Codex Pair 编码任务",
@@ -682,6 +730,8 @@ def _run_codex_process(
         codex_effort=detected_effort,
         effort_override=effort if mode in ("consult", "review") else effort or "default",
         git_branch=branch_before or None,
+        worker_update=dict(worker, run_id=run_id, status="running", pid=os.getpid(),
+                           worktree_branch=worker["branch"], session_id=fallback_session_id) if worker else None,
         event={
             "actor": "antigravity",
             "kind": kind,
@@ -743,17 +793,24 @@ def _run_codex_process(
         use_exec = turn is None
         if turn and live_options:
             assert stdin_prompt is not None
+            if mode == "fork" and not live_options.worktree:
+                fallback_session_id = _fork_for_live_turn(
+                    cmd, execution_cwd, sandbox, log_file, lambda hint: _publish_live(True, hint))
+                # A transport failure may retry the prompt, never the fork
+                final_cmd[cmd.index("fork")] = "resume"
+                final_cmd[len(cmd) - 1] = fallback_session_id
+                rollout_before = pair_store.read_rollout_token_totals(fallback_session_id)
             _publish_live(True, "正在启动 Codex app-server...")
             try:
                 with log_file.open("w", encoding="utf-8") as log:
-                    exit_code = turn.run(cmd[0], cwd, wkey, stdin_prompt, sandbox, live_options,
+                    exit_code = turn.run(cmd[0], execution_cwd, wkey, stdin_prompt, sandbox, live_options,
                                          fallback_session_id, rollout_before)
             except live_bus.PreDispatchTransportError as exc:
                 print(f"Live control unavailable before dispatch ({exc}). Falling back to codex exec.",
                       file=sys.stderr)
                 use_exec = True
         if use_exec:
-            exit_code = _stream_cli(final_cmd, cwd, stdin_prompt, log_file, output,
+            exit_code = _stream_cli(final_cmd, execution_cwd, stdin_prompt, log_file, output,
                                     lambda hint: _publish_live(True, hint))
     finally:
         duration_sec = round(time.monotonic() - t0, 1)
@@ -767,11 +824,21 @@ def _run_codex_process(
             rollout_after = pair_store.read_rollout_token_totals(session_id) if session_id and can_use_total else None
             token_usage = pair_store.run_token_usage(output.plain.billable_tokens, rollout_after, rollout_before)
 
-        if mode in ("consult", "review") and sandbox == "read-only":
-            head, branch = _revision(cwd)
+        if worker:
+            try:
+                git_after = worktree_mgr.diff_worktree(execution_cwd, worker["base_commit"],
+                                                       diff_file=runs_dir / f"{run_id}.diff")
+            except (OSError, RuntimeError, ValueError) as exc:
+                # Snapshot errors must not leave a phantom running worker or a falsely clean candidate
+                exit_code = exit_code or 1
+                runtime["snapshot_error"] = str(exc)
+                print(f"Worker snapshot failed: {exc}", file=sys.stderr)
+                git_after = {"head": None, "branch": worker["branch"], "commits_ahead": None, "dirty": None}
+        elif mode in ("consult", "review") and sandbox == "read-only":
+            head, branch = _revision(execution_cwd)
             git_after = {"head": head or None, "branch": branch}
         else:
-            git_after = git_diff.snapshot(cwd, runs_dir / f"{run_id}.diff")
+            git_after = git_diff.snapshot(execution_cwd, runs_dir / f"{run_id}.diff")
 
         next_phase, codex_title, summary = _handoff(
             phase, mode, current_round, exit_code, duration_sec, structured.get("structured_status"),
@@ -784,8 +851,22 @@ def _run_codex_process(
             "git_head_before": git_head_before or None, "git_head_after": git_after["head"],
             "diff_file": git_after.get("diff_file"), "file_changes": git_after.get("file_changes", []),
         }
+        worker_update = None
+        if worker:
+            status = "interrupted" if runtime.get("interrupted") else "failed" if exit_code else (
+                structured.get("structured_status") or "completed")
+            candidate = dict(status=status, changed_files=git_after.get("changed_files", []),
+                             diff_stat=git_after.get("diff_stat", ""), commits_ahead=git_after["commits_ahead"],
+                             dirty=git_after["dirty"], file_changes=completed["file_changes"],
+                             diff_file=completed["diff_file"])
+            completed.update(candidate)
+            worker_update = dict(worker, **candidate, run_id=run_id, pid=None, session_id=session_id,
+                                 head=git_after["head"], worktree_branch=worker["branch"])
+            # Retire the snapshot before aggregation so simultaneous finishers cannot keep each other alive
+            _publish_live(False, codex_title, next_phase)
         pair_store.upsert_task_event(
-            cwd=cwd, task_id=active_task_id, phase=next_phase, active_actor=next_actor, summary=summary,
+            cwd=archive_cwd, task_id=active_task_id, phase=next_phase, active_actor=next_actor, summary=summary,
+            worker_update=worker_update,
             codex_session_id=session_id, codex_model=runtime["model"], codex_effort=runtime["effort"],
             git_branch=git_after.get("branch") or None,
             changed_files=git_after.get("changed_files"),
@@ -797,11 +878,12 @@ def _run_codex_process(
                 "diff_stat": git_after.get("diff_stat") or "",
             },
         )
-        _publish_live(False, codex_title, next_phase)
+        if not worker:
+            _publish_live(False, codex_title, next_phase)
 
     record = {
         **completed,
-        "task_id": active_task_id, "workspace_key": wkey, "cwd": str(cwd),
+        "task_id": active_task_id, "workspace_key": wkey, "cwd": str(archive_cwd),
         "next_phase": next_phase, "next_actor": next_actor,
         "collab_mode": task_rec.get("collab_mode") or "standard",
         "git_branch": git_after.get("branch"),
@@ -821,6 +903,9 @@ def _print_result(record: dict[str, Any], git_after: dict[str, Any]) -> None:
     print(f"status           : {status} (exit {exit_code})")
     for key in ("task_id", "workspace_key", "mode", "cwd", "sandbox"):
         print(f"{key:17}: {record[key]}")
+    if record.get("worker_id"):
+        for key in ("worker_id", "worktree_path", "base_commit", "commits_ahead", "dirty"):
+            print(f"{key:17}: {record[key]}")
     print(f"model / effort   : {record['model'] or '?'} / {record['effort'] or '?'}")
     print(f"duration_sec     : {record['duration_sec']}")
     print(f"session_id       : {record['session_id'] or '(not captured)'}")
@@ -872,25 +957,31 @@ def _review_request(args: argparse.Namespace) -> tuple[list[str], str]:
 
 def cmd_dispatch(args: argparse.Namespace) -> int:
     """Build a headless CLI invocation and preserve the selected task's resume preferences"""
+    try:
+        return _dispatch(args)
+    except (OSError, RuntimeError, ValueError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+
+def _dispatch(args: argparse.Namespace) -> int:
+    """Resolve the archive identity and session before allocating a managed checkout"""
     codex_bin = find_codex_binary()
     if not codex_bin:
         print("Error: Codex CLI binary not found.", file=sys.stderr)
         return 1
-    cwd = Path(args.cwd).resolve()
-    if not cwd.is_dir():
-        print(f"Error: Working directory does not exist: {cwd}", file=sys.stderr)
-        return 1
+    archive_cwd = Path(args.cwd).resolve()
+    if not archive_cwd.is_dir():
+        raise ValueError(f"Working directory does not exist: {archive_cwd}")
     review_flags: list[str] = []
     schema = None
-    try:
-        if args.command == "review":
-            review_flags, prompt = _review_request(args)
-        else:
-            schema = _schema_path(args)
-            prompt = read_prompt(args)
-    except (OSError, ValueError) as exc:
-        print(f"Error: {exc}", file=sys.stderr)
-        return 1
+    forking = args.command == "fork"
+    if args.command == "review":
+        review_flags, prompt = _review_request(args)
+    else:
+        schema = _schema_path(args)
+        no_prompt = forking and args.prompt is None and not args.prompt_file and not args.prompt_stdin
+        prompt = "" if no_prompt else read_prompt(args)
 
     cfg = read_codex_config_summary()
     task: dict[str, Any] = {}
@@ -898,21 +989,36 @@ def cmd_dispatch(args: argparse.Namespace) -> int:
     effort = cli_effort = args.effort
     cmd = [codex_bin, "exec"]
     resuming = args.command == "resume" or (args.command == "consult" and (args.last or bool(args.session)))
+    wkey = pair_store.workspace_key_for_cwd(archive_cwd)[0]
+    if resuming or forking:
+        task, target_session = _dispatch_target(args, wkey)
+    task_id = args.task_id or task.get("task_id")
+    worker_id = getattr(args, "isolated_worker", None)
+    worker = None
+    execution_cwd = archive_cwd
+    if worker_id is not None:
+        if not task_id and not target_session:
+            tasks = pair_store.load_tasks(wkey)
+            if tasks and tasks[0].get("phase") != "done":
+                task_id = tasks[0]["task_id"]
+        task_id = task_id or pair_store.new_task_id()
+        worker = worktree_mgr.create_worktree(archive_cwd, wkey, task_id, worker_id, base_ref=args.base_ref)
+        execution_cwd = Path(worker["worktree_path"])
+    if args.command in ("run", "resume", "fork") or (args.command == "consult" and not resuming):
+        cmd.extend(["-C", str(execution_cwd)])
     sandbox = "read-only" if resuming and args.command == "consult" else args.sandbox
     if args.command == "review":
         cmd.extend(["review", "--config", 'sandbox_mode="read-only"', *review_flags])
         if args.title:
             cmd.extend(["--title", args.title])
-    elif resuming:
-        wkey, _, _ = pair_store.ensure_workspace(cwd)
-        task, target_session = _resume_target(wkey, args.task_id, args.session)
-        cmd.extend(["resume", "--config", f'sandbox_mode="{sandbox}"'])
+    elif resuming or forking:
+        cmd.extend(["fork" if forking else "resume", "--config", f'sandbox_mode="{sandbox}"'])
         if args.command == "resume":
             effort = args.effort if args.effort is not None else task.get("effort_override")
             # Reset sticky session effort from the local config without persisting it as an override
             cli_effort = cfg.get("model_reasoning_effort") if effort in (None, "default") else effort
     else:
-        cmd.extend(["-C", str(cwd), "-s", sandbox])
+        cmd.extend(["-s", sandbox])
         if args.no_json:
             cmd.extend(["--color", "never"])
 
@@ -926,7 +1032,7 @@ def cmd_dispatch(args: argparse.Namespace) -> int:
         cmd.append("--worktree")
     if getattr(args, "ephemeral", False):
         cmd.append("--ephemeral")
-    if args.skip_git_repo_check or not is_git_repo(cwd):
+    if args.skip_git_repo_check or not is_git_repo(execution_cwd):
         cmd.append("--skip-git-repo-check")
     writable_roots = tuple(str(Path(d).resolve()) for d in getattr(args, "add_dir", None) or [])
     images = tuple(str(Path(img).resolve()) for img in getattr(args, "image", None) or [])
@@ -934,13 +1040,12 @@ def cmd_dispatch(args: argparse.Namespace) -> int:
         cmd.extend(["--add-dir", extra_dir])
     for img in images:
         cmd.extend(["-i", img])
-    if resuming:
+    if resuming or forking:
         cmd.append(target_session or "--last")
 
     live_options = None
-    if getattr(args, "live_control", False):
-        if resuming and (not isinstance(target_session, str) or not re.fullmatch(
-                r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", target_session)):
+    if getattr(args, "live_control", False) and prompt:
+        if resuming and (not isinstance(target_session, str) or not SESSION_UUID.fullmatch(target_session)):
             print("Error: resume --live-control requires a resolved session UUID. Provide --session.",
                   file=sys.stderr)
             return 1
@@ -957,22 +1062,79 @@ def cmd_dispatch(args: argparse.Namespace) -> int:
         phase=args.phase,
         model=args.model,
         effort=effort,
-        cwd=cwd,
+        archive_cwd=archive_cwd,
+        execution_cwd=execution_cwd,
+        worker=worker,
         cmd=cmd,
         prompt=prompt,
-        prompt_on_stdin=not review_flags,
+        prompt_on_stdin=bool(prompt) and not review_flags,
         no_playbook=args.no_playbook,
         sandbox=sandbox,
-        task_id=args.task_id or task.get("task_id"),
+        task_id=task_id,
         start_new_task=bool(target_session and not args.task_id and not task),
         task_title=args.title,
         milestone=args.milestone,
         collab_mode=args.collab_mode,
         resuming=resuming,
-        fallback_session_id=target_session,
+        fallback_session_id=target_session if resuming else None,
         summary_json_path=args.json_summary,
         live_options=live_options,
     )
+
+
+def _worktree_action(args: argparse.Namespace) -> list[dict[str, Any]] | dict[str, Any]:
+    """Resolve a registered lane and update its state only after the Git operation succeeds"""
+    repo = Path(args.cwd).resolve()
+    key = pair_store.workspace_key_for_cwd(repo)[0]
+    rows = worktree_mgr.list_worktrees(repo, key, task_id=args.task_id)
+    if args.action == "list":
+        return rows
+    matches = [row for row in rows if row["worker_id"] == args.worker]
+    if len(matches) != 1:
+        raise ValueError("Unknown worker or ambiguous selection. Specify --worker and --task-id.")
+    row = matches[0]
+    path, branch = row["worktree_path"], row["branch"]
+    if args.action == "diff":
+        if not row["exists"]:
+            raise ValueError("Worker diff unavailable")
+        result = worktree_mgr.diff_worktree(Path(path), row["base_commit"])
+    elif args.action == "merge":
+        result = worktree_mgr.merge_worktree(repo, key, branch=branch, worktree_path=path,
+                                             expected_target_head=args.expected_head, ff_only=args.ff_only,
+                                             commit_message=args.message)
+    else:
+        result = worktree_mgr.remove_worktree(repo, key, worktree_path=path, branch=branch,
+                                              delete_branch=args.delete_branch, force=args.force)
+    if args.action in ("merge", "cleanup"):
+        status = "merged" if args.action == "merge" else "removed"
+        pair_store.upsert_task_event(cwd=repo, task_id=row["task_id"],
+                                     worker_update={"worker_id": args.worker, "status": status})
+        result["status"] = status
+    return {"worker_id": args.worker, "task_id": row["task_id"], **result}
+
+
+def cmd_worktree(args: argparse.Namespace) -> int:
+    """Keep scriptable output on stdout and surface failed safety checks with a nonzero exit"""
+    try:
+        result = _worktree_action(args)
+    except (OSError, RuntimeError, ValueError) as exc:
+        if args.json:
+            print(json.dumps({"error": str(exc)}, ensure_ascii=False))
+        else:
+            print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False))
+    elif isinstance(result, list):
+        for row in result:
+            print(f"{row['task_id']}  {row['worker_id']}  {row['status']}  {row['branch']}  "
+                  f"exists={row['exists']} running={row['running']} dirty={row['dirty']} "
+                  f"ahead={row['commits_ahead']}  {row['worktree_path']}")
+    elif args.action == "diff":
+        print(result["diff_stat"] or "No changes")
+    else:
+        print(f"{result['branch']} {result['status']}")
+    return 0
 
 
 def cmd_control(args: argparse.Namespace) -> int:
@@ -1013,6 +1175,24 @@ def build_parser() -> argparse.ArgumentParser:
     p_sess.add_argument("--limit", type=int, default=10, help="Max tasks to display")
     p_sess.add_argument("--json", action="store_true", help="Output JSON")
     p_sess.set_defaults(func=cmd_sessions)
+
+    worktree = sub.add_parser("worktree", help="Inspect, merge or remove registered worker checkouts")
+    actions = worktree.add_subparsers(dest="action", required=True)
+    for name in ("list", "diff", "merge", "cleanup"):
+        action = actions.add_parser(name)
+        action.add_argument("--cwd", default=".", help="Parent repository directory")
+        action.add_argument("--task-id", help="Select a specific task")
+        action.add_argument("--json", action="store_true", help="Return JSON")
+        if name != "list":
+            action.add_argument("--worker", required=True, help="Registered worker ID")
+        if name == "merge":
+            action.add_argument("--expected-head", help="Require this exact target HEAD before merging")
+            action.add_argument("--ff-only", action="store_true", help="Allow only a fast-forward")
+            action.add_argument("--message", help="Merge commit message")
+        if name == "cleanup":
+            action.add_argument("--delete-branch", action="store_true", help="Also delete the worker branch")
+            action.add_argument("--force", action="store_true", help="Discard pending changes or unmerged branch")
+        action.set_defaults(func=cmd_worktree)
 
     for name, help_text in (("steer", "Send guidance to a running turn"), ("stop", "Interrupt a running turn")):
         control = sub.add_parser(name, help=help_text)
@@ -1057,17 +1237,23 @@ def build_parser() -> argparse.ArgumentParser:
         )
         p.add_argument("--image", action="append", help="Optional image file(s) to attach")
 
+    def add_worker_args(p: argparse.ArgumentParser) -> None:
+        """Choose exactly one checkout owner for implementation commands"""
+        add_execution_args(p)
+        p.add_argument("--live-control", action="store_true", help="Allow steering or interrupting this turn")
+        checkout = p.add_mutually_exclusive_group()
+        checkout.add_argument("--worktree", action="store_true", help="Use Codex's native worktree")
+        checkout.add_argument("--isolated-worker", metavar="WORKER_ID", help="Use a Codex Pair candidate worktree")
+        p.add_argument("--base-ref", default="HEAD", help="Base commit or ref for the isolated worker")
+
     p_run = sub.add_parser("run", help="Start a new non-interactive Codex implementation session")
-    add_execution_args(p_run)
-    p_run.add_argument("--live-control", action="store_true", help="Allow steering or interrupting this turn")
-    p_run.add_argument("--worktree", action="store_true", help="Run inside a managed Git worktree")
+    add_worker_args(p_run)
     p_run.add_argument("--add-dir", action="append", help="Additional writable directory(ies)")
     p_run.add_argument("--ephemeral", action="store_true", help="Do not persist Codex session files")
     p_run.set_defaults(func=cmd_dispatch, phase="codex_coding")
 
     p_resume = sub.add_parser("resume", help="Resume an existing Codex session for review fixes or follow-up")
-    add_execution_args(p_resume)
-    p_resume.add_argument("--live-control", action="store_true", help="Allow steering or interrupting this turn")
+    add_worker_args(p_resume)
     p_resume.add_argument(
         "--phase", choices=("codex_coding", "codex_fixing", "consulting", "cross_reviewing"), default="codex_fixing",
         help="Phase for this continuation (default: codex_fixing)",
@@ -1075,6 +1261,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_resume.add_argument("--session", help="Explicit Codex session UUID (defaults to workspace's latest)")
     p_resume.add_argument("--last", action="store_true", help="Use latest recorded session for --cwd")
     p_resume.set_defaults(func=cmd_dispatch)
+
+    p_fork = sub.add_parser("fork", help="Fork a Codex session and optionally start a new turn")
+    add_worker_args(p_fork)
+    source = p_fork.add_mutually_exclusive_group(required=True)
+    source.add_argument("--session", help="Source Codex session UUID")
+    source.add_argument("--last", action="store_true", help="Resolve the source from the selected task")
+    p_fork.set_defaults(func=cmd_dispatch, phase="codex_coding")
 
     p_consult = sub.add_parser("consult", help="Challenge a plan before implementation",
                                description="Consult on a plan. Uses the consult schema by default. "

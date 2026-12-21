@@ -565,48 +565,71 @@ def format_playbook_prompt(workspace_key: str, *, max_chars: int = 3000) -> str:
     return block if block != header else ""
 
 
+def _archived_diff(runs_dir: Path, location: str, name: str,
+                   change: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Read one bounded archive section, including relative paths from older bridges"""
+    try:
+        candidate = Path(location)
+        if not candidate.is_absolute():
+            candidate = (runs_dir if candidate.parent == Path(".") else runs_dir.parent) / candidate
+        archive = candidate.resolve()
+        if archive.parent == runs_dir and archive.suffix == ".diff" and archive.is_file():
+            section = git_diff.archived_section(archive, name)
+            if section:
+                return git_diff.parse_patch(name, section, "archive", change=change)
+    except (OSError, RuntimeError, TypeError, ValueError):
+        return None  # The caller may still have a validated checkout
+    return None
+
+
 def extract_file_diff(
     workspace_key: str, file_path: str, task_id: str | None = None, run_id: str | None = None,
 ) -> dict[str, Any]:
-    """Use fresh Git for a running task, keeping explicit round requests archive-first."""
+    """Replay explicit worker runs only from their archive or their own registered checkout"""
     cwd = _workspace_cwd(workspace_key)
-    git_diff.checked_path(cwd, file_path)
-    if run_id is None:
-        live = read_live_status(workspace_key)
-        if live.get("running") and (task_id is None or task_id == live.get("task_id")):
-            return git_diff.current_or_committed(cwd, file_path, {})
     runs_dir = (_workspace_location(workspace_key) / "runs").resolve()
+    if run_id is None:
+        git_diff.checked_path(cwd, file_path)
+        live = read_live_status(workspace_key)
+        if (live.get("running") and not live.get("worker_id")
+                and (task_id is None or task_id == live.get("task_id"))):
+            return git_diff.current_or_committed(cwd, file_path, {})
     fallback = None
     committed = None
     for task in load_tasks(workspace_key):
         if task_id is not None and task.get("task_id") != task_id:
             continue
         for run in reversed(task.get("events") or []):
-            if run.get("kind") != "codex_done" or (run_id is not None and run.get("run_id") != run_id):
+            if run_id is not None and run.get("run_id") != run_id:
                 continue
+            isolated = bool(run.get("worker_id") or run.get("worktree_path"))
+            if (isolated and run_id is None) or (not isolated and run.get("kind") != "codex_done"):
+                continue
+            # Worker archives remain readable even if the parent path has since changed type
+            if run_id is not None:
+                git_diff.checked_path(runs_dir if isolated else cwd, file_path)
             changes = run.get("file_changes") or []
             change = next((c for c in changes if c.get("path") == file_path), None)
+            if run.get("diff_file") and (isolated or not changes or change):
+                view = _archived_diff(runs_dir, run["diff_file"], file_path, change)
+                if view:
+                    return view
+                if change and not isolated:
+                    # Never substitute an older patch for a snapshot that hit its budget
+                    return git_diff.current_or_committed(cwd, file_path, run)
+            if isolated:
+                # The manager also uses this module's workspace registry
+                if __package__:
+                    from . import worktree_mgr
+                else:
+                    import worktree_mgr
+                return worktree_mgr.worker_file_diff(cwd, workspace_key, task, run, file_path)
             if fallback is None and (run_id or change):
                 fallback = run
             if committed is None and run.get("git_head_before") != run.get("git_head_after"):
                 committed = run
-            if not run.get("diff_file") or (changes and not change):
-                continue
-            section = b""
-            try:
-                candidate = Path(run["diff_file"])
-                if not candidate.is_absolute():
-                    candidate = (runs_dir if candidate.parent == Path(".") else runs_dir.parent) / candidate
-                archive = candidate.resolve()
-                if archive.parent == runs_dir and archive.suffix == ".diff" and archive.is_file():
-                    section = git_diff.archived_section(archive, file_path)
-            except (OSError, RuntimeError, TypeError, ValueError):
-                pass
-            if section:
-                return git_diff.parse_patch(file_path, section, "archive", change=change)
-            if change:
-                # The latest matching snapshot may have hit its budget. Never substitute an older patch.
-                return git_diff.current_or_committed(cwd, file_path, run)
+    if run_id is not None:
+        git_diff.checked_path(cwd, file_path)
     return git_diff.current_or_committed(cwd, file_path, fallback or committed or {})
 
 
@@ -670,22 +693,27 @@ def read_live_runs(workspace_key: str) -> list[dict[str, Any]]:
     directory = _workspace_location(workspace_key) / "live_runs"
     if not directory.is_dir():
         return []
-    runs = []
     with _workspace_lock(workspace_key):
-        for path in directory.glob("*.json"):
-            if path.is_symlink() or not _valid_archive_key(path.stem):
-                continue
-            run = read_json(path, None)
-            if not isinstance(run, dict):
-                continue
-            pid = run.get("pid")
-            if not run.get("running") or (pid is not None and not is_pid_alive(pid)):
-                path.unlink(missing_ok=True)
-                continue
-            if (run.get("run_id") != path.stem or not isinstance(run.get("started_epoch", 0), (int, float))
-                    or not isinstance(run.get("updated_at", ""), str)):
-                continue
-            runs.append(run)
+        return _read_live_runs_locked(directory)
+
+
+def _read_live_runs_locked(directory: Path) -> list[dict[str, Any]]:
+    """Share live-run checks with task completion under the same workspace lock"""
+    runs = []
+    for path in directory.glob("*.json"):
+        if path.is_symlink() or not _valid_archive_key(path.stem):
+            continue
+        run = read_json(path, None)
+        if not isinstance(run, dict):
+            continue
+        pid = run.get("pid")
+        if not run.get("running") or (pid is not None and not is_pid_alive(pid)):
+            path.unlink(missing_ok=True)
+            continue
+        if (run.get("run_id") != path.stem or not isinstance(run.get("started_epoch", 0), (int, float))
+                or not isinstance(run.get("updated_at", ""), str)):
+            continue
+        runs.append(run)
     return sorted(runs, key=lambda run: (run.get("started_epoch", 0), run.get("updated_at", "")))
 
 
@@ -740,6 +768,35 @@ def _merge_file_changes(
         task["file_changes"] = list(by_path.values())
 
 
+def new_task_id() -> str:
+    """Allocate the task identity before creating a branch or writing its first event"""
+    return f"{datetime.now().strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
+
+
+def _update_worker(task: dict[str, Any], update: dict[str, Any], event: dict[str, Any] | None,
+                   directory: Path) -> None:
+    """Merge one lane under the task lock and let the last finishing run hand off the task"""
+    wid = update.get("worker_id")
+    if not _valid_archive_key(wid) or len(wid) > 40:
+        raise ValueError("Invalid worker_id")
+    workers = task.setdefault("workers", [])
+    worker = next((w for w in workers if w["worker_id"] == wid), None)
+    if worker is None:
+        worker = {"worker_id": wid}
+        workers.append(worker)
+    elif (update.get("status") == "running" and worker.get("status") == "running"
+          and worker.get("run_id") != update.get("run_id") and is_pid_alive(worker.get("pid"))):
+        raise RuntimeError("Worker is already running")
+    worker.update(update)
+    if worker.get("status") == "running":
+        return
+    run_id = (event or {}).get("run_id") or worker.get("run_id")
+    if (any(other is not worker and other.get("status") == "running" for other in workers)
+            or any(run.get("task_id") == task["task_id"] and run["run_id"] != run_id
+                   for run in _read_live_runs_locked(directory / "live_runs"))):
+        task.update(phase="codex_coding", active_actor="codex", finished_at=None)
+
+
 def upsert_task_event(
     *,
     cwd: str | Path,
@@ -763,12 +820,16 @@ def upsert_task_event(
     changed_files: list[str] | None = None,
     file_changes: list[dict[str, Any]] | None = None,
     event: dict[str, Any] | None = None,
+    worker_update: dict[str, Any] | None = None,
     start_new_task: bool = False,
 ) -> dict[str, Any]:
     """Create or update a task record and optionally append a timeline event."""
     if collab_mode is not None and collab_mode not in COLLAB_MODES:
         raise ValueError("Invalid collab_mode")
-    wkey, _wdir, meta = ensure_workspace(cwd)
+    if worker_update is not None:
+        # A candidate is not the parent checkout or its continuation session
+        codex_session_id = git_branch = None
+    wkey, wdir, meta = ensure_workspace(cwd)
     with _workspace_lock(wkey):
         tasks = load_tasks(wkey)
         now = utc_now_iso()
@@ -787,7 +848,7 @@ def upsert_task_event(
                 target = tasks.pop(0)
 
         if target is None:
-            new_id = task_id or f"{datetime.now().strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
+            new_id = task_id or new_task_id()
             target = {
                 "task_id": new_id,
                 "workspace_key": wkey,
@@ -853,9 +914,14 @@ def upsert_task_event(
         # Omitted dashboard updates preserve an existing preference; "default" clears it.
         level = target.get("effort_override") if effort_override is None else effort_override
         target.update(effort_settings(level))
-        _merge_file_changes(target, changed_files, file_changes)
+        if worker_update is None:
+            _merge_file_changes(target, changed_files, file_changes)
+        else:
+            _update_worker(target, worker_update, event, wdir)
         if event:
             ev = dict(event)
+            if worker_update is not None:
+                ev.setdefault("worker_id", worker_update["worker_id"])
             if increment_round:
                 ev["round_num"] = target["round_num"]
                 if isinstance(ev.get("title"), str):
@@ -938,6 +1004,8 @@ def safe_read_artifact(file_path: str, max_chars: int = 120000) -> tuple[bool, s
         return False, "Invalid path", False
     if root not in target.parents and target != root:
         return False, "Access denied: path is outside Codex Pair archive directory", False
+    if target.is_relative_to(root / "worktrees"):
+        return False, "Access denied: worker files are not archives", False
     if not target.is_file():
         return False, "Artifact file not found", False
     text = target.read_text(encoding="utf-8", errors="replace")
@@ -1039,7 +1107,7 @@ def repair_and_enrich_task(
 ) -> dict[str, Any]:
     """Build a repaired read view without rewriting old tasks or their nested events."""
     events = [dict(event) for event in task.get("events") or []]
-    view = dict(task, events=events)
+    view = dict(task, events=events, workers=[dict(w) for w in task.get("workers") or []])
     view["collab_mode"] = task.get("collab_mode") or "standard"
     view.update(effort_settings(task.get("effort_override")))
     sessions: dict[str, list[dict[str, Any]]] = {}
@@ -1054,7 +1122,7 @@ def repair_and_enrich_task(
         for key in ("model", "effort", "session_id"):
             if key in log:
                 run[key] = log[key]
-            if run.get(key):
+            if run.get(key) and not (run.get("worker_id") or run.get("worktree_path")):
                 view["codex_" + key] = run[key]
         usage = run.get("token_usage") or {}
         if "billable_tokens" in log and usage.get("billable_tokens") != log["billable_tokens"]:
@@ -1071,7 +1139,8 @@ def repair_and_enrich_task(
             cwd = _workspace_cwd(task["workspace_key"])
         except (OSError, RuntimeError, ValueError):
             pass  # Keep archived status data even if the workspace has moved.
-    view["file_changes"] = git_diff.legacy_changes(view, cwd)
+    parent_events = [e for e in events if not (e.get("worker_id") or e.get("worktree_path"))]
+    view["file_changes"] = git_diff.legacy_changes(dict(view, events=parent_events), cwd)
     view["model_usage"] = compute_model_usage(view)
     view["total_billable_tokens"] = sum(row.get("billable_tokens", 0) for row in view["model_usage"])
     view["wall_duration_sec"] = _wall_duration(view)
@@ -1123,6 +1192,10 @@ def _task_card(task: dict[str, Any]) -> dict[str, Any]:
         "changed_files": (task.get("changed_files") or [])[:25],
         "file_changes": task["file_changes"][:25],
         "summary": task.get("summary") or "",
+        "worker_count": len(task["workers"]),
+        "workers": [{k: w[k] for k in ("worker_id", "run_id", "session_id", "status", "branch",
+                                       "worktree_branch", "worktree_path", "commits_ahead", "dirty") if k in w}
+                    for w in task["workers"]],
         "event_count": len(events),
         "codex_run_count": len(codex_runs),
         "dispatch_count": dispatch_count,
@@ -1208,7 +1281,7 @@ def build_dashboard_state(filter_workspace_key: str | None = None) -> dict[str, 
     active_task_view = None
     if active_view:
         active_task_view = dict(active_view)
-        if (active_wkey and live.get("running")
+        if (active_wkey and live.get("running") and not live.get("worker_id")
                 and (not live.get("task_id") or live["task_id"] == active_view.get("task_id"))):
             try:
                 changes = git_diff.live_changes(_workspace_cwd(active_wkey))
@@ -1216,7 +1289,7 @@ def build_dashboard_state(filter_workspace_key: str | None = None) -> dict[str, 
                 changes = []  # Keep the archived view if the workspace is temporarily unavailable.
             if changes:
                 _merge_file_changes(active_task_view, [c["path"] for c in changes], changes)
-        if not live.get("running") and live.get("task_id") == active_view.get("task_id"):
+        if not live.get("running") and not live.get("worker_id") and live.get("task_id") == active_view.get("task_id"):
             for key in ("model", "effort", "session_id"):
                 if key in live and active_view.get("codex_" + key):
                     live[key] = active_view["codex_" + key]
