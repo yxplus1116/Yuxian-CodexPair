@@ -3,6 +3,11 @@ import {
   ArrowLeft, ChevronDown, Clock3, Coins, FileCode2, Folder, GitBranch, History, Layers,
   Repeat, Search, ShieldCheck, Timer, X,
 } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { Input } from "@/components/ui/input";
 import { getTask } from "../mcp";
 import type { DashboardState, Phase, TaskCard, TaskKey, TaskRecord } from "../types";
 import { exactTokens, fmtDuration, fmtRelativeTime, fmtShortTime, fmtTokens } from "../utils/format";
@@ -22,7 +27,6 @@ function taskId({ workspace_key, task_id }: TaskKey): string {
 /** 汇总始终对应工作区快照，平均耗时只计入有计时记录的任务 */
 function Metrics({ stats }: { stats: DashboardState["stats"] }): JSX.Element {
   const { done_tasks: done, first_pass_count: passed, avg_codex_sec: seconds, model_usage: models } = stats;
-  const [open, setOpen] = useState(false);
   const total = models.some(row => row.tokens_available) ? stats.total_billable_tokens : undefined;
   const items = [
     { icon: Layers, tone: "blue", label: "协作任务", value: stats.total_tasks, note: `已完成 ${done} 个` },
@@ -37,7 +41,7 @@ function Metrics({ stats }: { stats: DashboardState["stats"] }): JSX.Element {
       value: seconds ? fmtDuration(seconds) : "暂无", note: seconds ? "仅计有耗时的任务" : "尚无耗时记录",
     },
   ];
-  return <section className="card overview" aria-label="工作区协作概览">
+  return <Collapsible render={<Card className="overview" role="region" aria-label="工作区协作概览" />}>
     <dl className="metrics">
       {items.map(({ icon: Icon, tone, label, value, note }) => (
         <div key={label}>
@@ -49,13 +53,16 @@ function Metrics({ stats }: { stats: DashboardState["stats"] }): JSX.Element {
       <div className="token-metric">
         <dt className="row" data-tone="green"><Coins strokeWidth={1.75} />累计计费 Token</dt>
         <dd title={exactTokens(total)}>{fmtTokens(total)}</dd>
-        <dd className="muted">{models.length ? <button className="link" aria-expanded={open} onClick={() => setOpen(!open)}>
-          分模型用量<ChevronDown strokeWidth={1.75} />
-        </button> : "尚无模型记录"}</dd>
+        <dd className="muted">{models.length ? (
+          <CollapsibleTrigger render={<Button variant="link" size="xs" className="group/usage gap-1 px-0" />}>
+            分模型用量<ChevronDown aria-hidden="true"
+              className="size-3.5 transition-transform group-data-[panel-open]/usage:rotate-180 motion-reduce:transition-none" />
+          </CollapsibleTrigger>
+        ) : "尚无模型记录"}</dd>
       </div>
     </dl>
-    {open && <ModelUsagePanel rows={models} />}
-  </section>;
+    <CollapsibleContent><ModelUsagePanel rows={models} /></CollapsibleContent>
+  </Collapsible>;
 }
 
 /** 仅按明确的业务阶段分组，空闲及未识别的阶段只计入全部 */
@@ -96,20 +103,25 @@ interface FiltersProps {
 function Filters({ history, query, status, onQuery, onStatus }: FiltersProps): JSX.Element {
   const input = useRef<HTMLInputElement>(null);
   return <div className="history-filters">
-    <div className="row search">
-      <Search strokeWidth={1.75} />
-      <input ref={input} type="search" placeholder="搜索任务、项目、分支或会话" aria-label="搜索历史任务"
+    <div className="relative flex min-w-0 items-center">
+      <Search aria-hidden="true" className="pointer-events-none absolute left-2.5 text-muted-foreground" />
+      <Input ref={input} type="search" placeholder="搜索任务、项目、分支或会话" aria-label="搜索历史任务"
+        className="px-8 [&::-webkit-search-cancel-button]:appearance-none"
         value={query} onChange={event => onQuery(event.target.value)} />
-      {query && <button className="icon" aria-label="清除搜索" title="清除搜索" onClick={() => {
-        onQuery("");
-        input.current?.focus();
-      }}><X strokeWidth={1.75} /></button>}
+      {query && <Button variant="ghost" size="icon-sm" className="absolute right-0.5"
+        aria-label="清除搜索" title="清除搜索" onClick={() => {
+          onQuery("");
+          input.current?.focus();
+        }}><X aria-hidden="true" /></Button>}
     </div>
-    <div className="status-filters" role="group" aria-label="按任务状态筛选">
+    <div className="flex flex-wrap gap-1" role="group" aria-label="按任务状态筛选">
       {statuses.map(({ id, label }) => (
-        <button key={id} aria-pressed={id === status} onClick={() => onStatus(id)}>
-          {label}<span>{history.filter(card => hasStatus(card, id)).length}</span>
-        </button>
+        <Button key={id} size="sm" variant={id === status ? "default" : "outline"} className="grow gap-1 px-1.5"
+          aria-pressed={id === status} onClick={() => onStatus(id)}>
+          {label}<Badge variant="secondary" className="min-w-5 justify-center px-1 py-0">
+            {history.filter(card => hasStatus(card, id)).length}
+          </Badge>
+        </Button>
       ))}
     </div>
   </div>;
@@ -134,9 +146,9 @@ function HistoryCard({ card, selected, onOpen }: { card: TaskCard; selected: boo
         <DepthBadge depth={card.collab_depth} />
         {card.git_branch && <span><GitBranch strokeWidth={1.75} />{card.git_branch}</span>}
         <span><Repeat strokeWidth={1.75} />轮次 {card.round_num}</span>
-        {count > 0 && <span className="chip file-count" title={capped ? `至少 ${count} 个文件，完整数量见详情` : "改动文件"}>
+        {count > 0 && <Badge variant="secondary" shape="chip" title={capped ? `至少 ${count} 个文件，完整数量见详情` : "改动文件"}>
           <FileCode2 strokeWidth={1.75} />{count}{capped && "+"} 个文件
-        </span>}
+        </Badge>}
         {card.total_billable_tokens != null && card.model_usage.some(row => row.tokens_available) &&
           <span title={exactTokens(card.total_billable_tokens)}><Coins strokeWidth={1.75} />{fmtTokens(card.total_billable_tokens)} tok</span>}
         {card.fix_rounds > 0 && <span>返工 {card.fix_rounds} 次</span>}
@@ -165,8 +177,10 @@ function Detail({ target, revision, onBack }: { target: TaskKey; revision: strin
   }, [workspace_key, task_id, revision, retry]);
 
   return (
-    <section className="card history-detail" aria-label="历史任务详情">
-      <button className="link back" onClick={onBack}><ArrowLeft strokeWidth={1.75} />返回任务列表</button>
+    <Card className="history-detail" role="region" aria-label="历史任务详情">
+      <Button variant="link" size="sm" className="back min-[800px]:hidden" onClick={onBack}>
+        <ArrowLeft aria-hidden="true" />返回任务列表
+      </Button>
       {error ? <Notice error={error} retry={() => setRetry(value => value + 1)} />
         : !task ? <Notice loading="正在读取历史任务" /> : <>
           <TaskHeading task={task} phase={task.phase} />
@@ -179,7 +193,7 @@ function Detail({ target, revision, onBack }: { target: TaskKey; revision: strin
           <FileChangesSection task={task} files={taskFiles(task)} revision={revision} />
           <TimelineList task={task} revision={revision} />
         </>}
-    </section>
+    </Card>
   );
 }
 
@@ -222,10 +236,13 @@ export function HistoryView({ state, initial, revision }: HistoryProps): JSX.Ele
 
   useEffect(() => {
     if (wide || !showDetail) return;
-    /** 从任务详情返回时，不拦截文本编辑或输入法的 Escape */
+    /** 输入法、文本编辑和弹层优先处理 Escape，包括挂载到详情外的弹层 */
     function onKeyDown(event: KeyboardEvent): void {
       if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
       if (event.target instanceof HTMLElement && (event.target.matches("input, textarea, select") || event.target.isContentEditable)) return;
+      if (event.target instanceof Element && event.target.closest(
+        '[role="combobox"], [role="dialog"], [role="listbox"], [aria-haspopup="dialog"], [data-slot="popover-content"]',
+      )) return;
       event.preventDefault();
       setShowDetail(false);
     }
@@ -268,11 +285,11 @@ export function HistoryView({ state, initial, revision }: HistoryProps): JSX.Ele
         <Filters history={state.history} query={query} status={status} onQuery={setQuery} onStatus={setStatus} />
         {cards.map(card => <HistoryCard key={taskId(card)} card={card} onOpen={() => open(card)}
           selected={Boolean(target && taskId(card) === taskId(target))} />)}
-        {!cards.length && <div className="card empty">
+        {!cards.length && <Card className="empty">
           <History strokeWidth={1.75} />
           {filtered ? "没有匹配的任务" : "暂无历史任务"}
-          {filtered && <button className="link" onClick={resetFilters}>重置筛选</button>}
-        </div>}
+          {filtered && <Button variant="link" size="sm" onClick={resetFilters}>重置筛选</Button>}
+        </Card>}
       </section>}
       {(wide || showDetail) && target && <Detail key={taskId(target)} target={target} revision={detailVersion}
         onBack={() => setShowDetail(false)} />}
