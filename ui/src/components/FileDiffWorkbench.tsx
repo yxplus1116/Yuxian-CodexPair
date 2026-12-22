@@ -3,7 +3,7 @@ import {
   ChevronDown, ClipboardCopy, Columns2, ExternalLink, FileCode2, FolderOpen, LoaderCircle, Rows2, Search, X,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
-import { Button, buttonVariants } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -83,11 +83,10 @@ function DiffHeader({ diff, cwd }: { diff: FileDiff; cwd: string }): JSX.Element
     <Badge variant="outline" shape="chip">{sources[diff.source]}{diff.commit_ref && " " + diff.commit_ref}</Badge>
     <Delta added={diff.added} deleted={diff.deleted} />
     <div className="row diff-tools">
-      <CopyButton className={buttonVariants({ variant: "outline", size: "sm", className: "copy-diff" })}
-        text={diff.raw_diff} label=" Diff" icon={ClipboardCopy}>
+      <CopyButton className="copy-diff" text={diff.raw_diff} label=" Diff" icon={ClipboardCopy}>
         <span>复制 Diff</span>
       </CopyButton>
-      <CopyButton className={buttonVariants({ variant: "ghost", size: "icon-sm" })} label="路径" text={path} />
+      <CopyButton label="路径" text={path} />
       {safe && <Button variant="ghost" size="icon-sm" title="在编辑器打开" aria-label="在编辑器打开" disabled={opening}
         onClick={event => void reveal(event.currentTarget)}>
         {opening ? <LoaderCircle strokeWidth={1.75} className="spin" /> : <ExternalLink strokeWidth={1.75} />}

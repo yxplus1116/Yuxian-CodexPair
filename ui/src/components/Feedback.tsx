@@ -93,7 +93,7 @@ interface CopyProps {
 }
 
 /** 在宿主禁用剪贴板时如实反馈，离开面板后释放反馈定时器 */
-export function CopyButton({ text, label, children, className = "", variant, icon = Copy }: CopyProps): JSX.Element {
+export function CopyButton({ text, label, children, className, variant, icon = Copy }: CopyProps): JSX.Element {
   const notify = useContext(Feedback);
   const [copied, setCopied] = useState(false);
   useEffect(() => {
@@ -104,17 +104,11 @@ export function CopyButton({ text, label, children, className = "", variant, ico
 
   const Icon = copied ? Check : icon;
   const title = `复制${label}`;
-  const classes = className.split(/\s+/);
-  const example = classes.includes("example");
-  const action = children != null || classes.includes("action") || example;
-  const styles = cn(
-    example && "h-auto w-full justify-between gap-3 whitespace-normal p-3 text-left text-[13px] leading-relaxed max-[520px]:[&_code]:block",
-    classes.filter(name => !["action", "icon", "example"].includes(name)),
-  );
-  return <Button variant={variant ?? (action ? "outline" : "ghost")} size={action ? "sm" : "icon-sm"}
-    className={styles} title={title} aria-label={title} disabled={!text}
+  const hasLabel = children != null;
+  return <Button variant={variant ?? (hasLabel ? "outline" : "ghost")} size={hasLabel ? "sm" : "icon-sm"}
+    className={className} title={title} aria-label={title} disabled={!text}
     onClick={() => void copyText(text, `已复制${label}`, notify).then(setCopied)}>
-    {children}<Icon aria-hidden="true" className={action ? "size-3.5" : undefined} />
+    {children}<Icon aria-hidden="true" className={hasLabel ? "size-3.5" : undefined} />
   </Button>;
 }
 

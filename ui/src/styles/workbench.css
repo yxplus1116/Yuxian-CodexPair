@@ -1,14 +1,7 @@
 @layer legacy {
 /* 同一工作台嵌入实时、历史和单轮时间轴，布局由可用宽度决定 */
 .changes-section { border-top: 1px solid var(--border); }
-.changes-toggle {
-  width: 100%; padding: 11px var(--pad); justify-content: flex-start; border-radius: 0; font-weight: 500;
-}
-.changes-toggle .lucide:last-child { margin-left: auto; }
-.changes-toggle[aria-expanded="true"] .lucide:last-child { transform: rotate(180deg); }
-.changes-toggle[aria-expanded="true"] { border-bottom: 1px solid var(--rule); }
-.changes-toggle:hover { background: var(--canvas); }
-.changes-toggle:focus-visible, .file:focus-visible, .code-scroll:focus-visible { outline-offset: -2px; }
+.file:focus-visible, .code-scroll:focus-visible { outline-offset: -2px; }
 .workbench { container-type: inline-size; min-width: 0; scroll-margin-top: 54px; --diff-height: clamp(280px, 47vh, 620px); }
 /* 文件列表和代码并排占满弹窗，长补丁只滚动代码区 */
 .modal-body:has(.workbench), .modal-body :is(.workbench,.viewer,.diff-content,.diff-side) {
@@ -22,11 +15,6 @@
 .modal-body .code-scroll { flex: 1; min-height: 120px; max-height: none; }
 .modal-body :is(.diff-toolbar,.diff-header,.diff-stat,.side-title,.draft-bar,.diff-warning) { flex: none; }
 .diff-stat { background: var(--canvas); color: var(--text); font-size: 12px; border-bottom: 1px solid var(--rule); }
-.diff-stat summary { padding: 7px 14px; }
-.diff-stat summary:hover { color: var(--ink); }
-.diff-stat summary::-webkit-details-marker { display: none; }
-.diff-stat summary .lucide { width: 14px; height: 14px; }
-.diff-stat[open] summary .lucide { transform: rotate(180deg); }
 .diff-stat pre { padding: 12px; border-top: 1px solid var(--border); overflow-x: auto; }
 .diff-stat pre:focus-visible { outline-offset: -2px; }
 .diff-toolbar, .diff-header {
@@ -36,20 +24,6 @@
 .diff-total { font-weight: 600; margin-right: auto; flex-wrap: wrap; }
 .diff-total .lucide { color: var(--muted-foreground); }
 .diff-filters { flex: 0 1 304px; }
-.diff-filters .search { flex: 1; height: 30px; padding-left: 9px; gap: 6px; }
-.diff-filters .search input { height: 100%; }
-.file-filter {
-  flex: none; justify-content: space-between; height: 30px; min-width: 86px; padding: 0 8px 0 10px;
-  border: 1px solid var(--border); border-radius: var(--control); background: var(--surface); color: var(--ink);
-}
-.file-filter .lucide { width: 14px; height: 14px; color: var(--muted-foreground); }
-.file-filter:hover { background: var(--soft); }
-.file-filter:is(:focus-visible,[aria-expanded="true"]), .diff-filters .search:focus-within {
-  outline: none; border-color: var(--blue); box-shadow: 0 0 0 2px color-mix(in srgb, var(--blue) 12%, transparent);
-}
-.file-filter-menu { position: fixed; z-index: 10; width: min(148px, calc(100vw - 24px)); }
-.file-filter-menu .count { margin-left: auto; color: var(--muted-foreground); }
-.diff-toolbar .icon, .diff-header .icon { width: 28px; min-height: 28px; }
 .modes { flex: none; padding: 2px; border-radius: 7px; }
 .modes button { gap: 4px; padding-inline: 8px; font-size: 12px; border-radius: 5px; }
 .modes button .lucide { width: 14px; height: 14px; }
@@ -72,10 +46,6 @@
 .file-name { display: grid; min-width: 0; color: var(--ink); font-size: 13px; }
 .file[aria-pressed="true"] strong { color: var(--blue); }
 .file-name > * { text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
-.git {
-  font-size: 12px; min-width: 22px; padding-inline: 3px; line-height: 20px; text-align: center; border-radius: 5px;
-  color: var(--accent-text); background: var(--tint); font-weight: 600; flex: none;
-}
 .delta {
   display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: end; gap: 3px 6px;
   font: 600 12px/1.5 var(--sans); font-variant-numeric: tabular-nums;
@@ -91,7 +61,6 @@
 .diff-header { gap: 5px 10px; background: color-mix(in srgb, var(--canvas) 65%, var(--surface)); }
 .diff-path { flex: 1 1 160px; }
 .diff-path strong { min-width: 0; font-family: var(--mono); }
-.source { color: var(--text); border: 1px solid var(--border); padding: 1px 6px; font-size: 12px; border-radius: 5px; background: var(--surface); }
 .diff-tools { gap: 2px; margin-left: auto; flex-wrap: wrap; }
 .diff-tools .lucide { width: 14px; height: 14px; }
 .copy-diff { font-size: 12px; min-height: 26px; padding: 2px 7px; margin-right: 3px; }
@@ -151,20 +120,12 @@
 .review-note .wrap { margin-top: 6px; justify-content: end; gap: 4px; }
 .review-note textarea { margin-top: 6px; background: var(--surface); }
 .review-note p, .draft-list p { white-space: pre-wrap; }
-.review-note .icon, .draft-list .icon { width: 26px; min-height: 26px; }
 .review-note .lucide, .draft-bar .lucide { width: 14px; height: 14px; }
-.review-note .action { min-height: 28px; padding: 3px 7px; }
 .draft-bar { background: var(--canvas); padding: 8px 12px; border-bottom: 1px solid var(--rule); }
 .draft-tools { gap: 6px; font-size: 12px; }
-.draft-toggle { margin-right: auto; min-height: 30px; color: var(--blue); font-weight: 600; }
-.draft-toggle[aria-expanded="true"] .lucide:last-child { transform: rotate(180deg); }
-.draft-tools .action { min-height: 29px; padding: 3px 8px; }
-.draft-tools .action .lucide { order: -1; }
 .draft-list { list-style: none; max-height: min(36vh, 320px); overflow: auto; padding: 0 3px; margin-block: 6px; }
 .draft-list li { padding-bottom: 6px; border-top: 1px solid var(--border); font-size: 13px; }
-.draft-list .link { padding-inline: 0; text-align: left; overflow-wrap: anywhere; }
 .draft-list code { display: block; color: var(--muted-foreground); font-size: 12px; white-space: pre-wrap; }
-.draft-list .chip { margin-block: 4px; }
 @container (max-width: 870px) {
   .diff-toolbar { padding: 8px 10px; gap: 8px; }
   .diff-filters { flex: 1 1 240px; }

@@ -41,7 +41,8 @@ function Onboarding(): JSX.Element {
         <div className="examples">
           <h3>复制示例指令</h3>
           {examples.map((example, index) => (
-            <CopyButton key={example} className="example" variant="outline" text={example} label={`示例指令 ${index + 1}`}>
+            <CopyButton key={example} variant="outline" text={example} label={`示例指令 ${index + 1}`}
+              className="h-auto w-full justify-between gap-3 whitespace-normal p-3 text-left text-[13px] leading-relaxed max-[520px]:[&_code]:block">
               <span className="min-w-0"><code className="text-primary">/codex-pair</code>{example.slice("/codex-pair".length)}</span>
             </CopyButton>
           ))}

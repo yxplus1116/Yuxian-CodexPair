@@ -1,7 +1,7 @@
 import { useContext, useState } from "react";
 import { ChevronDown, MessageSquareText, Paperclip, Pencil, Send, Trash2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
-import { Button, buttonVariants } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Textarea } from "@/components/ui/textarea";
 import { attachModelContext, clearModelContext, sendChatMessage } from "../mcp";
@@ -98,7 +98,7 @@ export function DraftBar({ task, onJump }: { task: TaskRecord; onJump: (draft: R
           <ChevronDown className="group-aria-expanded/collapse:rotate-180" />
         </CollapsibleTrigger>
         {!!stale && <Badge tone="amber" shape="chip">代码已变更 {stale}</Badge>}
-        <CopyButton className={buttonVariants({ variant: "outline", size: "sm" })} label="批注" text={body}>复制批注</CopyButton>
+        <CopyButton label="批注" text={body}>复制批注</CopyButton>
         {capabilities.canUpdateContext && <Button variant="outline" size="sm" disabled={!!busy || editing}
           onClick={() => void deliver("attach")}><Paperclip />附加到下条消息</Button>}
         {capabilities.canSendMessage && <Button size="sm" disabled={!!busy || editing}

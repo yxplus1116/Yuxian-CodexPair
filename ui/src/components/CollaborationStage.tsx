@@ -280,7 +280,8 @@ function Agent({ codex = false, active, phase, label, description, children }: A
       <span className="avatar"><Logo /></span>
       <h3>{codex ? "Codex" : "Antigravity"}</h3>
       {children}
-      <Badge tone={badgeTone(phase, active, codex)} className="col-start-4 row-start-1 px-1.5">
+      <Badge tone={badgeTone(phase, active, codex)}
+        className="col-start-4 row-start-1 px-1.5 [@container_agent_(max-width:165px)]:[grid-area:2/2] [@container_agent_(max-width:165px)]:justify-self-start">
         {active && <Loader2 className="spin size-3.5" strokeWidth={2} aria-hidden="true" />}
         {label}
       </Badge>

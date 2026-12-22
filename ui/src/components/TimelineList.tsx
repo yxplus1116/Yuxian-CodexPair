@@ -100,7 +100,7 @@ export function TimelineList({
   return <>
     {!hideHeader && <header className="timeline-heading group">
       <div className="row">
-        <h3 className="row">任务时间轴<span className="count">{events.length}</span></h3>
+        <h3 className="row">任务时间轴<Badge variant="secondary" className="px-1.5 py-0 tabular-nums">{events.length}</Badge></h3>
         <TimelineOverviewTrigger events={events} onSelectEvent={jumpTo} />
       </div>
       {events.length >= 2 && <TimelineSort descending={descending}

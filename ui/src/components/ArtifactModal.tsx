@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { ChevronDown, Clock3, FileCode2, FileJson2, FileText, MessageSquareText, Terminal, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
-import { Button, buttonVariants } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Dialog, DialogClose, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -65,7 +65,7 @@ function ResultJson({ text }: { text: string }): JSX.Element {
   if (!formatted.trim()) return <div className="empty">结构化结果为空</div>;
   return <>
     <div className="artifact-tools">
-      <CopyButton className={buttonVariants({ variant: "outline", size: "sm" })} label=" JSON" text={formatted}>复制 JSON</CopyButton>
+      <CopyButton label=" JSON" text={formatted}>复制 JSON</CopyButton>
     </div>
     <pre className="result-json" tabIndex={0} aria-label="结构化结果"><code>{formatted}</code></pre>
   </>;
@@ -103,8 +103,7 @@ function ArtifactText({ event, kind }: { event: TimelineEvent; kind: TextTab }):
       <ResultJson text={text ?? JSON.stringify(event.structured_result, null, 2)} />}
     {kind !== "result" && text != null && (kind === "log" ? <TerminalLogView text={text} onReload={reload} /> : <>
       <div className="artifact-tools">
-        <CopyButton className={buttonVariants({ variant: "outline", size: "sm" })}
-          label={kind === "prompt" ? "派工单" : "汇报"} text={text}>复制全文</CopyButton>
+        <CopyButton label={kind === "prompt" ? "派工单" : "汇报"} text={text}>复制全文</CopyButton>
       </div>
       <MarkdownView text={text} />
     </>)}

@@ -1,7 +1,7 @@
 import { memo, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowDownToLine, LoaderCircle, RefreshCw, Terminal } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
-import { Button, buttonVariants } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
 import { getArtifact } from "../mcp";
 import type { Artifact } from "../types";
 import type { Tone } from "../utils/format";
@@ -100,7 +100,7 @@ export const TerminalLogView = memo(function TerminalLogView({
             onClick={() => { setPage(current); setFollow(!follow); }}>
             <ArrowDownToLine strokeWidth={1.75} />
           </Button>
-          <CopyButton className={buttonVariants({ variant: "ghost", size: "icon-sm" })} label="日志" text={text} />
+          <CopyButton label="日志" text={text} />
           {reload && <Button variant="ghost" size="icon-sm" title="刷新日志" aria-label="刷新日志" disabled={loading} onClick={reload}>
             <RefreshCw strokeWidth={1.75} className={loading ? "spin" : undefined} />
           </Button>}
