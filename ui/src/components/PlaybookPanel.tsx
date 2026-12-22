@@ -1,10 +1,14 @@
 import { useContext, useEffect, useRef, useState } from "react";
-import { BookMarked, Check, ChevronsUpDown, CircleCheck, Clock3, Pause, Pencil, Plus, Trash2 } from "lucide-react";
+import { BookMarked, Check, CircleCheck, Clock3, Pause, Pencil, Plus, Trash2 } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
 import { deletePlaybookItem, getPlaybook, savePlaybookItem } from "../mcp";
 import {
   playbookCategory, type PlaybookItem, type PlaybookResponse, type PlaybookSummary, type Workspace,
 } from "../types";
-import { useListbox } from "../useListbox";
 import { Feedback, Notice } from "./Feedback";
 
 /** 类别取自服务端枚举，新建和筛选共用同一套文案 */
@@ -27,7 +31,6 @@ function RuleEditor({ item, busy, save, close }: EditorProps & {
 }): JSX.Element {
   const [category, setCategory] = useState<Category>(item?.category ?? "convention");
   const [rule, setRule] = useState(item?.rule ?? "");
-  const picker = useListbox(playbookCategory.options, category, setCategory);
   // 与 Python 的字符计数一致，补充平面字符只占一个位置
   const length = Array.from(rule).length;
   const invalid = !rule.trim() || length > ruleLimit;
@@ -40,28 +43,30 @@ function RuleEditor({ item, busy, save, close }: EditorProps & {
   }
 
   return <div className="rule-editor">
-    <div className="group">
+    <div className="group flex-wrap">
       <h3>{item ? "编辑约定" : "新增项目约定"}</h3>
-      <div className="rule-category">
-        <button {...picker.button} className="action" disabled={busy} aria-label={`约定类别，${categories[category]}`}>
-          {categories[category]}<ChevronsUpDown />
-        </button>
-        {picker.mounted && <ul {...picker.list} className="select-menu floating-menu" aria-label="约定类别">
-          {playbookCategory.options.map((key, index) => <li key={key} {...picker.option(key, index)}>
-            {categories[key]}<Check />
-          </li>)}
-        </ul>}
-      </div>
+      <Select<Category> value={category} disabled={busy} onValueChange={next => {
+        if (next && next !== category) setCategory(next);
+      }}>
+        <SelectTrigger size="sm" aria-label={`约定类别，${categories[category]}`}>
+          <SelectValue>{categories[category]}</SelectValue>
+        </SelectTrigger>
+        <SelectContent align="end" className="min-w-32" aria-label="约定类别">
+          {playbookCategory.options.map(key => (
+            <SelectItem key={key} value={key}>{categories[key]}</SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
     </div>
-    <textarea rows={item ? 3 : 4} className="note-input" aria-label={item ? "编辑约定内容" : "新增约定内容"}
+    <Textarea rows={item ? 3 : 4} className="resize-y" aria-label={item ? "编辑约定内容" : "新增约定内容"}
       aria-invalid={length > ruleLimit} autoFocus={!!item} disabled={busy} value={rule}
       placeholder="例如，提交前运行项目的类型检查和单元测试" onChange={event => setRule(event.target.value)} />
     <div className="wrap">
       <span className={length > ruleLimit ? "inline-error" : "muted"}>{length}/{ruleLimit}</span>
-      {close && <button className="link" disabled={busy} onClick={close}>取消</button>}
-      <button className="action primary" disabled={busy || invalid} onClick={() => void submit()}>
-        {item ? <Check /> : <Plus />}{item ? "保存修改" : "保存并启用"}
-      </button>
+      {close && <Button variant="ghost" size="sm" disabled={busy} onClick={close}>取消</Button>}
+      <Button variant="default" size="sm" disabled={busy || invalid} onClick={() => void submit()}>
+        {item ? <Check aria-hidden="true" /> : <Plus aria-hidden="true" />}{item ? "保存修改" : "保存并启用"}
+      </Button>
     </div>
   </div>;
 }
@@ -74,7 +79,7 @@ function RuleRow({ item, busy, save, remove }: EditorProps & {
   const pending = item.status === "pending";
   return <li className="rule-row">
     <div className="wrap rule-meta">
-      <span className="chip">{categories[item.category]}</span>
+      <Badge variant="secondary" shape="chip">{categories[item.category]}</Badge>
       <span>{item.provenance === "model" ? "模型建议" : "用户约定"}</span>
       {item.source_task_id && <span>来源任务 <code>{item.source_task_id}</code></span>}
     </div>
@@ -82,15 +87,20 @@ function RuleRow({ item, busy, save, remove }: EditorProps & {
       <p>{item.rule}</p>
       {mode === "delete" ? <div className="wrap rule-actions">
         <span>删除后无法恢复</span>
-        <button className="action" disabled={busy} onClick={() => setMode("view")}>取消</button>
-        <button className="action danger" disabled={busy} onClick={() => remove(item.id)}>确认删除</button>
+        <Button variant="outline" size="sm" disabled={busy} onClick={() => setMode("view")}>取消</Button>
+        <Button variant="destructive" size="sm" disabled={busy} onClick={() => remove(item.id)}>确认删除</Button>
       </div> : <div className="wrap rule-actions">
-        <button className={pending ? "action approve-rule" : "action"} disabled={busy}
+        <Button variant={pending ? "default" : "outline"} size="sm" disabled={busy}
           onClick={() => void save(item.category, item.rule, item, pending ? "enabled" : "pending")}>
-          {pending ? <Check /> : <Pause />}{pending ? "批准启用" : "停用"}
-        </button>
-        <button className="action" disabled={busy} onClick={() => setMode("edit")}><Pencil />编辑</button>
-        <button className="action danger" disabled={busy} onClick={() => setMode("delete")}><Trash2 />删除</button>
+          {pending ? <Check aria-hidden="true" /> : <Pause aria-hidden="true" />}{pending ? "批准启用" : "停用"}
+        </Button>
+        <Button variant="outline" size="sm" disabled={busy} onClick={() => setMode("edit")}>
+          <Pencil aria-hidden="true" />编辑
+        </Button>
+        <Button variant="outline" size="sm" className="text-destructive hover:text-destructive"
+          disabled={busy} onClick={() => setMode("delete")}>
+          <Trash2 aria-hidden="true" />删除
+        </Button>
       </div>}
     </>}
   </li>;
@@ -159,9 +169,9 @@ export function PlaybookPanel({ workspace, revision, onSummary }: PlaybookProps)
     }
   }
 
-  if (!workspace || !key) return <section className="card empty"><BookMarked />
+  if (!workspace || !key) return <Card className="empty"><BookMarked />
     尚未选择工作区，请在项目中发起协作或从顶部选择已登记的工作区。
-  </section>;
+  </Card>;
   const save: EditorProps["save"] = async (category, rule, item, status = item?.status ?? "enabled") => {
     const ok = await mutate(() => savePlaybookItem({
       workspace_key: key, category, rule, status, ...(item ? { item_id: item.id } : {}),
@@ -178,31 +188,34 @@ export function PlaybookPanel({ workspace, revision, onSummary }: PlaybookProps)
       remove={id => void mutate(() => deletePlaybookItem(key, id), "约定已删除")} />
   );
   return <section className="playbook" aria-label="项目记忆" aria-busy={busy}>
-    <div className="card playbook-compose">
+    <Card className="playbook-compose">
       <div className="row"><BookMarked /><h2 title={workspace.cwd}>{workspace.name}</h2>
-        {data && <span className="count">{data.summary.total_count}/{itemLimit}</span>}
+        {data && <Badge variant="secondary" className="ml-auto shrink-0">{data.summary.total_count}/{itemLimit}</Badge>}
       </div>
       <p className="muted">已启用的约定会作为参考附加到这个工作区的 Codex 派工单。任务明确要求和仓库事实优先。</p>
       {data && <RuleEditor save={save} busy={busy} />}
-    </div>
+    </Card>
     <div className="playbook-lists">
       {error && <Notice error={error} retry={() => setRetry(value => value + 1)} />}
       {!data && !error && <Notice loading="正在读取项目记忆" />}
       {data && <>
-        <section className="card rule-section" data-tone="amber">
-          <h3 className="row"><Clock3 />待审核建议<span className="count">{pending.length}</span></h3>
+        <Card className="rule-section" data-tone="amber">
+          <h3 className="row"><Clock3 />待审核建议<Badge tone="amber">{pending.length}</Badge></h3>
           {pending.length ? <ul>{pending.map(renderRule)}</ul> : <p className="muted">暂无待审核建议</p>}
-        </section>
-        <section className="card rule-section" data-tone="green">
-          <h3 className="row"><CircleCheck />已启用约定<span className="count">{data.summary.enabled_count}</span></h3>
-          {!!data.summary.enabled_count && <div className="status-filters" role="group" aria-label="按类别筛选已启用约定">
-            <button aria-pressed={filter === "all"} onClick={() => setFilter("all")}>全部</button>
-            {playbookCategory.options.map(value => <button key={value} aria-pressed={filter === value}
-              onClick={() => setFilter(value)}>{categories[value]}</button>)}
+        </Card>
+        <Card className="rule-section" data-tone="green">
+          <h3 className="row"><CircleCheck />已启用约定<Badge tone="green">{data.summary.enabled_count}</Badge></h3>
+          {!!data.summary.enabled_count && <div className="flex flex-wrap gap-1 px-[var(--pad)] pb-3" role="group" aria-label="按类别筛选已启用约定">
+            <Button size="sm" variant={filter === "all" ? "default" : "outline"}
+              aria-pressed={filter === "all"} onClick={() => setFilter("all")}>全部</Button>
+            {playbookCategory.options.map(value => (
+              <Button key={value} size="sm" variant={filter === value ? "default" : "outline"}
+                aria-pressed={filter === value} onClick={() => setFilter(value)}>{categories[value]}</Button>
+            ))}
           </div>}
           {visible.length ? <ul>{visible.map(renderRule)}</ul>
             : <p className="muted">{enabled.length ? "此类别暂无已启用约定" : "暂无已启用约定"}</p>}
-        </section>
+        </Card>
       </>}
     </div>
   </section>;
