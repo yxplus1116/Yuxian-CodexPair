@@ -207,7 +207,7 @@ python3 "$bridge" review --collab-mode review --uncommitted --cwd "$repo" \
   --task-id "$task" --title "$title" --prompt-file "$brief"
 ```
 
-- The default transport is native `codex exec --json` (JSONL). Bridge `--no-json` requests plain text from exec and leaves schemas intact.
+- `run`, `consult`, `fork` (with a prompt) and `resume` (with a resolved session UUID) enable live control by default via an on-demand `codex app-server` and per-run Unix socket, falling back to `codex exec --json` (JSONL) only before dispatch or when `--no-live-control`, `--no-json`, `--worktree` or an unresolved `resume` session is used. Native `review` uses `codex exec review --json`. Bridge `--no-json` requests plain text from exec and leaves schemas intact.
 - `run`, `resume` and `fork` have no schema by default. Pass `--schema run` every time for the
   [run contract](references/schemas/run-output.schema.json). These commands and `consult` accept `--image`.
   Schema options are mutually exclusive. `--output-schema <PATH>` selects a custom contract and `--no-schema`
@@ -220,8 +220,10 @@ python3 "$bridge" review --collab-mode review --uncommitted --cwd "$repo" \
 
 ### Live control
 
-When mid-turn guidance or interruption is desired, add `--live-control` to `run` or `resume --session "$session"`
-with an explicit UUID. A per-run `codex app-server` and short Unix socket exist only during the turn, with zero idle overhead.
+Live control is enabled by default on `run`, `consult`, `fork` (with a prompt) and `resume` (whenever a concrete session UUID
+is passed via `--session "$session"` or recorded for the workspace; explicit `--live-control` still requires a resolved UUID,
+while `--no-live-control` opts out directly to `codex exec`). A per-run `codex app-server` and short Unix socket exist only
+during the turn, with zero idle overhead.
 Fallback to exec is allowed only before dispatch. Never replay a possibly dispatched prompt after a transport failure.
 In another shell choose only the requested action. Use the parent workspace and verify the active `run_id` before sending.
 - `python3 "$bridge" steer --cwd "$repo" --run-id "$run_id" --message "Keep the existing API" --json`

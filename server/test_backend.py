@@ -82,12 +82,17 @@ class Sandbox(unittest.TestCase):
         """Dispatch the actual bridge through an isolated CLI that never contacts Codex."""
         fake = self.root / "codex"
         fake.write_text(
-            f"#!{sys.executable}\nimport sys, json\nfrom pathlib import Path\nsys.stdin.read()\n"
+            f"#!{sys.executable}\nimport sys, json\nfrom pathlib import Path\n"
+            "if sys.argv[1:2] == ['app-server']: sys.exit(1)\n"
+            "sys.stdin.read()\n"
             "Path(__file__).with_name('args.json').write_text(json.dumps(sys.argv))\n"
             f"print({banner!r})\n{code}\nprint({body!r})\n"
         )
         fake.chmod(0o700)
-        subprocess.run([sys.executable, BRIDGE, *args, "--cwd", self.cwd, "--prompt", "test"],
+        cli = list(args)
+        if cli and cli[0] in ("run", "resume", "fork", "consult") and "--live-control" not in cli and "--no-live-control" not in cli:
+            cli.insert(1, "--no-live-control")
+        subprocess.run([sys.executable, BRIDGE, *cli, "--cwd", self.cwd, "--prompt", "test"],
                        env=dict(os.environ, CODEX_BIN=str(fake)), capture_output=True, check=True)
         return store.load_tasks(self.key)[0]
 
@@ -544,7 +549,10 @@ sys.exit(int(os.environ.get("CLI_EXIT", 0)))
             env["CLI_ANSWER"] = answer
         with tempfile.TemporaryDirectory(dir=self.root) as directory:
             summary = Path(directory) / "summary.json"
-            proc = subprocess.run([sys.executable, BRIDGE, *args, "--cwd", self.cwd, "--json-summary", summary],
+            cli = list(args)
+            if cli and cli[0] in ("run", "resume", "fork", "consult") and "--live-control" not in cli and "--no-live-control" not in cli:
+                cli.insert(1, "--no-live-control")
+            proc = subprocess.run([sys.executable, BRIDGE, *cli, "--cwd", self.cwd, "--json-summary", summary],
                                   env=env, capture_output=True, input=stdin, text=True, timeout=25)
             self.assertEqual(proc.returncode, exit_code, proc.stderr)
             record = json.loads(summary.read_text())
@@ -677,7 +685,7 @@ sys.exit(int(os.environ.get("CLI_EXIT", 0)))
               patch.object(codex_bridge, "CODEX_CONFIG_PATH", self.root / "no-config"),
               patch.object(store, "write_live_status", wraps=store.write_live_status) as publish,
               patch.object(sys, "stdout")):
-            self.assertEqual(codex_bridge.main(["consult", "--cwd", str(self.cwd), "--prompt", "Assess"]), 0)
+            self.assertEqual(codex_bridge.main(["consult", "--no-live-control", "--cwd", str(self.cwd), "--prompt", "Assess"]), 0)
         live = [entry.args[1] for entry in publish.call_args_list if entry.args[1].get("running")]
         self.assertEqual(live[1]["session_id"], "live-session")
         self.assertEqual([item["last_action"] for item in live[-2:]], ["正在运行自动化测试", "Read tests"])
@@ -1574,10 +1582,10 @@ class LiveBridgeTests(FakeAppServer):
     """Exercise bridge dispatch and archive handling independently of pathname binding"""
 
     def dispatch(self, mode, *args):
-        """Drive the production CLI parser with a short-lived fake child"""
+        """Drive the production CLI parser with a short-lived fake child (live control on by default)"""
         self.stderr = StringIO()
         with self.isolated_listener(), redirect_stdout(StringIO()), redirect_stderr(self.stderr):
-            return codex_bridge.main([mode, "--cwd", str(self.cwd), "--prompt", "brief", "--live-control",
+            return codex_bridge.main([mode, "--cwd", str(self.cwd), "--prompt", "brief",
                                       "--json-summary", str(self.summary), *args])
 
     def test_builtin_run_schema_forwarded(self):
@@ -1649,12 +1657,25 @@ class LiveBridgeTests(FakeAppServer):
         self.assert_reaped()
 
     def test_no_implicit_last_for_live_resume(self):
-        """No turn or fallback is allowed without a resolved session UUID"""
+        """Explicit --live-control fails closed without a UUID, while default resume falls back to exec"""
         for args in [[], ["--session", "bad-id"]]:
-            self.assertEqual(self.dispatch("resume", *args), 1)
+            self.assertEqual(self.dispatch("resume", "--live-control", *args), 1)
             self.assertIn("session UUID", self.stderr.getvalue())
         self.assertFalse(self.trace.exists())
         self.assertFalse(store.load_tasks(self.key))
+        self.assertEqual(self.dispatch("resume"), 0)
+        self.assertEqual([p["argv"][0] for p in self.packets() if "argv" in p], ["exec"])
+
+    def test_default_consult_and_opt_out_flag(self):
+        """Consult enables live control by default and --no-live-control dispatches directly via exec"""
+        self.assertEqual(self.dispatch("consult"), 0)
+        thread, turn = [p for p in self.packets() if p.get("method") in ("thread/start", "turn/start")][-2:]
+        self.assertEqual(thread["params"]["sandbox"], "read-only")
+        expected = json.loads((codex_bridge.SCHEMAS_DIR / "consult-output.schema.json").read_text())
+        self.assertEqual(turn["params"]["outputSchema"], expected)
+        self.assertEqual(self.dispatch("run", "--no-live-control"), 0)
+        self.assertEqual([p["argv"][0] for p in self.packets() if "argv" in p], ["app-server", "exec"])
+        self.assert_reaped()
 
     def test_fallback_before_dispatch_only(self):
         """A rejected handshake reaps the child before exec, while EOF after turn/start never replays"""
@@ -1824,7 +1845,7 @@ class LiveSocketIntegrationTests(FakeAppServer):
     def launch(self, *args):
         """Wait only for a controllable snapshot, surfacing early exit and fallback diagnostics"""
         proc = subprocess.Popen([sys.executable, BRIDGE, *args, "--cwd", self.cwd, "--prompt", "brief",
-                                 "--live-control", "--json-summary", self.summary],
+                                 "--json-summary", self.summary],
                                 env=dict(os.environ, FAKE_MODE="interactive"),
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
@@ -3030,6 +3051,8 @@ import json, os, sys, time
 from pathlib import Path
 
 root = Path(__file__).parent
+if sys.argv[1:2] == ["app-server"]:
+    sys.exit(1)
 name = os.environ.get("LANE", "one")
 prompt = sys.stdin.read()
 args = sys.argv[1:]
@@ -3062,7 +3085,10 @@ if "-o" in args:
     def run_lane(self, lane, *args, **env):
         """Capture the child argv separately from the parent workspace's summary"""
         summary = self.root / f"{lane}.json"
-        self.cli(*args, "--task-id", "race", "--isolated-worker", lane, "--json-summary", summary,
+        cli = list(args)
+        if cli and cli[0] in ("run", "resume", "fork") and "--live-control" not in cli and "--no-live-control" not in cli:
+            cli.insert(1, "--no-live-control")
+        self.cli(*cli, "--task-id", "race", "--isolated-worker", lane, "--json-summary", summary,
                  LANE=lane, **env)
         return json.loads(summary.read_text()), json.loads((self.root / f"{lane}.request").read_text())
 
@@ -3216,7 +3242,7 @@ if "-o" in args:
         """Live control receives the child UUID and checkout, with no second fork on retry"""
         summary = self.root / "summary.json"
         args = ["fork", "--cwd", str(self.cwd), "--task-id", "race", "--isolated-worker", "one",
-                "--session", self.source, "--live-control", "--prompt", "next", "--json-summary", str(summary)]
+                "--session", self.source, "--prompt", "next", "--json-summary", str(summary)]
         with patch.object(live_bus.LiveTurn, "run", side_effect=live_bus.PreDispatchTransportError("offline")) as run, \
                 redirect_stdout(StringIO()), redirect_stderr(StringIO()):
             self.assertEqual(codex_bridge.main(args), 0)
@@ -3233,7 +3259,7 @@ if "-o" in args:
     def test_snapshot_failure_does_not_claim_clean_worker(self):
         """Checked Git failures leave a blocked record instead of a phantom running worker"""
         summary = self.root / "summary.json"
-        args = ["run", "--cwd", str(self.cwd), "--isolated-worker", "one", "--prompt", "edit",
+        args = ["run", "--no-live-control", "--cwd", str(self.cwd), "--isolated-worker", "one", "--prompt", "edit",
                 "--json-summary", str(summary)]
         with patch.object(wt, "diff_worktree", side_effect=RuntimeError("unavailable")), \
                 redirect_stdout(StringIO()), redirect_stderr(StringIO()):
@@ -3253,7 +3279,7 @@ class WorktreeLiveTests(FakeAppServer, GitSandbox):
         """Both the app-server child and each thread and turn must use the external checkout"""
         for mode, method in (("run", "thread/start"), ("resume", "thread/resume")):
             args = [mode, "--cwd", str(self.cwd), "--task-id", "race", "--isolated-worker", "live",
-                    "--prompt", "implement", "--live-control", "--json-summary", str(self.summary)]
+                    "--prompt", "implement", "--json-summary", str(self.summary)]
             with self.isolated_listener(), redirect_stdout(StringIO()):
                 self.assertEqual(codex_bridge.main(args), 0)
             record = json.loads(self.summary.read_text())

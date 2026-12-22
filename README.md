@@ -33,9 +33,9 @@ All five dispatch commands (`run`, `resume`, `fork`, `consult`, `review`) use yo
 
 ## Steer a running turn
 
-Ask for live control when starting a `run` or resuming an explicit session. The bridge uses `codex exec --json` by default. With `--live-control`, it starts an on-demand app-server and a short-lived Unix socket for that run. Fallback to exec is possible only before dispatch.
+Live control is enabled by default for `run`, `consult`, `fork` (with a prompt) and `resume` (with a resolved session UUID), starting an on-demand `codex app-server` and a short-lived Unix socket for that turn. Pass `--no-live-control` to force `codex exec --json` directly. Fallback to exec is possible only before dispatch.
 
-In either the side pane or global view, select the running worker when prompted. Enter up to 4000 characters in **中途纠偏** and choose **发送纠偏**. Failed requests retain the draft. To interrupt, choose **优雅中止**, then **确认中止**. Wait for the final state and inspect any partial edits. Ordinary exec runs show a hint only.
+In either the side pane or global view, select the running worker when prompted. Enter up to 4000 characters in **中途纠偏** and choose **发送纠偏**. Failed requests retain the draft. To interrupt, choose **优雅中止**, then **确认中止**. Wait for the final state and inspect any partial edits. Direct exec runs (such as native `review` or `--no-live-control`) show a hint only.
 
 ## Compare isolated candidates
 

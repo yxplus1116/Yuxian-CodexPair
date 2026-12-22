@@ -1108,17 +1108,21 @@ def _dispatch(args: argparse.Namespace) -> int:
         cmd.append(target_session or "--last")
 
     live_options = None
-    if getattr(args, "live_control", False) and prompt:
-        if resuming and (not isinstance(target_session, str) or not SESSION_UUID.fullmatch(target_session)):
-            print("Error: resume --live-control requires a resolved session UUID. Provide --session.",
-                  file=sys.stderr)
-            return 1
-        live_options = live_bus.LiveOptions(
-            model=args.model, effort=pair_store.effort_settings(cli_effort)["effort_override"],
-            schema=schema, images=images, writable_roots=writable_roots,
-            ephemeral=getattr(args, "ephemeral", False), worktree=getattr(args, "worktree", False),
-            disable_node_repl=bool(cfg.get("has_node_repl_mcp")),
-        )
+    live_mode = getattr(args, "live_control", False)
+    if live_mode and prompt:
+        has_uuid = isinstance(target_session, str) and bool(SESSION_UUID.fullmatch(target_session))
+        if resuming and not has_uuid:
+            if live_mode == "explicit":
+                print("Error: resume --live-control requires a resolved session UUID. Provide --session.",
+                      file=sys.stderr)
+                return 1
+        elif live_mode == "explicit" or (not args.no_json and not getattr(args, "worktree", False)):
+            live_options = live_bus.LiveOptions(
+                model=args.model, effort=pair_store.effort_settings(cli_effort)["effort_override"],
+                schema=schema, images=images, writable_roots=writable_roots,
+                ephemeral=getattr(args, "ephemeral", False), worktree=getattr(args, "worktree", False),
+                disable_node_repl=bool(cfg.get("has_node_repl_mcp")),
+            )
 
     return _run_codex_process(
         mode="exec" if args.command == "run" else args.command,
@@ -1303,11 +1307,20 @@ def build_parser() -> argparse.ArgumentParser:
             help="Codex sandbox policy (default: %(default)s)",
         )
         p.add_argument("--image", action="append", help="Optional image file(s) to attach")
+        live_ctrl = p.add_mutually_exclusive_group()
+        live_ctrl.add_argument(
+            "--live-control", dest="live_control", action="store_const", const="explicit",
+            help="Enable live steering or graceful interruption via app-server (default)",
+        )
+        live_ctrl.add_argument(
+            "--no-live-control", dest="live_control", action="store_const", const=False,
+            help="Disable live control and dispatch directly via codex exec",
+        )
+        p.set_defaults(live_control="auto")
 
     def add_worker_args(p: argparse.ArgumentParser) -> None:
         """Choose exactly one checkout owner for implementation commands"""
         add_execution_args(p)
-        p.add_argument("--live-control", action="store_true", help="Allow steering or interrupting this turn")
         checkout = p.add_mutually_exclusive_group()
         checkout.add_argument("--worktree", action="store_true", help="Use Codex's native worktree")
         checkout.add_argument("--isolated-worker", metavar="WORKER_ID", help="Use a Codex Pair candidate worktree")

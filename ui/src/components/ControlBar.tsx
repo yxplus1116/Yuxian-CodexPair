@@ -135,26 +135,30 @@ export function LiveRunControls({ workspace, taskId, live }: {
   workspace: string; taskId?: string; live: LiveStatus;
 }): JSX.Element | null {
   const targets = new Map<string, ControlTarget>();
-  let hasLegacy = false;
+  let hasConnecting = false;
+  let hasDirectExec = false;
   for (const run of [...(live.active_runs ?? []), live]) {
     if (!run.running || (run.workspace_key && run.workspace_key !== workspace)
       || (taskId && run.task_id && run.task_id !== taskId)) continue;
     if (run.control_available === true && run.run_id) {
       targets.set(run.run_id, { id: run.run_id, label: run.worker_id || run.run_id });
-    } else hasLegacy = true;
+    } else if (run.last_action === "正在启动 Codex app-server...") {
+      hasConnecting = true;
+    } else hasDirectExec = true;
   }
   const choices = [...targets.values()];
   const [selected, select] = useState(choices[0]?.id);
   const target = targets.get(selected) ?? choices[0];
-  if (!target && !hasLegacy) return null;
+  if (!target && !hasConnecting && !hasDirectExec) return null;
   return <div className="control-bar">
     {target && <div className="wrap run-controls">
       {choices.length > 1 && <RunPicker targets={choices} selected={target} select={select} />}
-      {choices.length === 1 && (hasLegacy || target.id !== target.label) &&
+      {choices.length === 1 && (hasDirectExec || target.id !== target.label) &&
         <span className="chip run-target" title={target.id}>{target.label}</span>}
       <RunActions key={target.id} workspace={workspace} target={target} />
     </div>}
-    {hasLegacy && <p className="muted">{target ? "其他运行需" : "启动时"}加上 <code>--live-control</code> 才能纠偏或优雅中止。</p>}
+    {!target && hasConnecting && <p className="muted" role="status">正在连接实时控制通道…</p>}
+    {hasDirectExec && <p className="muted">{target ? "其他运行" : "当前运行"}为直连执行模式（如原生 review 或 <code>--no-live-control</code>），暂不支持中途纠偏或优雅中止。</p>}
   </div>;
 }
 
