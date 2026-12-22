@@ -1,5 +1,9 @@
 import { useContext, useState } from "react";
 import { ChevronDown, MessageSquareText, Paperclip, Pencil, Send, Trash2 } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button, buttonVariants } from "@/components/ui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { Textarea } from "@/components/ui/textarea";
 import { attachModelContext, clearModelContext, sendChatMessage } from "../mcp";
 import { useReview } from "../ReviewDrafts";
 import type { TaskRecord } from "../types";
@@ -26,24 +30,24 @@ export function ReviewNote({ draft }: { draft: ReviewDraft }): JSX.Element {
     <div className="group">
       <strong>{label}</strong>
       {!draft.editing && <div className="row">
-        <button className="icon" title="编辑批注" aria-label="编辑批注" disabled={!!busy} onClick={() => update(true)}>
+        <Button variant="ghost" size="icon-sm" title="编辑批注" aria-label="编辑批注" disabled={!!busy} onClick={() => update(true)}>
           <Pencil />
-        </button>
-        <button className="icon" title="删除批注" aria-label="删除批注" disabled={!!busy} onClick={() => remove([draft])}>
+        </Button>
+        <Button variant="ghost" size="icon-sm" title="删除批注" aria-label="删除批注" disabled={!!busy} onClick={() => remove([draft])}>
           <Trash2 />
-        </button>
+        </Button>
       </div>}
     </div>
     {draft.editing ? <>
-      <textarea autoFocus className="note-input" rows={2} aria-label={label + "批注"} placeholder="写下修改建议…"
+      <Textarea autoFocus className="block resize-y" rows={2} aria-label={label + "批注"} placeholder="写下修改建议…"
         defaultValue={initial} onChange={event => {
           inputs.set(id, event.target.value);
           setBlank(!event.target.value.trim());
         }} />
       <div className="wrap">
-        <button className="link" onClick={() => update(false)}>取消</button>
-        <button className="action primary" disabled={blank || !!busy}
-          onClick={() => update(false, (inputs.get(id) ?? comment).trim())}>保存批注</button>
+        <Button variant="link" size="xs" onClick={() => update(false)}>取消</Button>
+        <Button size="sm" disabled={blank || !!busy}
+          onClick={() => update(false, (inputs.get(id) ?? comment).trim())}>保存批注</Button>
       </div>
     </> : <p>{comment}</p>}
   </div>;
@@ -53,7 +57,6 @@ export function ReviewNote({ draft }: { draft: ReviewDraft }): JSX.Element {
 export function DraftBar({ task, onJump }: { task: TaskRecord; onJump: (draft: ReviewDraft) => void }): JSX.Element | null {
   const { capabilities, drafts, remove, busy, setBusy, attached, setAttached } = useReview();
   const notify = useContext(Feedback);
-  const [expanded, setExpanded] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const rows = drafts.filter(row => sameTask(row, task));
   const linked = attached && sameTask(attached, task);
@@ -87,44 +90,46 @@ export function DraftBar({ task, onJump }: { task: TaskRecord; onJump: (draft: R
     }
   }
 
-  return <section className="draft-bar" aria-label="批注草稿栏">
+  return <Collapsible render={<section />} className="draft-bar" aria-label="批注草稿栏" onOpenChange={() => setConfirm(false)}>
     <div className="wrap draft-tools">
       {!!rows.length && <>
-        <button className="draft-toggle" aria-expanded={expanded} onClick={() => { setExpanded(!expanded); setConfirm(false); }}>
-          <MessageSquareText />批注草稿 <span className="count">{rows.length}</span><ChevronDown />
-        </button>
-        {!!stale && <span className="chip" data-tone="amber">代码已变更 {stale}</span>}
-        <CopyButton className="action" label="批注" text={body}>复制批注</CopyButton>
-        {capabilities.canUpdateContext && <button className="action" disabled={!!busy || editing}
-          onClick={() => void deliver("attach")}><Paperclip />附加到下条消息</button>}
-        {capabilities.canSendMessage && <button className="action primary" disabled={!!busy || editing}
-          onClick={() => void deliver("send")}><Send />{busy === "send" ? "正在发送…" : "一键发送修复"}</button>}
+        <CollapsibleTrigger render={<Button variant="ghost" size="sm" />} className="group/collapse mr-auto">
+          <MessageSquareText />批注草稿<Badge variant="secondary" className="px-1.5 py-0">{rows.length}</Badge>
+          <ChevronDown className="group-aria-expanded/collapse:rotate-180" />
+        </CollapsibleTrigger>
+        {!!stale && <Badge tone="amber" shape="chip">代码已变更 {stale}</Badge>}
+        <CopyButton className={buttonVariants({ variant: "outline", size: "sm" })} label="批注" text={body}>复制批注</CopyButton>
+        {capabilities.canUpdateContext && <Button variant="outline" size="sm" disabled={!!busy || editing}
+          onClick={() => void deliver("attach")}><Paperclip />附加到下条消息</Button>}
+        {capabilities.canSendMessage && <Button size="sm" disabled={!!busy || editing}
+          onClick={() => void deliver("send")}><Send />{busy === "send" ? "正在发送…" : "一键发送修复"}</Button>}
       </>}
-      {linked && capabilities.canUpdateContext && <button className="link" disabled={!!busy}
-        onClick={() => void deliver("detach")}>撤回附加</button>}
+      {linked && capabilities.canUpdateContext && <Button variant="link" size="xs" disabled={!!busy}
+        onClick={() => void deliver("detach")}>撤回附加</Button>}
     </div>
     {editing && <p className="muted">请先保存或取消正在编辑的批注，再提交全部批注。</p>}
-    {expanded && !!rows.length && <>
+    {!!rows.length && <CollapsibleContent>
       <ol className="draft-list">
         {rows.map(row => <li key={row.id}>
           <div className="group">
-            <button className="link" onClick={() => onJump(row)}>
+            <Button variant="link" size="xs" className="h-auto min-h-6 shrink whitespace-normal px-0 text-left [overflow-wrap:anywhere]"
+              onClick={() => onJump(row)}>
               {row.file_path}:{row.line_number} · {row.side === "before" ? "修改前" : "修改后"}
               {row.run_id && " · " + row.run_id}
-            </button>
-            <button className="icon" title="删除批注" aria-label="删除批注" disabled={!!busy}
-              onClick={() => remove([row])}><Trash2 /></button>
+            </Button>
+            <Button variant="ghost" size="icon-sm" title="删除批注" aria-label="删除批注" disabled={!!busy}
+              onClick={() => remove([row])}><Trash2 /></Button>
           </div>
           <code>{row.code_line || "（空行）"}</code>
-          {row.stale && <span className="chip" data-tone="amber">代码已变更</span>}
+          {row.stale && <Badge tone="amber" shape="chip" className="my-1">代码已变更</Badge>}
           {row.stale && row.editing ? <ReviewNote draft={row} /> : <p>{row.editing ? "编辑中" : row.comment}</p>}
         </li>)}
       </ol>
       <div className="wrap">
-        {confirm && <button className="action" disabled={!!busy}
-          onClick={() => { remove(rows); setConfirm(false); }}>确认清空本任务全部批注</button>}
-        <button className="link" disabled={!!busy} onClick={() => setConfirm(!confirm)}>{confirm ? "取消" : "清空批注"}</button>
+        {confirm && <Button variant="outline" size="sm" disabled={!!busy}
+          onClick={() => { remove(rows); setConfirm(false); }}>确认清空本任务全部批注</Button>}
+        <Button variant="link" size="xs" disabled={!!busy} onClick={() => setConfirm(!confirm)}>{confirm ? "取消" : "清空批注"}</Button>
       </div>
-    </>}
-  </section>;
+    </CollapsibleContent>}
+  </Collapsible>;
 }

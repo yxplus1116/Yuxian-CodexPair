@@ -2,10 +2,12 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from
 import {
   AlertCircle, ArrowDownWideNarrow, ArrowUpNarrowWide, CheckCircle2, Clock3, Coins, Cpu, GitCommitHorizontal,
 } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { reducedMotion } from "@/lib/utils";
 import { EventActions } from "./ArtifactModal";
 import { timelineActor } from "./timelineActors";
 import type { TaskRecord, TimelineEvent } from "../types";
-import { reducedMotion } from "../useOverlay";
 import { fmtDuration, fmtShortTime, fmtTokens, formatDurationInText, structuredStatusMeta, usageTitle } from "../utils/format";
 import { TimelineOverviewTrigger } from "./TimelineOverview";
 import { EventDetail } from "./EventDetail";
@@ -20,17 +22,18 @@ function EventMeta({ event }: { event: TimelineEvent }): JSX.Element {
   const Result = success ? CheckCircle2 : AlertCircle;
   const model = [event.model, event.effort].filter(Boolean).join(" · ");
   return <div className="wrap event-meta">
-    {event.mode && <span className="mode">{event.mode.toUpperCase()}</span>}
-    {result && <span className="badge" data-tone={result.tone} title={status}>{result.label}</span>}
+    {event.mode && <Badge variant="secondary" shape="chip" className="tracking-wide">{event.mode.toUpperCase()}</Badge>}
+    {result && <Badge tone={result.tone} title={status}><span className="truncate">{result.label}</span></Badge>}
     {event.duration_sec != null && <span><Clock3 strokeWidth={1.75} />{fmtDuration(event.duration_sec)}</span>}
     {usage?.billable_tokens != null && <span title={usageTitle(usage)}>
       <Coins strokeWidth={1.75} />{fmtTokens(usage.billable_tokens)} tok
     </span>}
     {model && <span className="round-model" title={model}><Cpu strokeWidth={1.75} /><b>{model}</b></span>}
     {/* 成功退出也可能在等待澄清，非零退出时仍展示进程错误 */}
-    {event.exit_code != null && (!success || !result) && <span className="outcome" data-tone={success ? "green" : "red"}>
-      <Result strokeWidth={1.75} />{success ? "成功" : `失败 (exit ${event.exit_code})`}
-    </span>}
+    {event.exit_code != null && (!success || !result) && <Badge variant="secondary" shape="chip">
+      <Result strokeWidth={1.75} data-tone={success ? "green" : "red"} className="text-[var(--accent-text)]" />
+      {success ? "成功" : `失败 (exit ${event.exit_code})`}
+    </Badge>}
     {event.session_id && <SessionButton id={event.session_id} />}
   </div>;
 }
@@ -51,10 +54,11 @@ interface SortProps {
 export function TimelineSort({ descending, onToggleDescending }: SortProps): JSX.Element {
   const Sort = descending ? ArrowDownWideNarrow : ArrowUpNarrowWide;
   const label = descending ? "最新在前" : "正序查看";
-  return <button type="button" className="sort-events" aria-pressed={descending} aria-label={label}
+  return <Button variant="outline" size="sm" className="sort-events max-[600px]:gap-1 max-[600px]:px-1.5"
+    aria-pressed={descending} aria-label={label}
     title={descending ? "切换到正序查看" : "切换到最新在前"} onClick={onToggleDescending}>
     <Sort strokeWidth={1.75} /><span>{label.slice(0, 2)}<span>{label.slice(2)}</span></span>
-  </button>;
+  </Button>;
 }
 
 /** 实时视图的入口在上方页签，历史视图在正文标题旁提供入口 */
