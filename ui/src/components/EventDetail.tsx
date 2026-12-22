@@ -1,5 +1,6 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronUp } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { MarkdownView } from "./MarkdownView";
 
 /** 按实际排版决定是否折叠，完整 Markdown 始终保留在同一阅读位置 */
@@ -26,9 +27,9 @@ export function EventDetail({ text }: { text: string }): JSX.Element {
       onFocus={() => { if (clipped) setExpanded(true); }}>
       <MarkdownView text={text} compact />
     </div>
-    {clipped && <button className="link expand-event" aria-expanded={expanded} aria-controls={id}
+    {clipped && <Button variant="link" size="xs" className="mt-1.5 px-0" aria-expanded={expanded} aria-controls={id}
       onClick={() => setExpanded(!expanded)}>
-      {expanded ? "收起" : "展开全部"}<Chevron strokeWidth={1.75} />
-    </button>}
+      {expanded ? "收起" : "展开全部"}<Chevron className="size-3.5" strokeWidth={1.75} />
+    </Button>}
   </div>;
 }

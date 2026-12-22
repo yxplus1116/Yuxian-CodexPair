@@ -1,5 +1,7 @@
 import { memo, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowDownToLine, LoaderCircle, RefreshCw, Terminal } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { getArtifact } from "../mcp";
 import type { Artifact } from "../types";
 import type { Tone } from "../utils/format";
@@ -85,22 +87,23 @@ export const TerminalLogView = memo(function TerminalLogView({
       <div className="group log-toolbar">
         <div className="row">
           <Terminal strokeWidth={1.75} /><strong>{archive ? "日志快照" : live ? "实时终端" : "终端日志"}</strong>
-          <span className="count">{isTail && "末尾 "}{lines.length} 行</span>
+          <Badge variant="secondary" className="tabular-nums">{isTail && "末尾 "}{lines.length} 行</Badge>
         </div>
         <div className="row">
-          {fullLog && (truncated || archive) && <button type="button" className="action" disabled={loading}
+          {fullLog && (truncated || archive) && <Button variant="outline" size="sm" disabled={loading}
             aria-busy={loading} onClick={archive ? showTail : loadArchive}>
             {loading && !archive && <LoaderCircle className="spin" aria-hidden="true" />}
             {archive ? "切回尾部" : loading ? "加载中" : "加载完整日志"}
-          </button>}
-          <button className="icon" title="自动滚动到底部" aria-label="自动滚动" aria-pressed={follow}
+          </Button>}
+          <Button variant="ghost" size="icon-sm" title="自动滚动到底部" aria-label="自动滚动" aria-pressed={follow}
+            className="text-muted-foreground aria-pressed:bg-accent aria-pressed:text-foreground"
             onClick={() => { setPage(current); setFollow(!follow); }}>
             <ArrowDownToLine strokeWidth={1.75} />
-          </button>
-          <CopyButton label="日志" text={text} />
-          {reload && <button className="icon" title="刷新日志" aria-label="刷新日志" disabled={loading} onClick={reload}>
+          </Button>
+          <CopyButton className={buttonVariants({ variant: "ghost", size: "icon-sm" })} label="日志" text={text} />
+          {reload && <Button variant="ghost" size="icon-sm" title="刷新日志" aria-label="刷新日志" disabled={loading} onClick={reload}>
             <RefreshCw strokeWidth={1.75} className={loading ? "spin" : undefined} />
-          </button>}
+          </Button>}
         </div>
       </div>
       {request === "failed" && <p role="alert" className="archive-hint">日志读取失败，请检查归档文件后重试</p>}
@@ -115,9 +118,9 @@ export const TerminalLogView = memo(function TerminalLogView({
         </div>
       )}
       {lastPage > 0 && <div className="group log-pages">
-        <button className="link" disabled={!current} onClick={() => goToPage(current - 1)}>上一页</button>
+        <Button variant="link" size="xs" disabled={!current} onClick={() => goToPage(current - 1)}>上一页</Button>
         <span>{current + 1} / {lastPage + 1}</span>
-        <button className="link" disabled={current === lastPage} onClick={() => goToPage(current + 1)}>下一页</button>
+        <Button variant="link" size="xs" disabled={current === lastPage} onClick={() => goToPage(current + 1)}>下一页</Button>
       </div>}
     </section>
   );

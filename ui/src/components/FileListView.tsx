@@ -1,4 +1,5 @@
 import { FileCode2 } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
 import type { FileStat, TaskRecord, TimelineEvent, Worker } from "../types";
 import { parseGitLine, type FileChange, type Tone } from "../utils/format";
 
@@ -74,7 +75,10 @@ export function GitStatus({ status }: { status: string }): JSX.Element {
   const kind = fileKind(status);
   const tone: Tone = kind === "deleted" || status.includes("U") ? "red"
     : kind === "added" ? "green" : status.startsWith("R") ? "blue" : "amber";
-  return status ? <span className="git" data-tone={tone}>{status}</span> : <FileCode2 strokeWidth={1.75} />;
+  return status ? <Badge tone={tone} shape="chip"
+    className="min-w-[22px] shrink-0 justify-center px-[3px] py-0 font-mono font-semibold leading-[18px]">
+    {status}
+  </Badge> : <FileCode2 strokeWidth={1.75} />;
 }
 
 /** 非零的增删均保留至少一格，纯二进制或空文件不绘制变动比例 */

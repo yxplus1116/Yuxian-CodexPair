@@ -1,44 +1,46 @@
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 import {
-  Check, ChevronDown, ChevronsUpDown, ClipboardCopy, Columns2, ExternalLink, FileCode2, FolderOpen,
-  LoaderCircle, Rows2, Search, X,
+  ChevronDown, ClipboardCopy, Columns2, ExternalLink, FileCode2, FolderOpen, LoaderCircle, Rows2, Search, X,
 } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button, buttonVariants } from "@/components/ui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { getFileDiff, openFile } from "../mcp";
 import { useReview } from "../ReviewDrafts";
 import { sameTask, type ReviewDraft } from "../utils/review";
 import type { FileDiff, TaskRecord } from "../types";
-import { useListbox } from "../useListbox";
 import { DiffView } from "./DiffView";
 import { DraftBar } from "./ReviewNotes";
 import { CopyButton, Feedback, Notice, copyText } from "./Feedback";
 import { Delta, FileListView, GitStatus, fileKind, fileTotals, type ChangedFile } from "./FileListView";
 
 const sources = { archive: "归档快照", working_tree: "工作区实时", commit: "提交", untracked: "新增文件" };
+const modeButton = "gap-1 px-1.5 text-muted-foreground aria-pressed:bg-card aria-pressed:text-foreground aria-pressed:shadow-sm";
 const filters = [
   ["all", "全部"], ["added", "新增"], ["modified", "修改"], ["deleted", "删除"],
 ] as const;
 /** 文件状态筛选沿用列表的 Git 分类，全部不限制状态 */
 type Filter = typeof filters[number][0];
-const filterKeys = filters.map(([key]) => key);
 
 /** 数量只受当前搜索词约束，便于切换到其他有结果的状态 */
 function FileFilterSelect({ value, counts, onChange }: {
   value: Filter; counts: Record<Filter, number>; onChange: (filter: Filter) => void;
 }): JSX.Element {
-  const picker = useListbox(filterKeys, value, onChange, true);
   const label = filters.find(([key]) => key === value)?.[1];
-  return <>
-    <button {...picker.button} className="file-filter" aria-label={`按文件状态筛选，${label}`}>
-      {label}<ChevronsUpDown size={14} aria-hidden="true" />
-    </button>
-    {picker.mounted && createPortal(
-      <ul {...picker.list} className="file-filter-menu select-menu floating-menu" aria-label="文件状态">
-        {filters.map(([key, name], index) => <li key={key} {...picker.option(key, index)}>
-          {name}<span className="count">{counts[key]}</span><Check size={14} aria-hidden="true" />
-        </li>)}
-      </ul>, document.body)}
-  </>;
+  return <Select<Filter> value={value} onValueChange={next => {
+    if (next && next !== value) onChange(next);
+  }}>
+    <SelectTrigger size="sm" className="w-[86px] shrink-0 text-xs" aria-label={`按文件状态筛选，${label}`}>
+      <SelectValue>{label}</SelectValue>
+    </SelectTrigger>
+    <SelectContent aria-label="文件状态" className="w-36">
+      {filters.map(([key, name]) => <SelectItem key={key} value={key} label={name}>
+        {name}<Badge variant="secondary" className="ml-auto px-1.5 py-0 tabular-nums">{counts[key]}</Badge>
+      </SelectItem>)}
+    </SelectContent>
+  </Select>;
 }
 
 /** 任务级对比查找最近快照，时间轴对比限定在指定轮次 */
@@ -78,17 +80,18 @@ function DiffHeader({ diff, cwd }: { diff: FileDiff; cwd: string }): JSX.Element
   }
   return <header className="diff-header">
     <div className="row diff-path"><GitStatus status={diff.status} /><strong title={relative}>{relative}</strong></div>
-    <span className="source">{sources[diff.source]}{diff.commit_ref && " " + diff.commit_ref}</span>
+    <Badge variant="outline" shape="chip">{sources[diff.source]}{diff.commit_ref && " " + diff.commit_ref}</Badge>
     <Delta added={diff.added} deleted={diff.deleted} />
     <div className="row diff-tools">
-      <CopyButton className="action copy-diff" text={diff.raw_diff} label=" Diff" icon={ClipboardCopy}>
+      <CopyButton className={buttonVariants({ variant: "outline", size: "sm", className: "copy-diff" })}
+        text={diff.raw_diff} label=" Diff" icon={ClipboardCopy}>
         <span>复制 Diff</span>
       </CopyButton>
-      <CopyButton label="路径" text={path} />
-      {safe && <button className="icon" title="在编辑器打开" aria-label="在编辑器打开" disabled={opening}
+      <CopyButton className={buttonVariants({ variant: "ghost", size: "icon-sm" })} label="路径" text={path} />
+      {safe && <Button variant="ghost" size="icon-sm" title="在编辑器打开" aria-label="在编辑器打开" disabled={opening}
         onClick={event => void reveal(event.currentTarget)}>
         {opening ? <LoaderCircle strokeWidth={1.75} className="spin" /> : <ExternalLink strokeWidth={1.75} />}
-      </button>}
+      </Button>}
     </div>
   </header>;
 }
@@ -137,7 +140,7 @@ function Viewer({ task, path, runId, split, revision, reload, live, jump, openBa
   if (!diff) return <Notice loading="正在读取文件差异" />;
   return <div className="diff-content" ref={content}>
     {failed && <p className="diff-warning wrap" role="alert">刷新失败，仍显示上次差异
-      <button className="link" onClick={retryLoad}>重试</button></p>}
+      <Button variant="link" size="xs" onClick={retryLoad}>重试</Button></p>}
     <DiffHeader diff={diff} cwd={openBasePath ?? task.cwd} />
     <DiffView diff={diff} split={split} file={file} />
   </div>;
@@ -209,31 +212,33 @@ export function FileDiffWorkbench({
           <Delta {...totals} />
         </div>
         <div className="row diff-filters">
-          <div className="row search">
-            <Search strokeWidth={1.75} />
-            <input ref={search} type="search" placeholder="搜索文件路径" aria-label="搜索文件路径" value={query}
+          <div className="relative flex min-w-0 flex-1 items-center">
+            <Search aria-hidden="true" className="pointer-events-none absolute left-2 size-3.5 text-muted-foreground" />
+            <Input ref={search} type="search" placeholder="搜索文件路径" aria-label="搜索文件路径" value={query}
+              className="h-7 pl-7 pr-7 [&::-webkit-search-cancel-button]:appearance-none"
               onChange={event => { setJump(undefined); setQuery(event.target.value); }} />
-            {query && <button className="icon" aria-label="清除文件搜索" onClick={() => {
-              setQuery(""); search.current?.focus();
-            }}><X strokeWidth={1.75} /></button>}
+            {query && <Button variant="ghost" size="icon-sm" className="absolute right-0" aria-label="清除文件搜索"
+              onClick={() => { setQuery(""); search.current?.focus(); }}><X className="size-3.5" /></Button>}
           </div>
           <FileFilterSelect value={filter} counts={counts} onChange={value => { setJump(undefined); setFilter(value); }} />
         </div>
-        <div className="segments modes" role="group" aria-label="差异视图">
-          <button aria-label="Unified 单栏" title="Unified 单栏" aria-pressed={!split} onClick={() => setManualSplit(false)}>
+        <div className="modes inline-flex gap-0.5 rounded-lg bg-muted p-0.5" role="group" aria-label="差异视图">
+          <Button variant="ghost" size="sm" aria-label="Unified 单栏" title="Unified 单栏" aria-pressed={!split}
+            className={modeButton} onClick={() => setManualSplit(false)}>
             <Rows2 strokeWidth={1.75} />单栏
-          </button>
-          <button aria-label="Split 双栏对比" title="Split 双栏对比" aria-pressed={split} onClick={() => setManualSplit(true)}>
+          </Button>
+          <Button variant="ghost" size="sm" aria-label="Split 双栏对比" title="Split 双栏对比" aria-pressed={split}
+            className={modeButton} onClick={() => setManualSplit(true)}>
             <Columns2 strokeWidth={1.75} />双栏对比
-          </button>
+          </Button>
         </div>
       </div>
       {otherScope && <div className="wrap diff-warning">
         正在查看批注来源 · {runId || "任务级差异"}
-        <button className="link" onClick={() => setJump(undefined)}>返回原对比</button>
+        <Button variant="link" size="xs" onClick={() => setJump(undefined)}>返回原对比</Button>
       </div>}
       {!matches.length && !jump ? <div className="empty">没有匹配的文件
-        <button className="link" onClick={() => { setFilter("all"); setQuery(""); }}>重置筛选</button>
+        <Button variant="link" size="xs" onClick={() => { setFilter("all"); setQuery(""); }}>重置筛选</Button>
       </div> : <div className="diff-layout" data-dual="true">
         <FileListView files={matches} selected={path} onSelect={name => {
           // 运行时再次点击同一文件也要读取磁盘上的最新内容
@@ -253,14 +258,15 @@ export function FileDiffWorkbench({
 
 /** 历史任务的全量改动按需展开，避免加载尚未查看的补丁 */
 export function FileChangesSection(props: WorkbenchProps): JSX.Element | null {
-  const [open, setOpen] = useState(false);
   const { drafts } = useReview();
   if (!props.files.length && !drafts.some(draft => sameTask(draft, props.task))) return null;
-  return <section className="changes-section">
-    <button className="changes-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
+  return <Collapsible render={<section />} className="changes-section">
+    <CollapsibleTrigger render={<Button variant="ghost" />}
+      className="group/collapse w-full justify-start rounded-none focus-visible:ring-inset aria-expanded:border-b">
       <FileCode2 strokeWidth={1.75} />改动文件
-      <span className="count">{props.files.length}</span><ChevronDown strokeWidth={1.75} />
-    </button>
-    {open && <FileDiffWorkbench {...props} />}
-  </section>;
+      <Badge variant="secondary" className="px-1.5 py-0">{props.files.length}</Badge>
+      <ChevronDown className="ml-auto group-aria-expanded/collapse:rotate-180" />
+    </CollapsibleTrigger>
+    <CollapsibleContent><FileDiffWorkbench {...props} /></CollapsibleContent>
+  </Collapsible>;
 }
