@@ -1,12 +1,12 @@
 {
   "name": "codex-pair",
-  "displayName": "Codex Pair",
+  "displayName": "YuXian & Codex",
   "version": "1.0.0",
   "description": "Dual-agent engineering collaboration between Antigravity (planning & independent review) and local Codex CLI (implementation), with a real-time side-pane collaboration stage and full historical task replay.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "/codex-pair 帮我排查并修复当前项目里的一个 Bug",
     "/codex-pair 评估当前代码库并制定分阶段重构方案",
-    "打开 Codex Pair 面板查看历史协作任务的全流程记录"
+    "打开 YuXian & Codex 面板查看历史协作任务的全流程记录"
   ]
 }

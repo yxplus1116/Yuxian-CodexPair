@@ -45,7 +45,7 @@ export function TaskHeading({ task, phase, compact = false, workspace, session, 
   return (
     <div className="task-head" data-compact={compact}>
       <div className="wrap task-title">
-        <h2 title={task?.title}>{task?.title || "Codex Pair 实时协作"}</h2>
+        <h2 title={task?.title}>{task?.title || "YuXian & Codex 实时协作"}</h2>
         {compact && children}
         {!compact && <PhaseBadge phase={phase} />}
         {!compact && task && <span className="badge"><Track strokeWidth={1.75} />{milestone ? "大需求里程碑" : "小改动直跑"}</span>}

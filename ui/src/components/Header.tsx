@@ -32,7 +32,8 @@ export function Header({
       <div className="shell toolbar">
         <div className="row brand">
           <BrandMark />
-          <h1>Codex Pair</h1>
+          <h1>YuXian &amp; Codex</h1>
+          <span className="brand-tag" data-tone="blue">PAIR</span>
         </div>
         <WorkspaceSelect workspaces={workspaces} value={workspace} onChange={onWorkspace} />
         <nav className="segments" aria-label="看板视图">

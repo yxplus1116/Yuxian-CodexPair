@@ -59,7 +59,7 @@ const html = `<!doctype html>
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-${scriptHash}'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Codex Pair</title>
+  <title>YuXian &amp; Codex</title>
   <style>${css}</style>
 </head>
 <body>

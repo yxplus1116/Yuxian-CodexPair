@@ -20,7 +20,7 @@ declare module "@modelcontextprotocol/ext-apps/app-with-deps" {
 }
 
 /** 面板复用同一 MCP 连接，禁用未使用的 WebMCP 工具发现 */
-export const host = new App({ name: "Codex Pair", version: "4.0.0" }, {}, { webMcpBridge: false });
+export const host = new App({ name: "YuXian & Codex", version: "4.0.0" }, {}, { webMcpBridge: false });
 
 /** 只有声明支持文本块的通道才可用，单独授权上下文时不显示发送按钮 */
 export function textCapabilities(caps?: ReturnType<typeof host.getHostCapabilities>): HostCapabilities {

@@ -27,7 +27,7 @@ export function controlEvent(task: TaskRecord): string | undefined {
 /** 绑定发送时的目标，用户切换工作区后仍可核对消息属于哪一轮 */
 export function controlMessage(task: TaskRecord, action: keyof typeof instructions, text = ""): string {
   return [
-    `Codex Pair · ${task.title}`,
+    `YuXian & Codex · ${task.title}`,
     taskReference(task, controlEvent(task)),
     instructions[action], text.trim(),
   ].filter(Boolean).join("\n");

@@ -38,7 +38,7 @@ def _load_app_html() -> str:
     if not path.is_file():
         return (
             "<!doctype html><html><body style='font-family:system-ui;padding:24px'>"
-            "<h3>Codex Pair UI asset missing</h3>"
+            "<h3>YuXian &amp; Codex UI asset missing</h3>"
             f"<p>Expected HTML file at: <code>{path}</code></p>"
             "</body></html>"
         )
@@ -48,7 +48,7 @@ def _load_app_html() -> str:
 TOOLS_SPEC: list[dict[str, Any]] = [
     {
         "name": "open_codex_pair",
-        "title": "Codex Pair",
+        "title": "YuXian & Codex",
         "description": (
             "Open or update the Codex Pair live collaboration dashboard in the side pane "
             "and record the current Antigravity <-> Codex phase/milestone into the task timeline. "
@@ -165,8 +165,8 @@ TOOLS_SPEC: list[dict[str, Any]] = [
             "ui/resourceUri": APP_URI,
             "com.google.antigravity/ui": {
                 "entrypoints": [
-                    {"type": "aux_pane", "title": "Codex Pair"},
-                    {"type": "global", "title": "Codex Pair"},
+                    {"type": "aux_pane", "title": "YuXian & Codex"},
+                    {"type": "global", "title": "YuXian & Codex"},
                 ]
             },
         },
@@ -759,7 +759,7 @@ def handle_message(req: dict[str, Any]) -> None:
                         "resources": [
                             {
                                 "uri": APP_URI,
-                                "name": "Codex Pair Dashboard",
+                                "name": "YuXian & Codex Dashboard",
                                 "description": (
                                     "Live Antigravity <-> Codex collaboration stage and "
                                     "full historical task timeline viewer."
