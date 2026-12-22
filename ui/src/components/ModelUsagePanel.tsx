@@ -1,6 +1,9 @@
-import { createPortal } from "react-dom";
+import { useId, useState } from "react";
 import { Info } from "lucide-react";
-import { useHoverPanel } from "../useOverlay";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { cn } from "@/lib/utils";
 import { AntigravityLogo, CodexLogo } from "./BrandLogos";
 import type { ModelUsage } from "../types";
 import { exactTokens, fmtDuration, fmtTokens, usageTitle } from "../utils/format";
@@ -23,7 +26,7 @@ function TokenBreakdown({ rows }: { rows: ModelUsage[] }): JSX.Element | null {
     sum + (row.cached_input_tokens ?? (row.cache_hit_rate ?? 0) * (row.input_tokens ?? 0)), 0);
   const output = detailed.reduce((sum, row) => sum + (row.output_tokens ?? 0), 0);
   const reasoning = detailed.reduce((sum, row) => sum + (row.reasoning_output_tokens ?? 0), 0);
-  return <dl className="model-breakdown">
+  return <dl className="mx-0 mb-0 mt-2 gap-y-1 border-t border-border pt-2">
     <dt>总输入</dt><dd>{exactTokens(input)}</dd>
     {detailed.every(row => row.cached_input_tokens != null || row.cache_hit_rate != null) &&
       <><dt>缓存命中</dt><dd>{(cached / input * 100).toFixed(1)}%</dd></>}
@@ -36,25 +39,30 @@ function TokenBreakdown({ rows }: { rows: ModelUsage[] }): JSX.Element | null {
 function CodexModelInfo({ rows, model, effort, override, billable }: Omit<CodexSpecsProps, "withLogo"> & {
   billable: number;
 }): JSX.Element {
-  const { id, trigger, panel, open, state, reveal, leave, cancelLeave, blur, onAnimationEnd } = useHoverPanel(rows);
-  return <>
-    <button ref={trigger} type="button" className="model-info" aria-label="模型与 Token 详情"
-      aria-expanded={open} aria-describedby={open ? id : undefined}
-      onMouseEnter={reveal} onMouseLeave={leave} onFocus={reveal} onBlur={blur} onClick={reveal}>
-      <Info size={14} aria-hidden="true" />
-    </button>
-    {state !== "closed" && createPortal(
-      <section ref={panel} id={id} className="model-tooltip floating-menu" role="tooltip" data-state={state}
-        onMouseEnter={cancelLeave} onMouseLeave={leave} onAnimationEnd={onAnimationEnd}>
-        <dl>
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  return <Popover open={open} onOpenChange={setOpen}>
+    <PopoverTrigger openOnHover delay={150} closeDelay={150} aria-label="模型与 Token 详情"
+      aria-describedby={open ? id : undefined}
+      onFocus={event => { if (event.currentTarget.matches(":focus-visible")) setOpen(true); }}
+      render={<Button variant="ghost" size="icon-sm" className="size-6 text-muted-foreground" />}>
+      <Info className="size-3.5" aria-hidden="true" />
+    </PopoverTrigger>
+    <PopoverContent initialFocus={false} aria-label="模型与 Token 详情" className="w-72 text-xs">
+      <div id={id} className={cn(
+        "[&_dl]:grid [&_dl]:grid-cols-[auto_minmax(0,1fr)] [&_dl]:gap-x-3 [&_dt]:text-muted-foreground",
+        "[&_dd]:m-0 [&_dd]:text-right [&_dd]:font-medium [&_dd_span]:text-muted-foreground",
+      )}>
+        <dl className="m-0 gap-y-1.5">
           {model && <><dt>模型</dt><dd>{model}</dd></>}
           {effort && <><dt>推理强度</dt><dd>{effort} <span>{override ? "本次指定" : "本机默认"}</span></dd></>}
           {rows.length > 0 && <><dt>计费 Token</dt>
-            <dd><strong>{fmtTokens(billable)}</strong> <span>{exactTokens(billable)}</span></dd></>}
+            <dd><strong className="text-sm">{fmtTokens(billable)}</strong> <span>{exactTokens(billable)}</span></dd></>}
         </dl>
         <TokenBreakdown rows={rows} />
-      </section>, document.body)}
-  </>;
+      </div>
+    </PopoverContent>
+  </Popover>;
 }
 
 /** 只合计本任务实测的 Codex 行，避免混入宿主用量或把缺测显示为零 */
@@ -72,7 +80,9 @@ export function CodexSpecs({ rows, model, effort, override, withLogo }: CodexSpe
     {withLogo && <CodexLogo />}
     {name && <span className="spec-model" title={name}>{name}</span>}
     {withLogo ? <>
-      {level && <span className="chip" title={level}>{level}</span>}
+      {level && <Badge variant="secondary" shape="chip" className="max-w-[30%] shrink-0 px-1.5 py-0" title={level}>
+        <span className="truncate">{level}</span>
+      </Badge>}
       {title && <span className="spec-tokens" title={title}>Token <strong>{fmtTokens(billable)}</strong></span>}
     </> : (level || measured.length > 0) &&
       <CodexModelInfo rows={measured} model={name} effort={level} override={override} billable={billable} />}
@@ -85,10 +95,12 @@ function UsageRow({ row }: { row: ModelUsage }): JSX.Element {
   const Logo = host ? AntigravityLogo : CodexLogo;
   const measured = row.tokens_available && row.billable_tokens != null;
   return <div className="usage-row" data-tone={host ? "blue" : "green"}>
-    <span className="usage-model">
+    <span className="usage-model max-w-full">
       <Logo />
-      <strong title={row.model}>{row.model}</strong>
-      {row.effort && <span className="chip">{row.effort}</span>}
+      <strong className="truncate" title={row.model}>{row.model}</strong>
+      {row.effort && <Badge variant="secondary" shape="chip" className="max-w-[40%] shrink-0 px-1.5 py-0" title={row.effort}>
+        <span className="truncate">{row.effort}</span>
+      </Badge>}
     </span>
     <span className="usage-runs">
       {host && "协作 "}{row.runs} 轮{row.duration_sec != null && ` · ${fmtDuration(row.duration_sec)}`}

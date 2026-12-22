@@ -1,8 +1,11 @@
 import { createContext, useContext, useState, type ReactNode } from "react";
-import { Check, CheckCircle2, ChevronsUpDown, CircleStop, MessageSquareText, RefreshCw, Send } from "lucide-react";
+import { Check, CheckCircle2, CircleStop, MessageSquareText, RefreshCw, Send } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
 import { sendChatMessage, steerRun, stopRun } from "../mcp";
 import type { LiveStatus, TaskRecord } from "../types";
-import { useListbox } from "../useListbox";
 import { taskReference } from "../utils/format";
 import { Feedback } from "./Feedback";
 
@@ -58,6 +61,11 @@ export function ControlSession({ children }: { children: ReactNode }): JSX.Eleme
 
 const steerLimit = 4000;
 
+/** 与实时控制通道按 Unicode 码点计数的上限一致 */
+function exceedsSteerLimit(text: string): boolean {
+  return text.length > steerLimit && Array.from(text).length > steerLimit;
+}
+
 /** 直接寻址运行，避免并行时将用户操作交给工作区内另一轮 */
 interface ControlTarget {
   id: string;
@@ -68,17 +76,18 @@ interface ControlTarget {
 function RunPicker({ targets, selected, select }: {
   targets: ControlTarget[]; selected: ControlTarget; select: (id: string) => void;
 }): JSX.Element {
-  const picker = useListbox(targets.map(target => target.id), selected.id, select);
-  return <div className="run-picker">
-    <button {...picker.button} className="workspace" aria-label={`选择运行，${selected.label}`} title={selected.id}>
-      <span className="workspace-name">{selected.label}</span><ChevronsUpDown />
-    </button>
-    {picker.mounted && <ul {...picker.list} className="select-menu floating-menu" aria-label="可控运行">
-      {targets.map(({ id, label }, index) => <li key={id} {...picker.option(id, index)} title={id}>
-        <span className="workspace-name">{label}</span><Check />
-      </li>)}
-    </ul>}
-  </div>;
+  return <Select<string> modal={false} value={selected.id} onValueChange={next => {
+    if (next !== null && next !== selected.id) select(next);
+  }}>
+    <SelectTrigger className="run-picker max-w-full" aria-label={`选择运行，${selected.label}`} title={selected.id}>
+      <SelectValue className="min-w-0 truncate">{selected.label}</SelectValue>
+    </SelectTrigger>
+    <SelectContent className="w-64" aria-label="可控运行">
+      {targets.map(({ id, label }) => <SelectItem key={id} value={id} label={label} title={id}>
+        <span className="truncate">{label}</span>
+      </SelectItem>)}
+    </SelectContent>
+  </Select>;
 }
 
 /** 切换目标即撤销中止确认，草稿和异步回执仍归属于原运行 */
@@ -93,8 +102,7 @@ function RunActions({ workspace, target }: { workspace: string; target: ControlT
   const body = submission?.body ?? "";
   const busy = submission?.status === "sending";
   const stopping = submission?.status === "sent";
-  // 与服务端按 Unicode 码点计数的上限一致
-  const tooLong = body.length > steerLimit && Array.from(body).length > steerLimit;
+  const tooLong = exceedsSteerLimit(body);
   const invalid = tooLong || !body.trim();
 
   /** 纠偏可多次发送，中止受理后等待轮询确认结束 */
@@ -114,15 +122,16 @@ function RunActions({ workspace, target }: { workspace: string; target: ControlT
 
   if (stopping) return <span className="muted" role="status">中止请求已受理，等待本轮结束…</span>;
   return <>
-    <textarea className="note-input" rows={1} aria-label="中途纠偏" placeholder="中途纠偏" value={body}
+    <Textarea className="min-h-8 flex-[1_1_min(56%,190px)] resize-y py-1.5 leading-[18px]"
+      rows={1} aria-label="中途纠偏" placeholder="中途纠偏" value={body}
       aria-invalid={tooLong} disabled={busy} onChange={event => record(identity, { status: "draft", body: event.target.value })} />
     <div className="wrap run-actions" aria-busy={busy}>
       {busy ? <span className="muted" role="status">正在发送…</span> : confirming ? <>
-        <button className="action danger" onClick={() => void submit(true)}>确认中止</button>
-        <button className="action" onClick={() => setConfirming(false)}>取消</button>
+        <Button variant="destructive" onClick={() => void submit(true)}>确认中止</Button>
+        <Button variant="outline" onClick={() => setConfirming(false)}>取消</Button>
       </> : <>
-        <button className="action primary" disabled={invalid} onClick={() => void submit(false)}><Send />发送纠偏</button>
-        <button className="action" onClick={() => setConfirming(true)}><CircleStop />优雅中止</button>
+        <Button disabled={invalid} onClick={() => void submit(false)}><Send />发送纠偏</Button>
+        <Button variant="outline" onClick={() => setConfirming(true)}><CircleStop />优雅中止</Button>
       </>}
     </div>
     {tooLong && <span className="inline-error" role="alert">纠偏内容请控制在 {steerLimit} 字以内</span>}
@@ -154,7 +163,9 @@ export function LiveRunControls({ workspace, taskId, live }: {
     {target && <div className="wrap run-controls">
       {choices.length > 1 && <RunPicker targets={choices} selected={target} select={select} />}
       {choices.length === 1 && (hasDirectExec || target.id !== target.label) &&
-        <span className="chip run-target" title={target.id}>{target.label}</span>}
+        <Badge variant="secondary" shape="chip" className="max-w-[min(36%,144px)]" title={target.id}>
+          <span className="truncate">{target.label}</span>
+        </Badge>}
       <RunActions key={target.id} workspace={workspace} target={target} />
     </div>}
     {!target && hasConnecting && <p className="muted" role="status">正在连接实时控制通道…</p>}
@@ -179,6 +190,8 @@ function Decision({ task, identity }: { task: TaskRecord; identity: string }): J
   const [editing, setEditing] = useState(!approval || !!submission?.body);
   const [text, setText] = useState(submission?.body ?? "");
   const busy = submission?.status === "sending";
+  // 宿主回复只标记长文，发送条件仍由消息通道决定。
+  const tooLong = exceedsSteerLimit(text);
 
   /** 批准和复核不夹带未提交的修改意见 */
   async function send(action: keyof typeof instructions, body = ""): Promise<void> {
@@ -197,24 +210,24 @@ function Decision({ task, identity }: { task: TaskRecord; identity: string }): J
   </div>;
   const prompt = approval ? "说明方案需要调整的地方" : task.phase === "blocked" ? "补充解除阻塞所需的指引" : "回复本轮澄清问题";
   return <div className="control-bar" aria-busy={busy}>
-    {approval && <div className="wrap approval-actions">
-      <button className="action primary" disabled={busy || editing} onClick={() => void send("approve")}>
+    {approval && <div className="wrap approval-actions max-[460px]:[&>button]:grow">
+      <Button className="max-[460px]:basis-full" disabled={busy || editing} onClick={() => void send("approve")}>
         <Check />批准并开始实施
-      </button>
-      <button className="action" disabled={busy || editing} onClick={() => void send("consult")}>
+      </Button>
+      <Button variant="outline" disabled={busy || editing} onClick={() => void send("consult")}>
         <RefreshCw />让 Codex 再挑刺一轮
-      </button>
-      <button className="action" aria-expanded={editing} disabled={busy} onClick={() => setEditing(!editing)}>
+      </Button>
+      <Button variant="outline" aria-expanded={editing} disabled={busy} onClick={() => setEditing(!editing)}>
         <MessageSquareText />{editing ? "收起意见" : "带意见修改"}
-      </button>
+      </Button>
     </div>}
     {editing && <div className="wrap reply-box">
-      <textarea className="note-input" rows={2} aria-label={prompt} placeholder={prompt} value={text}
+      <Textarea className="min-h-12 resize-y leading-5" rows={2} aria-label={prompt} aria-invalid={tooLong} placeholder={prompt} value={text}
         autoFocus={approval} disabled={busy} onChange={event => setText(event.target.value)} />
-      <button className="action primary" disabled={busy || !text.trim()}
+      <Button disabled={busy || !text.trim()}
         onClick={() => void send(approval ? "revise" : "reply", text)}>
         <Send />{approval ? "发送意见" : "发送回复"}
-      </button>
+      </Button>
     </div>}
     {busy && <p role="status" className="muted">正在发送…</p>}
     {submission?.error && <p role="alert" className="inline-error">{submission.error}</p>}

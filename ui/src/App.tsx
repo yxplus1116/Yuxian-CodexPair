@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { Button } from "@/components/ui/button";
 import { Feedback, Notice, Toast, type Message, type Notify } from "./components/Feedback";
 import { Header } from "./components/Header";
 import { LiveView } from "./components/LiveView";
@@ -30,7 +31,7 @@ export function App(): JSX.Element {
   }
 
   useEffect(() => {
-    if (!toast || toast.manualCopy) return;
+    if (!toast || toast.manualCopy !== undefined) return;
     const timer = window.setTimeout(() => setToast(undefined), 2300);
     return () => window.clearTimeout(timer);
   }, [toast]);
@@ -42,8 +43,10 @@ export function App(): JSX.Element {
         view={view} onView={navigate} onWorkspace={key => { setReplay(undefined); dashboard.select(key); }}
         refreshing={dashboard.refreshing} onRefresh={refresh} />
       <ReviewDrafts.Provider value={review}>
-        <main className="shell">
-          {error && <div className="feedback group" role="alert">{error}<button className="link" onClick={refresh}>重试</button></div>}
+        <main id="dashboard-view" className="shell">
+          {error && <div className="feedback group" role="alert">
+            {error}<Button variant="link" size="xs" onClick={refresh}>重试</Button>
+          </div>}
           {!state && !error && <Notice loading="正在连接协作工作区" />}
           <ControlSession>
             {state && view === "live" && <LiveView state={state} revision={dashboard.revision}

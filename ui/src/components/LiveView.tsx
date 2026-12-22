@@ -3,6 +3,9 @@ import {
   ArrowRight, FileCode2, FileText, GitCommitHorizontal,
   ShieldCheck, Terminal,
 } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Card } from "@/components/ui/card";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { getTask } from "../mcp";
 import { AntigravityLogo, CodexLogo } from "./BrandLogos";
 import type { DashboardState, TaskRecord } from "../types";
@@ -24,7 +27,7 @@ const examples = [
 /** 沿用插件建议提示词，点击只复制，由用户在项目对话中发起协作 */
 function Onboarding(): JSX.Element {
   return (
-    <section className="card onboarding">
+    <Card className="onboarding" role="region" aria-label="开始第一次协作">
       <div className="intro">
         <h2>开始第一次协作</h2>
         <p>在项目对话中输入 <code>/codex-pair</code> 并描述需求，即可在这里跟进进度、查看代码改动和审查结果。</p>
@@ -38,13 +41,13 @@ function Onboarding(): JSX.Element {
         <div className="examples">
           <h3>复制示例指令</h3>
           {examples.map((example, index) => (
-            <CopyButton key={example} className="example" text={example} label={`示例指令 ${index + 1}`}>
-              <span><code>/codex-pair</code>{example.slice("/codex-pair".length)}</span>
+            <CopyButton key={example} className="example" variant="outline" text={example} label={`示例指令 ${index + 1}`}>
+              <span className="min-w-0"><code className="text-primary">/codex-pair</code>{example.slice("/codex-pair".length)}</span>
             </CopyButton>
           ))}
         </div>
       </div>
-    </section>
+    </Card>
   );
 }
 
@@ -106,37 +109,46 @@ function Inspector({ state, revision }: { state: DashboardState; revision: numbe
   }
 
   return (
-    <section className="card inspector" aria-label="实时详情">
-      <nav aria-label="检查内容" className="inspector-tabs">
-        {panels.map(({ id, prefix, name, icon: Icon }) => (
-          <div key={id} className="tab-slot">
-            <button className="inspector-tab" aria-pressed={active === id} onClick={() => {
-              setJump(undefined);
-              setActive(id);
-            }}>
-              <Icon strokeWidth={1.75} /><span><span className="tab-prefix">{prefix}</span>{name}</span>
-              {counts[id] != null && <span className="count">{counts[id]}</span>}
-            </button>
-            {id === "timeline" && events.length > 0 && <TimelineOverviewTrigger events={events} onSelectEvent={selectEvent} />}
-          </div>
-        ))}
+    <Tabs value={active} onValueChange={id => { setJump(undefined); setActive(id); }}
+      render={<Card className="inspector" role="region" aria-label="实时详情" />}>
+      <div className="inspector-tabs items-center gap-1 overflow-x-auto px-2 pt-1 max-[600px]:gap-0 max-[600px]:px-1">
+        {events.length > 0 && <TimelineOverviewTrigger events={events} onSelectEvent={selectEvent} />}
+        <TabsList variant="underline" aria-label="检查内容" className="shrink-0 gap-0 border-b-0 max-[720px]:flex-1">
+          {panels.map(({ id, prefix, name, icon: Icon }) => (
+            <TabsTrigger key={id} value={id} className="focus-visible:ring-inset max-[720px]:flex-auto max-[720px]:px-1">
+              <Icon aria-hidden="true" className="size-3.5 max-[720px]:hidden" />
+              <span><span className="max-[720px]:hidden">{prefix}</span>{name}</span>
+              {counts[id] != null && <Badge variant="secondary" className="px-1.5 py-0 tabular-nums max-[720px]:hidden">
+                {counts[id]}
+              </Badge>}
+            </TabsTrigger>
+          ))}
+        </TabsList>
         {active === "timeline" && events.length >= 2 && <TimelineSort descending={descending}
           onToggleDescending={() => setDescending(value => !value)} />}
-      </nav>
-      {active === "log" && <TerminalLogView key={JSON.stringify([live.run_id, state.live_log_file])}
-        text={state.live_log_tail} live={live.running} fullLog={state.live_log_file} truncated={state.live_log_truncated} />}
-      {active === "prompt" && (prompt ? <>
-        <div className="group preview-toolbar">
-          <span>派工单预览</span><CopyButton label="派工单预览" text={prompt} />
-        </div>
-        <MarkdownView text={prompt} />
-      </> : <div className="empty"><FileText strokeWidth={1.75} />本轮尚未下发派工单</div>)}
-      {active === "files" && (task ? <FileDiffWorkbench task={task} files={files}
-        revision={live.running ? `${revision}/${live.updated_at}` : revision} live={live.running} />
-        : <div className="empty">暂无任务文件记录</div>)}
-      {active === "timeline" && (task ? <LiveTimeline task={task} revision={revision} jump={jump} descending={descending} />
-        : <div className="empty">暂无事件记录</div>)}
-    </section>
+      </div>
+      <TabsContent value="timeline" className="focus-visible:ring-inset">
+        {task ? <LiveTimeline task={task} revision={revision} jump={jump} descending={descending} />
+          : <div className="empty">暂无事件记录</div>}
+      </TabsContent>
+      <TabsContent value="files" className="focus-visible:ring-inset">
+        {task ? <FileDiffWorkbench task={task} files={files}
+          revision={live.running ? `${revision}/${live.updated_at}` : revision} live={live.running} />
+          : <div className="empty">暂无任务文件记录</div>}
+      </TabsContent>
+      <TabsContent value="prompt" className="focus-visible:ring-inset">
+        {prompt ? <>
+          <div className="group preview-toolbar">
+            <span>派工单预览</span><CopyButton label="派工单预览" text={prompt} />
+          </div>
+          <MarkdownView text={prompt} />
+        </> : <div className="empty"><FileText strokeWidth={1.75} />本轮尚未下发派工单</div>}
+      </TabsContent>
+      <TabsContent value="log" className="focus-visible:ring-inset">
+        <TerminalLogView key={JSON.stringify([live.run_id, state.live_log_file])}
+          text={state.live_log_tail} live={live.running} fullLog={state.live_log_file} truncated={state.live_log_truncated} />
+      </TabsContent>
+    </Tabs>
   );
 }
 

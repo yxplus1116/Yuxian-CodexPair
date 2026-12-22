@@ -1,5 +1,9 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
-import { AlertCircle, Check, CheckCircle2, Copy, LoaderCircle, X, type LucideIcon } from "lucide-react";
+import { AlertCircle, Check, CheckCircle2, Copy, LoaderCircle, type LucideIcon } from "lucide-react";
+import { Button, type ButtonProps } from "@/components/ui/button";
+import { Dialog, DialogClose, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Textarea } from "@/components/ui/textarea";
+import { cn } from "@/lib/utils";
 
 /** 统一反馈出口，异步操作完成后才提示成功 */
 export type Notify = (text: string, error?: boolean, manualCopy?: string) => void;
@@ -14,14 +18,24 @@ export interface Message {
 
 /** 短反馈不触发看板数据重取，复制失败时可直接选取原文 */
 export function Toast({ text, error, manualCopy, close }: Message & { close: () => void }): JSX.Element {
+  if (manualCopy !== undefined) return <Dialog open onOpenChange={open => { if (!open) close(); }}>
+    <DialogContent showCloseButton={false} className="max-w-md">
+      <DialogHeader className="pr-0"><DialogTitle>{text}</DialogTitle></DialogHeader>
+      <Textarea readOnly autoFocus rows={5} aria-label="手动复制内容" value={manualCopy}
+        className="max-h-[50dvh] resize-y font-mono" onFocus={event => event.target.select()} />
+      <DialogFooter>
+        <DialogClose render={<Button size="sm" />} aria-label="关闭复制提示">关闭</DialogClose>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>;
+
   const Icon = error ? AlertCircle : CheckCircle2;
-  return <div className="toast feedback" role={error ? "alert" : "status"} data-tone={error ? "red" : "green"}>
-    <div className="row">
-      <Icon strokeWidth={1.75} />{text}
-      {manualCopy && <button className="icon" aria-label="关闭复制提示" onClick={close}><X strokeWidth={1.75} /></button>}
-    </div>
-    {manualCopy && <textarea className="manual-copy" readOnly aria-label="手动复制内容" value={manualCopy}
-      onFocus={event => event.target.select()} onKeyDown={event => { if (event.key === "Escape") close(); }} />}
+  return <div role={error ? "alert" : "status"} data-tone={error ? "red" : "green"}
+    className={cn(
+      "fixed bottom-5 left-1/2 z-[80] flex w-max max-w-[calc(100%-2rem)] -translate-x-1/2 items-center gap-2",
+      "rounded-lg border border-border bg-popover px-3 py-2 text-xs text-popover-foreground shadow-lg",
+    )}>
+    <Icon aria-hidden="true" className="text-[var(--accent-text)]" />{text}
   </div>;
 }
 
@@ -64,7 +78,7 @@ export function Notice({ error, loading, retry }: { error?: string; loading?: st
   return <div className="empty" role={error ? "alert" : "status"}>
     {error ? <AlertCircle strokeWidth={1.75} /> : <LoaderCircle strokeWidth={1.75} className="spin" />}
     {error || loading}
-    {retry && <button className="action" onClick={retry}>重试</button>}
+    {retry && <Button variant="outline" size="sm" onClick={retry}>重试</Button>}
   </div>;
 }
 
@@ -75,10 +89,11 @@ interface CopyProps {
   icon?: LucideIcon;
   children?: ReactNode;
   className?: string;
+  variant?: ButtonProps["variant"];
 }
 
 /** 在宿主禁用剪贴板时如实反馈，离开面板后释放反馈定时器 */
-export function CopyButton({ text, label, children, className = "icon", icon = Copy }: CopyProps): JSX.Element {
+export function CopyButton({ text, label, children, className = "", variant, icon = Copy }: CopyProps): JSX.Element {
   const notify = useContext(Feedback);
   const [copied, setCopied] = useState(false);
   useEffect(() => {
@@ -89,15 +104,23 @@ export function CopyButton({ text, label, children, className = "icon", icon = C
 
   const Icon = copied ? Check : icon;
   const title = `复制${label}`;
-  return <button className={className} title={title} aria-label={title} disabled={!text}
+  const classes = className.split(/\s+/);
+  const example = classes.includes("example");
+  const action = children != null || classes.includes("action") || example;
+  const styles = cn(
+    example && "h-auto w-full justify-between gap-3 whitespace-normal p-3 text-left text-[13px] leading-relaxed max-[520px]:[&_code]:block",
+    classes.filter(name => !["action", "icon", "example"].includes(name)),
+  );
+  return <Button variant={variant ?? (action ? "outline" : "ghost")} size={action ? "sm" : "icon-sm"}
+    className={styles} title={title} aria-label={title} disabled={!text}
     onClick={() => void copyText(text, `已复制${label}`, notify).then(setCopied)}>
-    {children}<Icon strokeWidth={1.75} />
-  </button>;
+    {children}<Icon aria-hidden="true" className={action ? "size-3.5" : undefined} />
+  </Button>;
 }
 
 /** 会话短码仅作识别，完整 ID 可从提示中核对 */
 export function SessionButton({ id }: { id: string }): JSX.Element {
-  return <CopyButton className="action session" text={id} label="session_id">
-    <span className="mono" title={id}>{id.slice(0, 8)}</span>
+  return <CopyButton className="h-6 gap-1 px-1.5" text={id} label="session_id">
+    <span className="font-mono" title={id}>{id.slice(0, 8)}</span>
   </CopyButton>;
 }
