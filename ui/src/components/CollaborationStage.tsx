@@ -1,11 +1,13 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { createPortal } from "react-dom";
 import {
   AlertCircle, CheckCircle2, CirclePause, Loader2, Timer, type LucideIcon,
 } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Card } from "@/components/ui/card";
+import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
+import { cn, focusRing } from "@/lib/utils";
 import { AntigravityLogo, CodexLogo } from "./BrandLogos";
 import type { DashboardState, LiveStatus, Phase, TaskKey, TimelineEvent } from "../types";
-import { useHoverPanel } from "../useOverlay";
 import { fmtDuration, phases, readableSummary, type Tone } from "../utils/format";
 import { CodexSpecs } from "./ModelUsagePanel";
 import { TaskHeading } from "./TaskHeading";
@@ -216,8 +218,9 @@ function StandbyGraphic({ codex }: { codex: boolean }): JSX.Element {
 
 /** 只有正文确实被裁剪时才挂载浮层交互，焦点留在卡片上也能翻阅长文 */
 function TruncatedActivity({ text, children }: { text: string; children: ReactNode }): JSX.Element {
-  const { id, trigger, panel, open, state, reveal, leave, cancelLeave, blur, onAnimationEnd } =
-    useHoverPanel<HTMLDivElement>([text]);
+  const id = useId();
+  const panel = useRef<HTMLDivElement>(null);
+  const [open, setOpen] = useState(false);
 
   /** 截断提示没有可操作子项，键盘翻页只滚动浮层 */
   function scrollText(event: KeyboardEvent<HTMLDivElement>): void {
@@ -235,18 +238,16 @@ function TruncatedActivity({ text, children }: { text: string; children: ReactNo
     event.preventDefault();
   }
 
-  return <>
-    <div ref={trigger} className="agent-activity" tabIndex={0} aria-describedby={open ? id : undefined}
-      onMouseEnter={reveal} onMouseLeave={leave} onFocus={reveal} onBlur={blur} onKeyDown={scrollText}>
+  return <HoverCard open={open} onOpenChange={setOpen}>
+    <HoverCardTrigger delay={0} closeDelay={150} aria-describedby={open ? id : undefined}
+      render={<div tabIndex={0} className={cn("agent-activity", focusRing)} onKeyDown={scrollText} />}>
       {children}
-    </div>
-    {state !== "closed" && createPortal(
-      <section ref={panel} id={id} className="activity-tooltip floating-menu" role="tooltip" data-state={state}
-        tabIndex={-1} aria-hidden={!open} onBlur={blur} onMouseEnter={cancelLeave} onMouseLeave={leave}
-        onAnimationEnd={onAnimationEnd}>
-        {text}
-      </section>, document.body)}
-  </>;
+    </HoverCardTrigger>
+    <HoverCardContent id={id} ref={panel} role="tooltip" tabIndex={-1} aria-hidden={!open}
+      className="max-h-[min(360px,60dvh,var(--available-height))] w-max max-w-[min(460px,var(--available-width))] whitespace-pre-line leading-relaxed">
+      {text}
+    </HoverCardContent>
+  </HoverCard>;
 }
 
 /** 同高的四行摘要也可能发生裁剪变化，正文更新时立即复测，宽度变化时由观察器复测 */
@@ -279,10 +280,10 @@ function Agent({ codex = false, active, phase, label, description, children }: A
       <span className="avatar"><Logo /></span>
       <h3>{codex ? "Codex" : "Antigravity"}</h3>
       {children}
-      <span className="badge" data-tone={badgeTone(phase, active, codex)}>
-        {active && <Loader2 className="spin" strokeWidth={2} aria-hidden="true" />}
+      <Badge tone={badgeTone(phase, active, codex)} className="col-start-4 row-start-1 px-1.5">
+        {active && <Loader2 className="spin size-3.5" strokeWidth={2} aria-hidden="true" />}
         {label}
-      </span>
+      </Badge>
     </div>
     {standby ? <div className="agent-activity" data-standby="true">
       <div className="standby-copy"><p title={title}>{title}</p><span>{context}</span></div>
@@ -373,11 +374,11 @@ export function CollaborationStage({ state, onReplay, canSendMessage }: StagePro
   const outcome = codexActivity(phase, live, last);
   const [hostLabel, codexLabel] = agentStatuses(phase, live);
   return (
-    <section className="card stage" aria-label="协作任务">
+    <Card className="stage" role="region" aria-label="协作任务">
       <TaskHeading compact task={task} phase={phase}
         workspace={state.workspaces.find(item => item.workspace_key === workspace)?.name}>
         {(runs.length > 1 || (!latest.running && runs.length > 0)) &&
-          <span className="badge" data-tone="green">工作区运行中 {runs.length}</span>}
+          <Badge tone="green">工作区运行中 {runs.length}</Badge>}
       </TaskHeading>
       <div className="arena">
         <Agent active={planningActive} phase={phase} label={hostLabel} description={planning}>
@@ -392,6 +393,6 @@ export function CollaborationStage({ state, onReplay, canSendMessage }: StagePro
       {workspace && <LiveRunControls key={JSON.stringify([workspace, task?.task_id])}
         workspace={workspace} taskId={task?.task_id} live={latest} />}
       {canSendMessage && task && task.phase === phase && <ControlBar task={task} />}
-    </section>
+    </Card>
   );
 }
