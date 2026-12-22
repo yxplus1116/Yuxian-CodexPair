@@ -192,7 +192,7 @@ const standbyCopy: Record<Phase, { antigravity: StandbyCopy; codex: StandbyCopy 
 /** 蓝图校验与终端脉冲分别标识两侧职责，颜色继承卡片主题 */
 function StandbyGraphic({ codex }: { codex: boolean }): JSX.Element {
   return <svg className="standby-graphic" width="56" height="46" viewBox="0 0 64 52" aria-hidden="true"
-    fill="none" stroke="var(--accent)" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+    fill="none" stroke="var(--tone-accent)" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
     <path stroke="var(--border)" strokeWidth="1" d="M2 10h60M2 26h60M2 42h60M8 3v46M32 3v46M56 3v46" />
     {codex ? <>
       <path stroke="var(--beam-tail)" d="M11 36v8h39M44 8h11v12" />
@@ -209,7 +209,7 @@ function StandbyGraphic({ codex }: { codex: boolean }): JSX.Element {
       <path d="M25 3v6m0 34v6M2 26h6m34 0h6M11 12l4 4m20 20 4 4" />
       <path stroke="var(--beam-tail)" strokeWidth="2" d="m18 26 5 5 9-10" />
       <path stroke="var(--beam-tail)" d="m35 16 6-6h18m-11 5h8M35 36l6 6h13m-7-5h12" />
-      <circle cx="59" cy="42" r="1.5" fill="var(--accent)" />
+      <circle cx="59" cy="42" r="1.5" fill="var(--tone-accent)" />
     </>}
   </svg>;
 }

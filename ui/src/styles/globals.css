@@ -1,0 +1,22 @@
+@layer legacy, base, components, utilities;
+
+/* Tailwind v3 会展开同名的 @layer base，使用子层保留原生层级和 ring/transform 初始值。 */
+@layer base.defaults {
+  @tailwind base;
+
+  *, ::before, ::after { box-sizing: border-box; }
+
+  /* 全局清零会覆盖 legacy 层的卡片、表格和 Markdown 分隔线。 */
+  :where([data-slot], .border, [class^="border-"], [class*=" border-"]),
+  [data-slot]::before, [data-slot]::after {
+    border-style: solid;
+    border-width: 0;
+    border-color: var(--border);
+  }
+
+  /* Tailwind v3 将此值推断为阴影颜色，未生成 box-shadow。 */
+  [class~="shadow-[var(--shadow)]"] { box-shadow: var(--shadow); }
+}
+
+@tailwind components;
+@tailwind utilities;

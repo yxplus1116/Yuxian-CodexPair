@@ -2,6 +2,7 @@ import { createRoot } from "react-dom/client";
 import { applyDocumentTheme } from "@modelcontextprotocol/ext-apps/app-with-deps";
 import { App } from "./App";
 import "./styles/tokens.css";
+import "./styles/globals.css";
 import "./styles/app.css";
 import "./styles/workbench.css";
 
