@@ -18,7 +18,6 @@ import { TerminalLogView } from "./TerminalLogView";
 import { buildTimelineEntries, collectActiveRuns } from "./timelineEntries";
 import { TimelineList, TimelineSort, type TimelineJump } from "./TimelineList";
 import { TimelineOverviewTrigger } from "./TimelineOverview";
-import { PulsingDot } from "./WorkerLanes";
 
 const examples = [
   "/codex-pair 帮我排查并修复当前项目里的一个 Bug",
@@ -150,15 +149,17 @@ function LiveTimeline({
 }
 
 /** 轮询仅更新轻量快照，终端按轮次和归档路径隔离按需读取的日志 */
-function Inspector({ state, revision }: { state: DashboardState; revision: number }): JSX.Element {
+function Inspector({ state, revision, enrichedTask, truncatedHistory, failed, jumpRequest }:
+  ReturnType<typeof useEnrichedLiveTask> & { state: DashboardState; revision: number; jumpRequest?: TimelineJump }
+): JSX.Element {
   const [active, setActive] = useState<typeof panels[number]["id"]>("timeline");
   const [descending, setDescending] = useState(true);
   const [jump, setJump] = useState<TimelineJump>();
   const { active_task: task, live, live_prompt_preview: prompt } = state;
-  const { enrichedTask, truncatedHistory, failed } = useEnrichedLiveTask(task, state.history);
+  const effectiveTask = enrichedTask ?? task;
   const entries = useMemo(() => buildTimelineEntries(enrichedTask, live), [enrichedTask, live]);
   const enrichedEvents = enrichedTask?.events ?? [];
-  const files = task ? taskFiles(task) : [];
+  const files = effectiveTask ? taskFiles(effectiveTask) : [];
   const activeRuns = collectActiveRuns(live, task);
   const isRunning = activeRuns.length > 0;
   const hasTimeline = entries.length > 0 || Boolean(enrichedTask || isRunning);
@@ -168,6 +169,10 @@ function Inspector({ state, revision }: { state: DashboardState; revision: numbe
     setActive("timeline");
     setJump(previous => ({ id, nonce: (previous?.nonce ?? 0) + 1 }));
   }
+
+  useEffect(() => {
+    if (jumpRequest) selectEvent(jumpRequest.id);
+  }, [jumpRequest]);
 
   return (
     <Tabs value={active} onValueChange={id => { setJump(undefined); setActive(id); }}
@@ -185,7 +190,6 @@ function Inspector({ state, revision }: { state: DashboardState; revision: numbe
               className="focus-visible:ring-inset max-[720px]:flex-auto max-[720px]:px-2 max-[480px]:gap-1 max-[480px]:px-1.5 max-[480px]:text-xs">
               <Icon aria-hidden="true" className="size-4 shrink-0 max-[720px]:hidden" />
               <span><span className="max-[720px]:hidden">{prefix}</span>{name}</span>
-              {isRunning && (id === "timeline" || id === "log") && <PulsingDot tone="blue" />}
               {counts[id] != null && (
                 <Badge variant="secondary" className="px-1.5 py-0 text-[11px] tabular-nums max-[720px]:hidden">
                   {counts[id]}
@@ -208,8 +212,8 @@ function Inspector({ state, revision }: { state: DashboardState; revision: numbe
         )}
       </TabsContent>
       <TabsContent value="files" className="inspector-pane focus-visible:ring-inset">
-        {task ? (
-          <FileDiffWorkbench task={task} files={files}
+        {effectiveTask ? (
+          <FileDiffWorkbench task={effectiveTask} files={files}
             revision={isRunning ? `${revision}/${live.updated_at}` : revision} live={isRunning} />
         ) : (
           <div className="empty"><FileCode2 strokeWidth={1.75} />暂无任务文件记录</div>
@@ -241,8 +245,18 @@ export function LiveView(props: StageProps & { revision: number }): JSX.Element 
     state = live.running ? { ...state, active_task: null }
       : { ...state, live: { last_action: "", active_runs: live.active_runs } };
   }
+  return <LiveTask key={JSON.stringify([workspace, state.active_task?.task_id ?? live.task_id])}
+    {...props} state={state} />;
+}
+
+function LiveTask({ state, revision, ...stage }: StageProps & { revision: number }): JSX.Element {
+  const archive = useEnrichedLiveTask(state.active_task, state.history);
+  const [jumpRequest, setJumpRequest] = useState<TimelineJump>();
+  function onJumpToBatch(id: string): void {
+    setJumpRequest(previous => ({ id, nonce: (previous?.nonce ?? 0) + 1 }));
+  }
   return <>
-    <CollaborationStage {...props} state={state} />
-    <Inspector revision={props.revision} key={JSON.stringify([workspace, state.active_task?.task_id ?? live.task_id])} state={state} />
+    <CollaborationStage {...stage} state={state} enrichedTask={archive.enrichedTask} onJumpToBatch={onJumpToBatch} />
+    <Inspector state={state} revision={revision} {...archive} jumpRequest={jumpRequest} />
   </>;
 }

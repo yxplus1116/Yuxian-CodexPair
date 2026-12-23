@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { sendChatMessage, steerRun, stopRun } from "../mcp";
-import type { LiveStatus, TaskRecord } from "../types";
+import type { LiveStatus, TaskRecord, Worker } from "../types";
 import { taskReference } from "../utils/format";
 import { Feedback } from "./Feedback";
 
@@ -70,6 +70,7 @@ function exceedsSteerLimit(text: string): boolean {
 interface ControlTarget {
   id: string;
   label: string;
+  title: string;
 }
 
 /** 仅在同一任务有多个可控运行时显示选择器 */
@@ -79,11 +80,11 @@ function RunPicker({ targets, selected, select }: {
   return <Select<string> modal={false} value={selected.id} onValueChange={next => {
     if (next !== null && next !== selected.id) select(next);
   }}>
-    <SelectTrigger className="run-picker max-w-full" aria-label={`选择运行，${selected.label}`} title={selected.id}>
+    <SelectTrigger className="run-picker max-w-full" aria-label={`选择运行，${selected.label}`} title={selected.title}>
       <SelectValue className="min-w-0 truncate">{selected.label}</SelectValue>
     </SelectTrigger>
     <SelectContent className="w-64" aria-label="可控运行">
-      {targets.map(({ id, label }) => <SelectItem key={id} value={id} label={label} title={id}>
+      {targets.map(({ id, label, title }) => <SelectItem key={id} value={id} label={label} title={title}>
         <span className="truncate">{label}</span>
       </SelectItem>)}
     </SelectContent>
@@ -140,8 +141,8 @@ function RunActions({ workspace, target }: { workspace: string; target: ControlT
 }
 
 /** 最新快照也可能出现在并发列表里，按运行编号去重并保持用户选择 */
-export function LiveRunControls({ workspace, taskId, live }: {
-  workspace: string; taskId?: string; live: LiveStatus;
+export function LiveRunControls({ workspace, taskId, live, workers }: {
+  workspace: string; taskId?: string; live: LiveStatus; workers?: readonly Worker[];
 }): JSX.Element | null {
   const targets = new Map<string, ControlTarget>();
   let hasConnecting = false;
@@ -150,7 +151,15 @@ export function LiveRunControls({ workspace, taskId, live }: {
     if (!run.running || (run.workspace_key && run.workspace_key !== workspace)
       || (taskId && run.task_id && run.task_id !== taskId)) continue;
     if (run.control_available === true && run.run_id) {
-      targets.set(run.run_id, { id: run.run_id, label: run.worker_id || run.run_id });
+      const matched = workers?.find(w => (run.worker_id && w.worker_id === run.worker_id)
+        || (run.run_id && w.run_id === run.run_id));
+      const workerId = run.worker_id?.trim() || matched?.worker_id?.trim();
+      const prev = targets.get(run.run_id);
+      const workerLabel = run.worker_label?.trim() || matched?.worker_label?.trim()
+        || (prev && prev.label !== workerId && prev.label !== run.run_id ? prev.label : undefined);
+      const label = workerLabel || workerId || run.run_id;
+      const title = workerId ? `${label} (${workerId})` : run.run_id;
+      targets.set(run.run_id, { id: run.run_id, label, title });
     } else if (run.last_action === "正在启动 Codex app-server...") {
       hasConnecting = true;
     } else hasDirectExec = true;
@@ -163,7 +172,7 @@ export function LiveRunControls({ workspace, taskId, live }: {
     {target && <div className="wrap run-controls">
       {choices.length > 1 && <RunPicker targets={choices} selected={target} select={select} />}
       {choices.length === 1 && (hasDirectExec || target.id !== target.label) &&
-        <Badge variant="secondary" shape="chip" className="max-w-[min(36%,144px)]" title={target.id}>
+        <Badge variant="secondary" shape="chip" className="max-w-[min(42%,184px)]" title={target.title}>
           <span className="truncate">{target.label}</span>
         </Badge>}
       <RunActions key={target.id} workspace={workspace} target={target} />

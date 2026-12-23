@@ -397,6 +397,22 @@ button[aria-pressed] { transition-property: box-shadow, border-color; }
   .agent-heading { grid-template-columns: 26px minmax(0,1fr); }
   .agent-heading > :is(.codex-specs,.spec-model) { grid-row: 3; }
 }
+.worker-group .agent-heading { display: flex; flex-wrap: wrap; }
+.worker-group .avatar { flex: none; }
+.worker-group .codex-specs { flex: 1 1 94px; }
+.worker-group .agent-heading > [data-slot="badge"] { margin-left: auto; }
+@container agent (max-width: 320px) {
+  .worker-group .agent-heading { display: grid; grid-template-columns: auto minmax(0,1fr) auto; }
+  .worker-group .agent-heading h3 { grid-column: 2/-1; }
+  .worker-group .agent-heading > .codex-specs { grid-area: 2/1/3/3; }
+  .worker-group .agent-heading > [data-slot="badge"] { grid-area: 2/3; }
+}
+@container agent (max-width: 255px) {
+  .worker-group .agent-heading { grid-template-columns: auto minmax(0,1fr); }
+  .worker-group .agent-heading h3 { white-space: normal; }
+  .worker-group .agent-heading > .codex-specs { grid-area: auto/1/auto/-1; }
+  .worker-group .agent-heading > [data-slot="badge"] { grid-area: auto/1/auto/-1; margin-left: 0; justify-self: start; }
+}
 /* 卡片不能查询自身来调整内边距。紧凑卡片外宽约 306px，横排时每张占可用宽度的 40% */
 @container arena (max-width: 306px) {
   .agent { padding: 11px 12px; }
@@ -499,7 +515,7 @@ button[aria-pressed] { transition-property: box-shadow, border-color; }
 .run-controls .inline-error { flex-basis: 100%; }
 .run-actions { margin-left: auto; }
 .run-actions .lucide { width: 14px; height: 14px; }
-.run-picker { position: relative; min-width: 0; flex: 0 1 min(36%, 144px); }
+.run-picker { position: relative; min-width: 0; flex: 0 1 min(42%, 184px); }
 @media (max-width: 679px) {
   .stage .control-bar { padding: 7px 10px; }
   .stage .control-bar > * + :is(.reply-box,p) { margin-top: 5px; }
