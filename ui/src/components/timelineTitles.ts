@@ -33,7 +33,7 @@ export function deriveEventTitle(event: TimelineEvent, dispatchKindByRunId?: Dis
     }
     if (kind === "dispatch") {
       if (mode === "resume") return prefix + "向 Codex 补充指令";
-      if (mode === "exec" || mode === "fork") return prefix + "向 Codex 下达施工任务";
+      if (mode === "exec" || mode === "fork") return prefix + "向 Codex 下达开发任务";
     }
     return formatDurationInText(event.title);
   }
@@ -61,20 +61,20 @@ export function deriveEventTitle(event: TimelineEvent, dispatchKindByRunId?: Dis
   if (isConsult) return "Codex 反馈共议意见";
   if (isCrossReview) return "Codex 反馈审查意见";
   if (phase === "codex_fixing" || pairedKind === "review_fix") return "Codex 完成返工修复";
-  return `Codex 完成${turn}施工`;
+  return `Codex 完成${turn}开发`;
 }
 
 export function deriveLiveRunTitle(run: Pick<LiveRun, "round_num" | "phase" | "mode">): string {
   const activity = run.phase === "consulting" || run.mode === "consult" ? "方案共议"
     : run.phase === "cross_reviewing" || run.mode === "review" ? "反向审查"
-    : run.phase === "codex_fixing" ? "返工修复" : "施工";
+    : run.phase === "codex_fixing" ? "返工修复" : "开发";
   const label = run.round_num != null && run.round_num > 0 ? `第 ${run.round_num} 轮` : "";
   return `进行中 · Codex ${label}${activity}`;
 }
 
 export function deriveBatchTitle(rounds: readonly number[], workerCount: number): string {
   const valid = rounds.filter(round => Number.isInteger(round) && round > 0);
-  const title = `并行施工 · ${workerCount} 名 Codex 工人`;
+  const title = `多路协同开发 · ${workerCount} 名 Codex 工人`;
   if (!valid.length) return title;
   const min = Math.min(...valid);
   const max = Math.max(...valid);

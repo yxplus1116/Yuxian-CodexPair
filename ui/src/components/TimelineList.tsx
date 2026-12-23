@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle, ArrowDownWideNarrow, ArrowUpNarrowWide, CheckCircle2, Clock3, Coins, Cpu,
-  FileCode2, GitBranch, GitCommitHorizontal, Loader2, Terminal,
+  FileCode2, GitBranch, GitCommitHorizontal, Loader2,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card } from "@/components/ui/card";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn, focusRing, reducedMotion } from "@/lib/utils";
 import { EventActions } from "./ArtifactModal";
@@ -20,7 +20,7 @@ import {
 import { TimelineOverviewTrigger } from "./TimelineOverview";
 import { EventDetail } from "./EventDetail";
 import { SessionButton } from "./Feedback";
-import { LiveElapsed, PulsingDot, WorkerBatchNode, type LiveRun } from "./WorkerLanes";
+import { LiveElapsed, shortBranchName, WorkerAvatar, WorkerBatchNode, type LiveRun } from "./WorkerLanes";
 
 /** 轮次元数据保持单行高度，只有确实提供计量或退出码时才显示相应字段 */
 function EventMeta({ event }: { event: TimelineEvent }): JSX.Element {
@@ -55,87 +55,60 @@ function EventMeta({ event }: { event: TimelineEvent }): JSX.Element {
   </div>;
 }
 
-function LiveRunNode({ run, title, task, fileCount, onOpenLog, onOpenFiles }: {
+function LiveRunNode({ run, title, task, fileCount, onOpenFiles }: {
   run: LiveRun;
   title: string;
   task?: TaskRecord | null;
   fileCount: number;
-  onOpenLog?: () => void;
   onOpenFiles?: () => void;
 }): JSX.Element {
   const phaseMeta = run.phase && run.phase !== "idle" ? phases[run.phase] : undefined;
   const model = run.model || task?.codex_model;
   const effort = run.effort || run.effort_override || task?.effort_override || task?.codex_effort;
   const modelLabel = [model, effort].filter(Boolean).join(" · ");
-  const branch = run.worktree_branch || task?.git_branch;
-  const workerLabel = run.worker_label || run.worker_id;
+  const branch = (run.worktree_branch || task?.git_branch)?.trim();
   const actionText = run.last_action?.trim() || "Codex 正在执行当前任务，进度与改动将实时同步…";
 
   return (
     <Card role="region" aria-label={title}
-      className="border-[color:color-mix(in_srgb,var(--blue)_42%,var(--border))] bg-[color-mix(in_srgb,var(--blue)_4%,var(--surface))]">
-      <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 space-y-0 p-3.5 pb-2.5">
-        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-          <strong data-tone="blue" className="text-[13px] text-[var(--accent-text)]">Codex</strong>
-          <Badge tone="blue" className="gap-1.5"><PulsingDot tone="blue" />运行中</Badge>
+      className="border-[color:color-mix(in_srgb,var(--blue)_42%,var(--border))] bg-[color-mix(in_srgb,var(--blue)_5.5%,var(--surface))] shadow-[var(--shadow)]">
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 px-3.5 pt-3">
+        <div className="flex min-w-0 flex-1 basis-52 flex-wrap items-center gap-1.5">
+          <WorkerAvatar seed={run.worker_id || run.run_id || "codex"} status="running" />
+          <strong className="truncate text-[14px] font-semibold text-foreground">{title}</strong>
+          {branch && (
+            <Badge variant="secondary" shape="chip" className="max-w-full font-mono text-[11.5px]" title={branch}>
+              <GitBranch aria-hidden="true" className="size-3 shrink-0" />
+              <span className="truncate">{shortBranchName(branch)}</span>
+            </Badge>
+          )}
+          {run.mode && <Badge variant="secondary" shape="chip" className="tracking-wide">{run.mode.toUpperCase()}</Badge>}
+          {modelLabel && (
+            <Badge variant="outline" shape="chip" className="max-w-full gap-1 font-normal text-foreground" title={modelLabel}>
+              <Cpu className="size-3 shrink-0 text-muted-foreground" strokeWidth={1.75} aria-hidden="true" />
+              <span className="truncate">{modelLabel}</span>
+            </Badge>
+          )}
+          <Badge tone="blue">运行中</Badge>
           {phaseMeta && <Badge tone={phaseMeta.tone}>{phaseMeta.label}</Badge>}
         </div>
-        <LiveElapsed key={run.run_id ?? run.worker_id ?? run.started_epoch ?? "live"}
-          startedEpoch={run.started_epoch} elapsedSec={run.elapsed_sec}
-          className="rounded-md bg-[color-mix(in_srgb,var(--blue)_9%,var(--surface))] px-2 py-0.5 text-xs text-foreground" />
-      </CardHeader>
-
-      <CardContent className="flex flex-col gap-2.5 px-3.5 pb-3 pt-0">
-        <CardTitle className="leading-snug">{title}</CardTitle>
-        {(run.mode || modelLabel || workerLabel || branch) && (
-          <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-            {run.mode && (
-              <Badge variant="secondary" shape="chip" className="tracking-wide">{run.mode.toUpperCase()}</Badge>
-            )}
-            {modelLabel && (
-              <Badge variant="outline" shape="chip" className="max-w-full gap-1 font-normal text-foreground" title={modelLabel}>
-                <Cpu className="size-3 shrink-0 text-muted-foreground" strokeWidth={1.75} aria-hidden="true" />
-                <span className="truncate">{modelLabel}</span>
-              </Badge>
-            )}
-            {workerLabel && (
-              <Badge variant="secondary" shape="chip" className="max-w-full font-mono" title={run.worker_id ?? undefined}>
-                <span className="truncate">{workerLabel}</span>
-              </Badge>
-            )}
-            {branch && (
-              <Badge variant="secondary" shape="chip" className="max-w-full font-mono" title={branch}>
-                <GitBranch className="size-3 shrink-0" strokeWidth={1.75} aria-hidden="true" />
-                <span className="truncate">{branch}</span>
-              </Badge>
-            )}
-          </div>
-        )}
-
-        <div className="flex items-start gap-2 rounded-lg border border-[color:color-mix(in_srgb,var(--blue)_18%,var(--border))] bg-card px-3 py-2 text-[13px] leading-relaxed text-foreground">
-          <Loader2 className="mt-0.5 size-3.5 shrink-0 animate-spin text-[var(--blue)] motion-reduce:animate-none" strokeWidth={2} aria-hidden="true" />
-          <p className="m-0 min-w-0 flex-1 break-words">{actionText}</p>
-        </div>
-      </CardContent>
-
-      {(onOpenLog || (onOpenFiles && task)) && (
-        <CardFooter className="flex flex-wrap items-center gap-2 px-3.5 pb-3.5 pt-0">
-          {onOpenLog && (
-            <Button variant="outline" size="xs" onClick={onOpenLog}
-              className="border-[color:color-mix(in_srgb,var(--blue)_32%,var(--border))] hover:border-[var(--blue)]">
-              <Terminal className="size-3.5 text-[var(--blue)]" strokeWidth={1.75} aria-hidden="true" />
-              查看实时日志
-            </Button>
-          )}
-          {onOpenFiles && task && (
+        <div className="ml-auto flex shrink-0 flex-wrap items-center gap-2 text-xs tabular-nums">
+          <LiveElapsed key={run.run_id ?? run.worker_id ?? run.started_epoch ?? "live"}
+            startedEpoch={run.started_epoch} elapsedSec={run.elapsed_sec}
+            className="rounded-md bg-[color-mix(in_srgb,var(--blue)_9%,var(--surface))] px-2 py-0.5 text-xs text-foreground" />
+          {fileCount > 0 && onOpenFiles && task && (
             <Button variant="outline" size="xs" onClick={onOpenFiles}>
               <FileCode2 className="size-3.5 text-muted-foreground" strokeWidth={1.75} aria-hidden="true" />
               查看改动文件
               <Badge variant="secondary" className="ml-0.5 px-1.5 py-0 text-[11px] tabular-nums">{fileCount}</Badge>
             </Button>
           )}
-        </CardFooter>
-      )}
+        </div>
+      </div>
+      <div className="mx-3.5 mb-3 mt-2 flex items-start gap-2 rounded-md border border-[color:color-mix(in_srgb,var(--blue)_18%,var(--border))] bg-[color-mix(in_srgb,var(--blue)_6%,var(--surface))] px-2.5 py-1.5 text-[13px] leading-[1.58] text-foreground">
+        <Loader2 className="mt-0.5 size-3.5 shrink-0 animate-spin text-[var(--blue)] motion-reduce:animate-none" strokeWidth={1.75} aria-hidden="true" />
+        <p className="m-0 min-w-0 flex-1 break-words">{actionText}</p>
+      </div>
     </Card>
   );
 }
@@ -184,7 +157,7 @@ interface TimelineProps extends Partial<SortProps> {
 /** 正文默认最新在前，总览始终使用归档顺序。 */
 export function TimelineList({
   task, live, revision, hideHeader, jump,
-  descending: controlled, onToggleDescending, onOpenLog, onOpenFiles,
+  descending: controlled, onToggleDescending, onOpenFiles,
 }: TimelineProps): JSX.Element {
   const events = task?.events ?? [];
   const entries = useMemo(() => buildTimelineEntries(task, live), [task, live]);
@@ -238,8 +211,8 @@ export function TimelineList({
             <div className="event">
               {entry.kind === "live_run" ? (
                 <LiveRunNode run={entry.run} title={entry.title} task={task} fileCount={fileCount}
-                  onOpenLog={onOpenLog} onOpenFiles={onOpenFiles} />
-              ) : task && <WorkerBatchNode batch={entry} task={task} revision={revision} onOpenLog={onOpenLog} />}
+                  onOpenFiles={onOpenFiles} />
+              ) : task && <WorkerBatchNode batch={entry} task={task} revision={revision} />}
             </div>
           </li>;
         }

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import {
-  ChevronDown, Clock3, Coins, Cpu, FileCode2, GitBranch, GitCommitHorizontal, Loader2, Terminal, Timer,
+  ChevronDown, Clock3, Coins, Cpu, FileCode2, GitBranch, GitCommitHorizontal, Loader2, Timer,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -8,12 +8,13 @@ import { Card, CardHeader } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Progress } from "@/components/ui/progress";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { cn, focusRing } from "@/lib/utils";
+import { cn, focusRing, reducedMotion } from "@/lib/utils";
 import type { TaskRecord, TimelineEvent } from "../types";
 import {
   fmtDuration, fmtShortTime, fmtTokens, readableSummary, structuredStatusMeta, usageTitle, type Tone,
 } from "../utils/format";
 import { EventActions } from "./ArtifactModal";
+import { AntigravityLogo, CodexLogo } from "./BrandLogos";
 import { EventDetail } from "./EventDetail";
 import { SessionButton } from "./Feedback";
 import { FileDiffWorkbench } from "./FileDiffWorkbench";
@@ -24,6 +25,66 @@ import { deriveEventTitle } from "./timelineTitles";
 
 export type { LiveRun } from "../types";
 export { collectActiveRuns } from "./timelineEntries";
+
+export interface WorkerAvatarProps {
+  seed: string;
+  index?: number;
+  status: "running" | "done" | "issue";
+  size?: "sm" | "md";
+}
+
+const workerColors = ["#0ea5e9", "#f97316", "#8b5cf6", "#10b981", "#ec4899", "#f59e0b"];
+
+function seedHash(seed: string): number {
+  let hash = 0;
+  for (let i = 0; i < seed.length; i++) hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
+  return hash;
+}
+
+export function WorkerAvatar({ seed, index, status, size = "md" }: WorkerAvatarProps): JSX.Element {
+  const count = workerColors.length;
+  const accent = workerColors[(((index ?? seedHash(seed)) % count) + count) % count];
+  const flying = status === "running" && !reducedMotion();
+  const small = size === "sm";
+  return <span aria-hidden="true" className={cn(
+    "relative inline-grid shrink-0 place-items-center border",
+    small ? "size-5 rounded-md" : "size-7 rounded-lg",
+  )} style={{
+    background: `color-mix(in srgb, ${accent} 16%, var(--surface))`,
+    borderColor: `color-mix(in srgb, ${accent} 34%, var(--border))`,
+  }}>
+    <svg aria-hidden="true" viewBox="0 0 24 24" className={small ? "size-3.5" : "size-5"}
+      fill="#29243b" stroke="#29243b" strokeWidth="1.4" strokeLinecap="round">
+      <g>
+        {flying && <animateTransform attributeName="transform" type="translate"
+          values="0 0;0 -1;0 0" dur="1.4s" repeatCount="indefinite" />}
+        <g fill="#f0fcff" fillOpacity=".9" stroke={accent}>
+          {[-1, 1].map(side => (
+            <g key={side} transform={`translate(12 14) scale(${side} 1)`}>
+              <path d="M4 2C15 4 12-12 5-5L2 0Z">
+                {flying && <animateTransform attributeName="transform" type="rotate"
+                  values="-8 3 0;16 3 0;-8 3 0" dur=".32s" repeatCount="indefinite" />}
+              </path>
+            </g>
+          ))}
+        </g>
+        <path d="M9 8Q9 5 6 4M15 8Q15 5 18 4" fill="none" />
+        <circle cx="6" cy="4" r=".8" /><circle cx="18" cy="4" r=".8" />
+        <rect x="6" y="7" width="12" height="15" rx="6" fill={accent} />
+        <path d="M6.5 14Q12 16 17.5 14M7.5 18Q12 20 16.5 18" fill="none" strokeWidth="2" />
+        <rect x="5" y="6" width="14" height="9" rx="4.5" fill="#ffda68" />
+        <circle cx="8.5" cy="10.5" r="1.2" stroke="none" />
+        <circle cx="15.5" cy="10.5" r="1.2" stroke="none" />
+        <path d="M11 12Q12 13 13 12" fill="none" strokeWidth="1.1" />
+      </g>
+    </svg>
+    <span className={cn(
+      "absolute bottom-0 right-0 rounded-full ring-1 ring-[var(--surface)]",
+      small ? "size-1.5" : "size-2",
+      status === "running" ? "bg-[var(--blue)]" : status === "done" ? "bg-[var(--green)]" : "bg-[var(--amber)]",
+    )} />
+  </span>;
+}
 
 /** 柔和脉冲状态指示点，尊重系统的减少动效偏好 */
 export function PulsingDot({ tone = "blue" }: { tone?: "blue" | "green" }): JSX.Element {
@@ -59,7 +120,7 @@ export function LiveElapsed({ startedEpoch, elapsedSec, className }: {
 }
 
 /** 将旧版超长 codex-pair 托管分支名简写为 cp/<tag>/<worker>，新版短分支直接原样展示 */
-function shortBranchName(branch: string): string {
+export function shortBranchName(branch: string): string {
   const legacyDated = /^codex-pair\/\d{8}-\d{6}-([0-9a-fA-F]+)\/(.+)$/.exec(branch);
   if (legacyDated) return `cp/${legacyDated[1]}/${legacyDated[2]}`;
   const legacyManaged = /^codex-pair\/([^/]+)\/(.+)$/.exec(branch);
@@ -72,22 +133,6 @@ function shortBranchName(branch: string): string {
     return `…/${branch.slice(branch.lastIndexOf("/") + 1)}`;
   }
   return branch;
-}
-
-/** 简明分支芯片，悬停或键盘聚焦通过 Base UI Tooltip 展示完整分支路径 */
-function BranchChip({ branch }: { branch: string }): JSX.Element {
-  return (
-    <Tooltip>
-      <TooltipTrigger render={
-        <Badge variant="secondary" shape="chip" tabIndex={0}
-          className={cn("max-w-full cursor-help font-mono text-[11.5px]", focusRing)} />
-      }>
-        <GitBranch aria-hidden="true" className="size-3 shrink-0" />
-        <span className="truncate">{shortBranchName(branch)}</span>
-      </TooltipTrigger>
-      <TooltipContent className="max-w-[min(28rem,var(--available-width))] break-all font-mono text-[11.5px]">{branch}</TooltipContent>
-    </Tooltip>
-  );
 }
 
 export interface WorkerBatchNodeProps {
@@ -114,23 +159,90 @@ function workerSummary(event?: TimelineEvent): string {
   return readableSummary((typeof summary === "string" && summary.trim()) || event?.detail.trim() || event?.last_message_preview);
 }
 
-function WorkerTrigger({ row }: { row: WorkerRowData }): JSX.Element {
+function isResumeTurn({ dispatch, done, liveRun }: WorkerTurn): boolean {
+  return dispatch?.mode === "resume" || done?.mode === "resume" || liveRun?.mode === "resume";
+}
+
+function isReworkTurn(turn: WorkerTurn, prevTurn: WorkerTurn | undefined, index: number): boolean {
+  const { dispatch, done, liveRun } = turn;
+  if (dispatch?.kind === "review_fix" || dispatch?.phase === "codex_fixing" ||
+      done?.phase === "codex_fixing" || liveRun?.phase === "codex_fixing") return true;
+  const previous = prevTurn?.done;
+  return index > 0 && isResumeTurn(turn) && (
+    previous?.structured_status === "blocked" || previous?.interrupted === true ||
+    (previous?.exit_code != null && previous.exit_code !== 0)
+  );
+}
+
+function workerRoundLabel({ rounds, turns }: WorkerRowData): string {
+  const min = rounds[0];
+  const max = rounds[rounds.length - 1];
+  const roundRange = rounds.length ? `第 ${min === max ? min : `${min}–${max}`} 轮` : "";
+  if (turns.length <= 1) return roundRange;
+  const reworkCount = turns.filter((turn, index) => isReworkTurn(turn, turns[index - 1], index)).length;
+  const baseLabel = roundRange || `共 ${turns.length} 轮`;
+  return reworkCount ? `${baseLabel} · 返工 ${reworkCount} 次` : `${baseLabel} · 补充 ${turns.length - 1} 次`;
+}
+
+function turnPurpose(turn: WorkerTurn, prevTurn: WorkerTurn | undefined, index: number): string {
+  const { dispatch, done, liveRun } = turn;
+  if (dispatch?.kind === "consult" || dispatch?.phase === "consulting" || done?.mode === "consult" ||
+      done?.phase === "consulting" || liveRun?.phase === "consulting") return "方案共议";
+  if (dispatch?.kind === "cross_review" || dispatch?.phase === "cross_reviewing" || done?.mode === "review" ||
+      done?.phase === "cross_reviewing" || liveRun?.phase === "cross_reviewing") return "反向审查";
+  if (isReworkTurn(turn, prevTurn, index)) return "返工修复";
+  return index > 0 || isResumeTurn(turn) ? "补充指令" : "首次开发";
+}
+
+function turnResult({ isRunning, done }: WorkerTurn): string {
+  if (isRunning) return "运行中";
+  if (done?.interrupted) return "已中止";
+  if (done?.exit_code != null && done.exit_code !== 0) return "运行失败";
+  const status = done?.structured_status?.trim();
+  if (status) return structuredStatusMeta(status).label;
+  return done ? "已完成" : "已派发";
+}
+
+function avatarStatus({ isRunning, worker, latestDone }: WorkerRowData): WorkerAvatarProps["status"] {
+  if (isRunning) return "running";
+  if (worker.status === "merged" || worker.status === "removed") return "done";
+  const status = worker.structured_status?.trim() || latestDone?.structured_status?.trim();
+  if (worker.status === "failed" || worker.status === "interrupted" || worker.status === "blocked" ||
+      worker.status === "clarifying" || latestDone?.interrupted ||
+      (latestDone?.exit_code != null && latestDone.exit_code !== 0) || (status && status !== "completed")) return "issue";
+  return "done";
+}
+
+function WorkerTrigger({ row, index }: { row: WorkerRowData; index: number }): JSX.Element {
   const { worker, isRunning, liveRun } = row;
   const status = workerStatus(row);
+  const branch = (worker.worktree_branch || worker.branch)?.trim() || undefined;
+  const shortBranch = branch ? shortBranchName(branch) : undefined;
+  const tokenDetails = row.tokenUsage && usageTitle(row.tokenUsage);
+  const roundLabel = workerRoundLabel(row);
   const summary = !isRunning && workerSummary(row.latestTurn?.done ?? row.latestDone);
   return <CollapsibleTrigger type="button" className={cn(
-    "group/worker flex w-full flex-col items-stretch gap-2 rounded-none px-3.5 py-3 text-left hover:bg-accent",
+    "group/worker flex w-full flex-col items-stretch gap-2 rounded-none px-3.5 py-3 text-left",
+    isRunning ? "bg-[color-mix(in_srgb,var(--blue)_5.5%,var(--surface))]"
+      : "bg-card hover:bg-[color-mix(in_srgb,var(--accent)_55%,var(--card))]",
     focusRing, "focus-visible:ring-inset focus-visible:ring-offset-0",
   )}>
     <span className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
       <span className="flex min-w-0 flex-1 basis-52 flex-wrap items-center gap-1.5">
-        {isRunning && <PulsingDot tone="blue" />}
-        <strong className="truncate text-[13.5px] font-semibold text-foreground">{row.workerLabel ?? row.workerId}</strong>
-        {row.workerLabel && <Badge variant="secondary" shape="chip" className="font-mono text-[11.5px]">
-          <span className="truncate">{row.workerId}</span>
-        </Badge>}
-        {row.rounds.length > 0 && <Badge variant="secondary" shape="chip" className="whitespace-normal tabular-nums">
-          第 {row.rounds.join(", ")} 轮
+        <WorkerAvatar seed={row.workerId} index={index} status={avatarStatus(row)} />
+        <strong className="truncate text-[14px] font-semibold text-foreground">{row.workerLabel ?? row.workerId}</strong>
+        {branch && shortBranch && (Boolean(row.workerLabel) || shortBranch !== row.workerId) ? (
+          <Badge variant="secondary" shape="chip" className="max-w-full font-mono text-[11.5px]" title={branch}>
+            <GitBranch aria-hidden="true" className="size-3 shrink-0" />
+            <span className="truncate">{shortBranch}</span>
+          </Badge>
+        ) : !branch && row.workerLabel && (
+          <Badge variant="secondary" shape="chip" className="font-mono text-[11.5px]">
+            <span className="truncate">{row.workerId}</span>
+          </Badge>
+        )}
+        {roundLabel && <Badge variant="secondary" shape="chip" className="whitespace-normal tabular-nums">
+          {roundLabel}
         </Badge>}
         <Badge tone={status.tone}><span className="truncate">{status.label}</span></Badge>
         {Boolean(worker.dirty) && !isRunning && worker.status !== "merged" && worker.status !== "removed" &&
@@ -144,7 +256,7 @@ function WorkerTrigger({ row }: { row: WorkerRowData }): JSX.Element {
             <Clock3 className="size-3.5" strokeWidth={1.75} aria-hidden="true" />{fmtDuration(row.durationSec)}
           </span>
         )}
-        {row.tokens != null && <span className="inline-flex items-center gap-1">
+        {row.tokens != null && <span className="inline-flex items-center gap-1" title={tokenDetails || undefined}>
           <Coins className="size-3.5" strokeWidth={1.75} aria-hidden="true" />{fmtTokens(row.tokens)} tok
         </span>}
         {(row.fileCount > 0 || row.added != null) && <span className="inline-flex items-center gap-1">
@@ -155,19 +267,27 @@ function WorkerTrigger({ row }: { row: WorkerRowData }): JSX.Element {
       </span>
     </span>
     {isRunning ? (
-      <span className="flex items-start gap-2 rounded-md bg-[color-mix(in_srgb,var(--blue)_6%,var(--surface))] px-2.5 py-1.5 text-xs leading-relaxed text-foreground">
+      <span className="flex items-start gap-2 rounded-md border border-[color:color-mix(in_srgb,var(--blue)_18%,var(--border))] bg-[color-mix(in_srgb,var(--blue)_6%,var(--surface))] px-2.5 py-1.5 text-[13px] leading-[1.58] text-foreground">
         <Loader2 className="mt-0.5 size-3.5 shrink-0 animate-spin text-[var(--blue)] motion-reduce:animate-none" strokeWidth={1.75} aria-hidden="true" />
         <span className="min-w-0 break-words">{liveRun?.last_action?.trim() || "正在独立工作区执行任务…"}</span>
       </span>
-    ) : summary && <span className="line-clamp-2 text-left text-xs leading-relaxed text-muted-foreground">{summary}</span>}
+    ) : summary && <span className="line-clamp-2 text-left text-[13px] leading-[1.58] text-muted-foreground">{summary}</span>}
   </CollapsibleTrigger>;
 }
 
-function TurnDetail({ event, label }: { event?: TimelineEvent; label: string }): JSX.Element | null {
+function TurnDetail({ event, role }: { event?: TimelineEvent; role: "dispatch" | "done" }): JSX.Element | null {
   if (!event?.detail.trim()) return null;
+  const dispatch = role === "dispatch";
+  const Logo = dispatch ? AntigravityLogo : CodexLogo;
   return <div className="mt-2.5 first:mt-0">
     <div className="flex flex-wrap items-center justify-between gap-1 text-xs text-muted-foreground">
-      <strong className="font-medium">{label}</strong>
+      <span className="inline-flex items-center gap-1.5" data-tone={dispatch ? "blue" : "green"}>
+        <span className="inline-grid size-4 shrink-0 place-items-center rounded-full bg-[var(--tint)] text-[var(--accent-text)] [&_svg]:size-2.5" aria-hidden="true">
+          <Logo />
+        </span>
+        <strong className="font-semibold text-[var(--accent-text)]">{dispatch ? "Antigravity" : "Codex"}</strong>
+        <span className="text-muted-foreground">· {dispatch ? "派工单" : "汇报"}</span>
+      </span>
       <time dateTime={event.timestamp} title={event.timestamp}>{fmtShortTime(event.timestamp)}</time>
     </div>
     <EventDetail text={event.detail} />
@@ -185,23 +305,20 @@ function TurnActions({ turn, task, revision }: WorkerContext & { turn: WorkerTur
     actor={<span className="row" data-tone={tone}><Icon strokeWidth={1.75} />{name}</span>} />;
 }
 
-function WorkerRow({ row, task, revision }: WorkerContext & { row: WorkerRowData }): JSX.Element {
+function WorkerRow({ row, index, task, revision }: WorkerContext & { row: WorkerRowData; index: number }): JSX.Element {
   const [showDiff, setShowDiff] = useState(false);
   const { worker, liveRun, latestTurn } = row;
-  const branch = worker.worktree_branch || worker.branch;
   const mode = liveRun?.mode || latestTurn?.done?.mode || latestTurn?.dispatch?.mode;
   const model = liveRun?.model || latestTurn?.done?.model || latestTurn?.dispatch?.model;
   const effort = liveRun?.effort || latestTurn?.done?.effort || latestTurn?.dispatch?.effort;
   const modelLabel = [model, effort].filter(Boolean).join(" · ");
   const sessionId = liveRun?.session_id || latestTurn?.done?.session_id || latestTurn?.dispatch?.session_id || worker.session_id;
   const canInspect = Boolean(row.inspectRunId && (row.files.length > 0 || worker.diff_stat.trim()));
-  const tokenDetails = row.tokenUsage && usageTitle(row.tokenUsage);
 
   return <Collapsible className="min-w-0 border-0">
-    <WorkerTrigger row={row} />
+    <WorkerTrigger row={row} index={index} />
     <CollapsibleContent className="border-t border-[var(--rule)] bg-[color-mix(in_srgb,var(--canvas)_45%,var(--surface))] px-3.5 py-3">
       <div className="mb-3 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground empty:hidden">
-        {branch && <BranchChip branch={branch} />}
         {mode && <Badge variant="outline" shape="chip" className="tracking-wide">{mode.toUpperCase()}</Badge>}
         {modelLabel && <span className="inline-flex min-w-0 items-center gap-1">
           <Cpu className="size-3.5" strokeWidth={1.75} aria-hidden="true" />{modelLabel}
@@ -211,33 +328,25 @@ function WorkerRow({ row, task, revision }: WorkerContext & { row: WorkerRowData
             <GitCommitHorizontal className="size-3.5" strokeWidth={1.75} aria-hidden="true" />{worker.commits_ahead} 提交
           </span>
         )}
-        {tokenDetails && <Tooltip>
-          <TooltipTrigger render={<span tabIndex={0} className={cn(
-            "inline-flex cursor-help items-center gap-1 rounded-sm underline decoration-dotted underline-offset-2", focusRing,
-          )} />}>
-            <Coins className="size-3.5" strokeWidth={1.75} aria-hidden="true" />Token 明细
-          </TooltipTrigger>
-          <TooltipContent className="whitespace-pre-line tabular-nums">{tokenDetails}</TooltipContent>
-        </Tooltip>}
         {sessionId && <SessionButton id={sessionId} />}
         {canInspect && <Button variant={showDiff ? "secondary" : "outline"} size="xs" aria-expanded={showDiff}
           className="ml-auto" onClick={() => setShowDiff(v => !v)}>
-          <FileCode2 className="size-3.5" strokeWidth={1.75} aria-hidden="true" />{showDiff ? "收起变更" : "页内查看变更"}
+          <FileCode2 className="size-3.5" strokeWidth={1.75} aria-hidden="true" />{showDiff ? "收起变更" : "查看变更"}
         </Button>}
       </div>
       {!row.turns.some(turn => turn.dispatch || turn.done) && (
         <p className="text-xs text-muted-foreground">暂无派工单或汇报记录</p>
       )}
-      {row.turns.map(turn => (
+      {row.turns.map((turn, index) => (
         <div key={turn.runId || turn.dispatch?.event_id || turn.done?.event_id || row.key} className="mt-3 empty:hidden">
           {row.turns.length > 1 && (
             <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
-              {turn.roundNum != null ? `第 ${turn.roundNum} 轮` : "轮次未记录"}
+              {turn.roundNum != null ? `第 ${turn.roundNum} 轮` : `第 ${index + 1} 次执行`} · {turnPurpose(turn, row.turns[index - 1], index)} · {turnResult(turn)}
               <span className="h-px flex-1 bg-[var(--rule)]" />
             </div>
           )}
-          <TurnDetail event={turn.dispatch} label="Antigravity · 派工单" />
-          <TurnDetail event={turn.done} label="Codex · 汇报" />
+          <TurnDetail event={turn.dispatch} role="dispatch" />
+          <TurnDetail event={turn.done} role="done" />
           <TurnActions turn={turn} task={task} revision={revision} />
         </div>
       ))}
@@ -256,7 +365,12 @@ function WorkerRow({ row, task, revision }: WorkerContext & { row: WorkerRowData
 
 function BatchStatus({ batch }: { batch: WorkerBatchEntry }): JSX.Element {
   const count = batch.workers.length;
-  if (batch.isRunning) return <Badge tone="blue" className="gap-1.5">运行中 {batch.runningCount}/{count}</Badge>;
+  if (batch.isRunning) return (
+    <Badge tone="blue" className="gap-1.5">
+      <Loader2 className="size-3 shrink-0 animate-spin motion-reduce:animate-none" strokeWidth={2} aria-hidden="true" />
+      运行中 {batch.runningCount}/{count}
+    </Badge>
+  );
   if (batch.mergedCount === count) return <Badge tone="green">{batch.mergedCount}/{count} · 已合并</Badge>;
   return <>
     <Badge tone={batch.blockedCount > 0 ? "amber" : "green"}>已完成 {batch.completedCount}/{count}</Badge>
@@ -268,7 +382,7 @@ function BatchStatus({ batch }: { batch: WorkerBatchEntry }): JSX.Element {
 function BatchProgress({ batch }: { batch: WorkerBatchEntry }): JSX.Element {
   const count = batch.workers.length;
   return <>
-    <Progress value={batch.completedCount} max={count} aria-label={`并行施工进度：已完成 ${batch.completedCount}/${count}`}
+    <Progress value={batch.completedCount} max={count} aria-label={`多路协同开发进度：已完成 ${batch.completedCount}/${count}`}
       trackClassName="h-1.5 bg-[color-mix(in_srgb,var(--blue)_12%,var(--muted))]" />
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs tabular-nums text-muted-foreground">
       <span>已完成 {batch.completedCount}/{count}</span>
@@ -294,29 +408,20 @@ function BatchProgress({ batch }: { batch: WorkerBatchEntry }): JSX.Element {
   </>;
 }
 
-export function WorkerBatchNode({ batch, task, revision, onOpenLog }: WorkerBatchNodeProps): JSX.Element {
+export function WorkerBatchNode({ batch, task, revision }: WorkerBatchNodeProps): JSX.Element {
   return <Card role="region" aria-label={batch.title} className={cn(
-    "overflow-hidden shadow-[var(--shadow)]",
-    batch.isRunning
-      ? "border-[color:color-mix(in_srgb,var(--blue)_42%,var(--border))] bg-[color-mix(in_srgb,var(--blue)_3.5%,var(--surface))]"
-      : "border-border bg-card",
+    "overflow-hidden bg-card shadow-[var(--shadow)]",
+    batch.isRunning ? "border-[color:color-mix(in_srgb,var(--blue)_42%,var(--border))]" : "border-border",
   )}>
     <CardHeader className="gap-2.5 px-3.5 py-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-          {batch.isRunning && <PulsingDot tone="blue" />}
           <h3 className="m-0 text-[14px] font-semibold leading-snug text-foreground">{batch.title}</h3>
           <BatchStatus batch={batch} />
         </div>
         {batch.isRunning ? (
-          <div className="flex flex-wrap items-center gap-2 empty:hidden">
-            {batch.earliestRunningEpoch != null && <LiveElapsed startedEpoch={batch.earliestRunningEpoch}
-              className="rounded-md bg-[color-mix(in_srgb,var(--blue)_9%,var(--surface))] px-2 py-0.5 text-xs text-foreground" />}
-            {onOpenLog && <Button variant="outline" size="xs" onClick={onOpenLog}
-              className="border-[color:color-mix(in_srgb,var(--blue)_30%,var(--border))] hover:border-[var(--blue)]">
-              <Terminal className="size-3.5 text-[var(--blue)]" strokeWidth={1.75} aria-hidden="true" />实时日志
-            </Button>}
-          </div>
+          batch.earliestRunningEpoch != null && <LiveElapsed startedEpoch={batch.earliestRunningEpoch}
+            className="rounded-md bg-[color-mix(in_srgb,var(--blue)_9%,var(--surface))] px-2 py-0.5 text-xs text-foreground" />
         ) : batch.timestamp && (
           <time dateTime={batch.timestamp} title={batch.timestamp} className="shrink-0 text-xs tabular-nums text-muted-foreground">
             {fmtShortTime(batch.timestamp)}
@@ -326,7 +431,7 @@ export function WorkerBatchNode({ batch, task, revision, onOpenLog }: WorkerBatc
       <BatchProgress batch={batch} />
     </CardHeader>
     <div className="divide-y divide-[var(--rule)] border-t border-[var(--rule)]">
-      {batch.workers.map(row => <WorkerRow key={row.key} row={row} task={task} revision={revision} />)}
+      {batch.workers.map((row, index) => <WorkerRow key={row.key} row={row} index={index} task={task} revision={revision} />)}
     </div>
   </Card>;
 }
