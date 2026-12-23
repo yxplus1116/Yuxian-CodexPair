@@ -1210,6 +1210,35 @@ def _task_card(task: dict[str, Any]) -> dict[str, Any]:
     events = task.get("events") or []
     dispatch_count = sum(1 for e in events if e.get("kind") in ("codex_done", "dispatch"))
     codex_runs = [e for e in events if e.get("kind") == "codex_done"]
+    latest_done_by_wid = {e["worker_id"]: e for e in codex_runs if e.get("worker_id")}
+    sources = {}
+    for worker in task["workers"]:
+        wid = worker.get("worker_id")
+        if wid:
+            source = worker if worker.get("file_changes") or worker.get("changed_files") else latest_done_by_wid.get(wid)
+            sources.setdefault(wid, source)
+    for wid, event in latest_done_by_wid.items():
+        sources.setdefault(wid, event)
+
+    paths = []
+    changes_by_path = {}
+    parent_paths = set()
+    for source in (task, *sources.values()):
+        if not source:
+            continue
+        paths.extend(source.get("changed_files") or [])
+        for change in source.get("file_changes") or []:
+            if not isinstance(change, dict) or not change.get("path"):
+                continue
+            path = change["path"]
+            paths.append(path)
+            if path not in parent_paths:
+                changes_by_path[path] = change
+            if source is task:
+                parent_paths.add(path)
+    card_paths = list(dict.fromkeys(paths))
+    card_changes = list(changes_by_path.values())
+
     # Older bridges only used resume to mark a review fix and did not record phase.
     fix_rounds = sum(
         1 for e in codex_runs if e.get("mode") == "resume" and e.get("phase") in (None, "", "codex_fixing")
@@ -1241,8 +1270,8 @@ def _task_card(task: dict[str, Any]) -> dict[str, Any]:
         "total_billable_tokens": task["total_billable_tokens"],
         "total_tokens": task["total_tokens"],
         "git_branch": task.get("git_branch"),
-        "changed_files": (task.get("changed_files") or [])[:25],
-        "file_changes": task["file_changes"][:25],
+        "changed_files": card_paths[:25],
+        "file_changes": card_changes[:25],
         "summary": task.get("summary") or "",
         "worker_count": len(task["workers"]),
         "workers": [{k: w[k] for k in ("worker_id", "worker_label", "run_id", "session_id", "status", "branch",
@@ -1256,6 +1285,44 @@ def _task_card(task: dict[str, Any]) -> dict[str, Any]:
         "wall_duration_sec": task["wall_duration_sec"],
         "total_codex_sec": task["total_codex_sec"],
     }
+
+
+def _overlay_live_workers(view: dict[str, Any], live: dict[str, Any]) -> None:
+    """Only live runs warrant Git reads. Archived worker status can outlast a process."""
+    runs = {}
+    for run in [*(live.get("active_runs") or []), live]:
+        if (run.get("running") and run.get("worker_id")
+                and (not run.get("task_id") or run["task_id"] == view.get("task_id"))):
+            runs.setdefault(run["worker_id"], run)
+    if not runs:
+        return
+
+    if __package__:
+        from . import worktree_mgr
+    else:
+        import worktree_mgr
+
+    workers = [dict(w) for w in view.get("workers") or []]
+    for wid, run in runs.items():
+        worker = next((w for w in workers if w.get("worker_id") == wid), None)
+        wt_path = (worker or {}).get("worktree_path") or run.get("worktree_path")
+        base_commit = (worker or {}).get("base_commit") or run.get("base_commit")
+        if not wt_path or not base_commit:
+            continue
+        try:
+            snap = worktree_mgr.diff_worktree(Path(wt_path), base_commit)
+        except (OSError, RuntimeError, ValueError, TypeError):
+            continue
+        if worker is None:
+            worker = {k: run[k] for k in ("worker_id", "worker_label", "run_id", "session_id",
+                                          "worktree_path", "worktree_branch", "base_commit", "base_ref") if k in run}
+            workers.append(worker)
+        worker.update({k: snap[k] for k in ("changed_files", "file_changes", "diff_stat", "dirty",
+                                            "commits_ahead", "head")})
+        worker["status"] = "running"
+        if run.get("run_id"):
+            worker["run_id"] = run["run_id"]
+    view["workers"] = workers
 
 
 def build_dashboard_state(filter_workspace_key: str | None = None) -> dict[str, Any]:
@@ -1334,6 +1401,7 @@ def build_dashboard_state(filter_workspace_key: str | None = None) -> dict[str, 
     active_task_view = None
     if active_view:
         active_task_view = dict(active_view)
+        _overlay_live_workers(active_task_view, live)
         if (active_wkey and live.get("running") and not live.get("worker_id")
                 and (not live.get("task_id") or live["task_id"] == active_view.get("task_id"))):
             try:

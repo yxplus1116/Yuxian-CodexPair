@@ -620,7 +620,7 @@ def _handoff(
         "consulting": "Codex 反馈共议意见",
         "cross_reviewing": "Codex 反馈审查意见",
         "codex_fixing": "Codex 完成返工修复",
-    }.get(phase, f"Codex 完成第 {round_num} 轮施工")
+    }.get(phase, f"Codex 完成第 {round_num} 轮开发")
     if mode == "consult":
         return "planning", title, "Codex 已完成架构咨询，交由 Antigravity 完善方案"
     if mode == "review":
@@ -759,7 +759,7 @@ def _run_codex_process(
         "codex_fixing": ("review_fix", "请 Codex 按审查意见返工"),
         "consulting": ("consult", "邀请 Codex 共议方案"),
         "cross_reviewing": ("cross_review", "邀请 Codex 反向审查"),
-    }.get(phase, ("dispatch", "向 Codex 补充指令" if mode == "resume" else "向 Codex 下达施工任务"))
+    }.get(phase, ("dispatch", "向 Codex 补充指令" if mode == "resume" else "向 Codex 下达开发任务"))
     run_fields = {
         "run_id": run_id, "mode": mode, "phase": phase, "sandbox": sandbox,
         "prompt_file": str(prompt_file), "log_file": str(log_file),

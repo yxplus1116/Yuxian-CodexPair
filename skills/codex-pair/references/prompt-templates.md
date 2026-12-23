@@ -402,6 +402,8 @@ Apply the Active Handoff Guardrail. Identify any remaining gap in the JSON resul
 After explicit approval, use the [managed worktree commands](../SKILL.md#4-prepare-and-dispatch) with `--schema run` and a distinct `--isolated-worker "$worker"` for each `run` or `fork`.
 Optionally add `--worker-label "<职责或方案简称>"` alongside the worker ID. Prefer up to 16 Chinese characters (maximum 32 characters). Isolated `resume` inherits the label automatically.
 Give every candidate the same pinned base, constraints and checks. When forking, use the same baseline `--session`.
+Launch all approved, disjoint lanes without new shared types or signatures simultaneously in one wave from the same pinned `base_ref`.
+If independent typechecking needs new shared types or signatures, first commit and merge a brief (~3-minute) checkpoint containing only type definitions and empty stubs (no business or aggregation logic), then launch all implementation lanes together from that pinned checkpoint.
 Keep the Active Handoff Guardrail and add the UI guardrail for visual changes.
 
 ```markdown
