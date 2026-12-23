@@ -1,9 +1,10 @@
 import { Activity, User, type LucideIcon } from "lucide-react";
+import type { TimelineEvent } from "../types";
 import type { Tone } from "../utils/format";
 import { AntigravityLogo, CodexLogo } from "./BrandLogos";
 
 /** 时间轴和总览共用参与者身份，总览使用短名称为步骤标题留出空间 */
-interface ActorIdentity {
+export interface ActorIdentity {
   name: string;
   shortName: string;
   icon: LucideIcon | typeof AntigravityLogo | typeof CodexLogo;
@@ -17,7 +18,12 @@ const actors: Record<string, ActorIdentity> = {
   system: { name: "系统", shortName: "系统", icon: Activity, tone: "neutral" },
 };
 
-/** 空闲、旧归档和未知来源都使用系统标志 */
-export function timelineActor(actor: string): ActorIdentity {
+export function isDeliveryCompleted(event: Pick<TimelineEvent, "actor" | "kind">): boolean {
+  return event.kind === "completed" && (event.actor === "idle" || event.actor === "antigravity");
+}
+
+/** 旧归档的交付事件可能已切到空闲，其余空闲事件沿用系统标志 */
+export function timelineActor(actor: string, kind?: string): ActorIdentity {
+  if (actor === "idle" && kind === "completed") return actors.antigravity;
   return Object.prototype.hasOwnProperty.call(actors, actor) ? actors[actor] : actors.system;
 }
