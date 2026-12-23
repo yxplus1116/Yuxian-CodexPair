@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle, ArrowDownWideNarrow, ArrowUpNarrowWide, CheckCircle2, Clock3, Coins, Cpu,
   FileCode2, GitBranch, GitCommitHorizontal, Loader2, Terminal,
@@ -6,21 +6,21 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
-import { Separator } from "@/components/ui/separator";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn, focusRing, reducedMotion } from "@/lib/utils";
 import { EventActions } from "./ArtifactModal";
 import { CodexLogo } from "./BrandLogos";
 import { taskFiles } from "./FileListView";
-import { timelineActor } from "./timelineActors";
+import { isDeliveryCompleted, timelineActor } from "./timelineActors";
+import { buildTimelineEntries } from "./timelineEntries";
 import type { LiveStatus, TaskRecord, TimelineEvent } from "../types";
 import {
-  consumedTokens, fmtDuration, fmtShortTime, fmtTokens, formatDurationInText, phases, structuredStatusMeta, usageTitle,
+  consumedTokens, fmtDuration, fmtShortTime, fmtTokens, phases, structuredStatusMeta, usageTitle,
 } from "../utils/format";
 import { TimelineOverviewTrigger } from "./TimelineOverview";
 import { EventDetail } from "./EventDetail";
 import { SessionButton } from "./Feedback";
-import { collectActiveRuns, isLaneRun, LiveElapsed, PulsingDot, WorkerLanes, type LiveRun } from "./WorkerLanes";
+import { LiveElapsed, PulsingDot, WorkerBatchNode, type LiveRun } from "./WorkerLanes";
 
 /** 轮次元数据保持单行高度，只有确实提供计量或退出码时才显示相应字段 */
 function EventMeta({ event }: { event: TimelineEvent }): JSX.Element {
@@ -55,9 +55,9 @@ function EventMeta({ event }: { event: TimelineEvent }): JSX.Element {
   </div>;
 }
 
-/** 正在执行的单轮 Codex 任务卡片，固定置顶于时间轴内容区 */
-function LiveRunCard({ run, task, fileCount, onOpenLog, onOpenFiles }: {
+function LiveRunNode({ run, title, task, fileCount, onOpenLog, onOpenFiles }: {
   run: LiveRun;
+  title: string;
   task?: TaskRecord | null;
   fileCount: number;
   onOpenLog?: () => void;
@@ -68,26 +68,17 @@ function LiveRunCard({ run, task, fileCount, onOpenLog, onOpenFiles }: {
   const effort = run.effort || run.effort_override || task?.effort_override || task?.codex_effort;
   const modelLabel = [model, effort].filter(Boolean).join(" · ");
   const branch = run.worktree_branch || task?.git_branch;
+  const workerLabel = run.worker_label || run.worker_id;
   const actionText = run.last_action?.trim() || "Codex 正在执行当前任务，进度与改动将实时同步…";
 
   return (
-    <Card role="region" aria-label="实时执行"
+    <Card role="region" aria-label={title}
       className="border-[color:color-mix(in_srgb,var(--blue)_42%,var(--border))] bg-[color-mix(in_srgb,var(--blue)_4%,var(--surface))]">
       <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 space-y-0 p-3.5 pb-2.5">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <div className="actor-node shrink-0" data-tone="blue">
-            <CodexLogo />
-          </div>
-          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-            <CardTitle className="m-0 text-[13.5px] font-semibold text-foreground">实时执行</CardTitle>
-            <Badge tone="blue" className="gap-1.5">
-              <PulsingDot tone="blue" />运行中
-            </Badge>
-            {phaseMeta && <Badge tone={phaseMeta.tone}>{phaseMeta.label}</Badge>}
-            {run.round_num != null && (
-              <Badge variant="secondary" shape="chip" className="tabular-nums">第 {run.round_num} 轮</Badge>
-            )}
-          </div>
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          <strong data-tone="blue" className="text-[13px] text-[var(--accent-text)]">Codex</strong>
+          <Badge tone="blue" className="gap-1.5"><PulsingDot tone="blue" />运行中</Badge>
+          {phaseMeta && <Badge tone={phaseMeta.tone}>{phaseMeta.label}</Badge>}
         </div>
         <LiveElapsed key={run.run_id ?? run.worker_id ?? run.started_epoch ?? "live"}
           startedEpoch={run.started_epoch} elapsedSec={run.elapsed_sec}
@@ -95,7 +86,8 @@ function LiveRunCard({ run, task, fileCount, onOpenLog, onOpenFiles }: {
       </CardHeader>
 
       <CardContent className="flex flex-col gap-2.5 px-3.5 pb-3 pt-0">
-        {(run.mode || modelLabel || run.worker_id || branch) && (
+        <CardTitle className="leading-snug">{title}</CardTitle>
+        {(run.mode || modelLabel || workerLabel || branch) && (
           <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
             {run.mode && (
               <Badge variant="secondary" shape="chip" className="tracking-wide">{run.mode.toUpperCase()}</Badge>
@@ -106,9 +98,9 @@ function LiveRunCard({ run, task, fileCount, onOpenLog, onOpenFiles }: {
                 <span className="truncate">{modelLabel}</span>
               </Badge>
             )}
-            {run.worker_id && (
-              <Badge variant="secondary" shape="chip" className="max-w-full font-mono" title={run.worker_id}>
-                <span className="truncate">{run.worker_id}</span>
+            {workerLabel && (
+              <Badge variant="secondary" shape="chip" className="max-w-full font-mono" title={run.worker_id ?? undefined}>
+                <span className="truncate">{workerLabel}</span>
               </Badge>
             )}
             {branch && (
@@ -139,9 +131,7 @@ function LiveRunCard({ run, task, fileCount, onOpenLog, onOpenFiles }: {
             <Button variant="outline" size="xs" onClick={onOpenFiles}>
               <FileCode2 className="size-3.5 text-muted-foreground" strokeWidth={1.75} aria-hidden="true" />
               查看改动文件
-              {fileCount > 0 && (
-                <Badge variant="secondary" className="ml-0.5 px-1.5 py-0 text-[11px] tabular-nums">{fileCount}</Badge>
-              )}
+              <Badge variant="secondary" className="ml-0.5 px-1.5 py-0 text-[11px] tabular-nums">{fileCount}</Badge>
             </Button>
           )}
         </CardFooter>
@@ -192,12 +182,15 @@ interface TimelineProps extends Partial<SortProps> {
   onOpenFiles?: () => void;
 }
 
-/** 正文默认最新在前，总览始终使用原始事件顺序；实时执行与并行工作区统一置顶展示 */
+/** 正文默认最新在前，总览始终使用归档顺序。 */
 export function TimelineList({
-  task, live, revision, hideHeader, showWorkers = false, jump,
+  task, live, revision, hideHeader, jump,
   descending: controlled, onToggleDescending, onOpenLog, onOpenFiles,
 }: TimelineProps): JSX.Element {
   const events = task?.events ?? [];
+  const entries = useMemo(() => buildTimelineEntries(task, live), [task, live]);
+  const entriesRef = useRef(entries);
+  useLayoutEffect(() => { entriesRef.current = entries; }, [entries]);
   const [localDescending, setLocalDescending] = useState(true);
   const descending = controlled ?? localDescending;
   const [highlight, setHighlight] = useState<string>();
@@ -205,96 +198,73 @@ export function TimelineList({
   const prefix = useId();
   useEffect(() => () => window.clearTimeout(timer.current), []);
 
-  /** 待页签内容挂载后定位，跳转不改变当前排序或正文折叠状态 */
-  const jumpTo = useCallback((eventId: string): void => {
-    const target = document.getElementById(prefix + eventId);
+  /** 总览也可能传入批次内的原始事件 ID。轮询只更新映射，不重复触发跳转。 */
+  const jumpTo = useCallback((targetId: string): void => {
+    const resolvedId = entriesRef.current.find(entry => entry.id === targetId || entry.eventIds.includes(targetId))?.id ?? targetId;
+    const target = document.getElementById(prefix + resolvedId);
     if (!target) return;
     target.focus({ preventScroll: true });
     target.scrollIntoView({ behavior: reducedMotion() ? "instant" : "smooth", block: "start" });
     window.clearTimeout(timer.current);
-    setHighlight(eventId);
+    setHighlight(resolvedId);
     timer.current = window.setTimeout(() => setHighlight(undefined), 1400);
   }, [prefix]);
   useLayoutEffect(() => {
     if (jump) jumpTo(jump.id);
   }, [jump, jumpTo]);
 
-  const activeRuns = collectActiveRuns(live, task);
-  const hasWorkerSection = Boolean(
-    showWorkers && task && (
-      (task.workers?.length ?? 0) > 0
-      || activeRuns.some(run => isLaneRun(run, activeRuns, task.workers))
-    ),
-  );
-  const standaloneRuns = hasWorkerSection
-    ? activeRuns.filter(run => !isLaneRun(run, activeRuns, task?.workers))
-    : activeRuns;
-  const hasLiveHeader = standaloneRuns.length > 0 || hasWorkerSection;
-  const fileCount = task ? taskFiles(task).length : 0;
-
-  if (!events.length && !hasLiveHeader) {
+  if (!entries.length) {
     return <div className="empty"><GitCommitHorizontal strokeWidth={1.75} />暂无事件记录</div>;
   }
 
-  const ordered = descending ? [...events].reverse() : events;
+  const ordered = descending ? [...entries].reverse() : entries;
+  const fileCount = task && onOpenFiles ? taskFiles(task).length : 0;
   return <>
-    {!hideHeader && events.length > 0 && <header className="timeline-heading group">
+    {!hideHeader && <header className="timeline-heading group">
       <div className="row">
-        <h3 className="row">任务时间轴<Badge variant="secondary" className="px-1.5 py-0 tabular-nums">{events.length}</Badge></h3>
-        <TimelineOverviewTrigger events={events} onSelectEvent={jumpTo} />
+        <h3 className="row">任务时间轴<Badge variant="secondary" className="px-1.5 py-0 tabular-nums">{entries.length}</Badge></h3>
+        <TimelineOverviewTrigger events={events} entries={entries} onSelectEvent={jumpTo} />
       </div>
-      {events.length >= 2 && <TimelineSort descending={descending}
+      {entries.length >= 2 && <TimelineSort descending={descending}
         onToggleDescending={onToggleDescending ?? (() => setLocalDescending(value => !value))} />}
     </header>}
 
-    {hasLiveHeader && (
-      <div className="flex flex-col gap-3 px-[var(--pad)] pt-3.5 pb-1 max-[520px]:px-3 max-[520px]:pt-3">
-        {standaloneRuns.map((run, index) => (
-          <LiveRunCard key={run.run_id ?? run.worker_id ?? `live-${index}`}
-            run={run} task={task} fileCount={fileCount} onOpenLog={onOpenLog} onOpenFiles={onOpenFiles} />
-        ))}
-        {hasWorkerSection && task && (
-          <WorkerLanes key={JSON.stringify(["workers", task.workspace_key, task.task_id])}
-            task={task} live={live} revision={revision} embedded onOpenLog={onOpenLog} />
-        )}
-      </div>
-    )}
-
-    {hasLiveHeader && events.length > 0 && (
-      <div className="flex items-center gap-2.5 px-[var(--pad)] pt-3 text-xs text-muted-foreground max-[520px]:px-3">
-        <span className="shrink-0 font-medium">历史记录</span>
-        <Separator className="flex-1 bg-[var(--rule)]" />
-        <span className="shrink-0 tabular-nums">共 {events.length} 条</span>
-      </div>
-    )}
-
-    {events.length > 0 && task ? (
-      <ol className="timeline" reversed={descending}>
-        {ordered.map(event => {
-          const { name, icon: Icon, tone } = timelineActor(event.actor);
-          return (
-            <li key={event.event_id} id={prefix + event.event_id} tabIndex={-1}
-              data-highlight={highlight === event.event_id}>
-              <div className="actor-node" data-tone={tone}><Icon strokeWidth={1.75} /></div>
-              <div className="event">
-                <div className="group">
-                  <strong data-tone={tone}>{name}</strong>
-                  <time dateTime={event.timestamp} title={event.timestamp}>{fmtShortTime(event.timestamp)}</time>
-                </div>
-                <h3>{formatDurationInText(event.title)}</h3>
-                <EventMeta event={event} />
-                {event.detail.trim() && <EventDetail text={event.detail} />}
-                <EventActions event={event} task={task} revision={revision}
-                  actor={<span className="row" data-tone={tone}><Icon strokeWidth={1.75} />{name}</span>} />
+    <ol className="timeline" reversed={descending}>
+      {ordered.map(entry => {
+        if (entry.kind !== "event") {
+          return <li key={entry.id} id={prefix + entry.id} tabIndex={-1} data-highlight={highlight === entry.id}>
+            <div className="actor-node" data-tone={entry.kind === "live_run" || entry.isRunning ? "blue" : "green"}>
+              <CodexLogo />
+            </div>
+            <div className="event">
+              {entry.kind === "live_run" ? (
+                <LiveRunNode run={entry.run} title={entry.title} task={task} fileCount={fileCount}
+                  onOpenLog={onOpenLog} onOpenFiles={onOpenFiles} />
+              ) : task && <WorkerBatchNode batch={entry} task={task} revision={revision} onOpenLog={onOpenLog} />}
+            </div>
+          </li>;
+        }
+        const { event, title } = entry;
+        const { name, icon: Icon, tone } = timelineActor(event.actor, event.kind);
+        const delivered = isDeliveryCompleted(event);
+        return <li key={entry.id} id={prefix + entry.id} tabIndex={-1} data-highlight={highlight === entry.id}>
+          <div className="actor-node" data-tone={tone}><Icon strokeWidth={1.75} /></div>
+          <div className="event">
+            <div className="group flex-wrap">
+              <div className="row">
+                <strong data-tone={tone}>{name}</strong>
+                {delivered && <Badge tone="green">已交付</Badge>}
               </div>
-            </li>
-          );
-        })}
-      </ol>
-    ) : hasLiveHeader && activeRuns.length > 0 ? (
-      <p className="px-[var(--pad)] pb-4 pt-2 text-center text-xs text-muted-foreground">
-        本轮执行完成后将自动归档到任务时间轴
-      </p>
-    ) : null}
+              <time dateTime={event.timestamp} title={event.timestamp}>{fmtShortTime(event.timestamp)}</time>
+            </div>
+            <h3>{title}</h3>
+            <EventMeta event={event} />
+            {event.detail.trim() && <EventDetail text={event.detail} />}
+            {task && <EventActions event={{ ...event, title }} task={task} revision={revision}
+              actor={<span className="row" data-tone={tone}><Icon strokeWidth={1.75} />{name}</span>} />}
+          </div>
+        </li>;
+      })}
+    </ol>
   </>;
 }

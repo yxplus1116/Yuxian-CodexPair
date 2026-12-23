@@ -23,7 +23,6 @@ import { taskFiles } from "./FileListView";
 import { FileChangesSection } from "./FileDiffWorkbench";
 import { DepthBadge, PhaseBadge, TaskHeading } from "./TaskHeading";
 import { TimelineList } from "./TimelineList";
-import { WorkerLanes } from "./WorkerLanes";
 
 /** 相同任务号可出现在不同项目中，选择和请求均按复合键区分 */
 function taskId({ workspace_key, task_id }: TaskKey): string {
@@ -346,8 +345,6 @@ function Detail({ target, preview, revision, onBack }: {
               <CodexSpecs rows={task.model_usage} model={task.codex_model}
                 effort={task.codex_effort || task.effort_override} withLogo />
             </div>
-            <Separator className="bg-[var(--rule)]" />
-            <WorkerLanes task={task} revision={revision} />
             <FileChangesSection task={task} files={taskFiles(task)} revision={revision} />
             <TimelineList task={task} revision={revision} />
           </>}
