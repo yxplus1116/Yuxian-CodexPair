@@ -362,9 +362,10 @@ function WorkerGroup({ batch, onJumpToBatch, children }: {
       <span className="avatar"><CodexLogo /></span>
       <h3>Codex 工人组</h3>
       {children}
-      <Badge tone={!running && !merged && batch.blockedCount > 0 ? "amber" : "green"} className="whitespace-normal px-1.5">
+      <Badge tone={!running && !merged && batch.blockedCount > 0 ? "amber" : "green"}
+        className="col-start-4 row-start-1 shrink-0 whitespace-nowrap px-1.5">
         {running && <Loader2 className="spin size-3.5" strokeWidth={2} aria-hidden="true" />}
-        {running ? `${total} 名工人 · ${batch.runningCount} 运行中` : merged ? `${total} 名已合并` : `已完成 ${batch.completedCount}/${total}`}
+        {running ? `${batch.runningCount} 运行中` : `${total} 名工人`}
       </Badge>
     </div>
     <div className="flex min-w-0 flex-col gap-0.5 self-start">
