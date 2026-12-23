@@ -6,10 +6,12 @@ import { focusRing } from "@/lib/utils";
 import type { TimelineEvent } from "../types";
 import { fmtDuration, fmtShortTime, formatDurationInText, type Tone } from "../utils/format";
 import { timelineActor } from "./timelineActors";
+import type { TimelineEntry } from "./timelineEntries";
 
 /** 事件保持归档顺序，选择后由所在视图负责切换页签和定位 */
 interface OverviewProps {
   events: TimelineEvent[];
+  entries?: TimelineEntry[];
   onSelectEvent: (id: string) => void;
 }
 
