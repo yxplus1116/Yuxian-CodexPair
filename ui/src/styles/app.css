@@ -310,7 +310,7 @@ button[aria-pressed] { transition-property: box-shadow, border-color; }
   display: grid;
   container: arena / inline-size;
   grid-template-columns: minmax(0,1fr) clamp(186px, 24%, 300px) minmax(0,1fr);
-  align-items: stretch;
+  align-items: center;
   padding: 10px var(--pad);
   border-top: 1px solid var(--rule);
   border-bottom: 0;
@@ -324,7 +324,7 @@ button[aria-pressed] { transition-property: box-shadow, border-color; }
 }
 @keyframes border-beam { to { --beam-angle: 360deg; } }
 .agent {
-  display: grid; grid-template-rows: auto 1fr; gap: 6px;
+  display: grid; grid-template-rows: auto auto; gap: 6px;
   container: agent / inline-size; min-width: 0;
   padding: 10px 12px; background: var(--surface); border: 1.5px solid var(--border);
   border-radius: 10px; box-shadow: var(--shadow);
@@ -397,21 +397,13 @@ button[aria-pressed] { transition-property: box-shadow, border-color; }
   .agent-heading { grid-template-columns: 26px minmax(0,1fr); }
   .agent-heading > :is(.codex-specs,.spec-model) { grid-row: 3; }
 }
-.worker-group .agent-heading { display: flex; flex-wrap: wrap; }
-.worker-group .avatar { flex: none; }
-.worker-group .codex-specs { flex: 1 1 94px; }
-.worker-group .agent-heading > [data-slot="badge"] { margin-left: auto; }
-@container agent (max-width: 320px) {
-  .worker-group .agent-heading { display: grid; grid-template-columns: auto minmax(0,1fr) auto; }
-  .worker-group .agent-heading h3 { grid-column: 2/-1; }
-  .worker-group .agent-heading > .codex-specs { grid-area: 2/1/3/3; }
-  .worker-group .agent-heading > [data-slot="badge"] { grid-area: 2/3; }
+@container agent (max-width: 230px) {
+  .worker-group .agent-heading > .codex-specs { grid-column: 1/-1; grid-row: 2; }
 }
-@container agent (max-width: 255px) {
+@container agent (max-width: 195px) {
   .worker-group .agent-heading { grid-template-columns: auto minmax(0,1fr); }
   .worker-group .agent-heading h3 { white-space: normal; }
-  .worker-group .agent-heading > .codex-specs { grid-area: auto/1/auto/-1; }
-  .worker-group .agent-heading > [data-slot="badge"] { grid-area: auto/1/auto/-1; margin-left: 0; justify-self: start; }
+  .worker-group .agent-heading > [data-slot="badge"] { grid-area: auto/1/auto/-1; justify-self: start; }
 }
 /* 卡片不能查询自身来调整内边距。紧凑卡片外宽约 306px，横排时每张占可用宽度的 40% */
 @container arena (max-width: 306px) {
@@ -421,7 +413,8 @@ button[aria-pressed] { transition-property: box-shadow, border-color; }
   @container arena (max-width: 815px) {
     .agent { padding: 11px 12px; }
   }
-  .conduit { min-height: 98px; }
+  .agent { min-height: 88px; align-content: center; }
+  .conduit { align-self: stretch; min-height: 98px; }
 }
 .conduit { display: grid; place-items: center; min-width: 0; position: relative; }
 .conduit > svg { width: 100%; height: min(110px, 100%); position: absolute; overflow: visible; pointer-events: none; }
