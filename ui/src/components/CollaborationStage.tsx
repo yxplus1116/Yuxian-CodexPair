@@ -15,7 +15,7 @@ import { CodexSpecs } from "./ModelUsagePanel";
 import { TaskHeading } from "./TaskHeading";
 import { ControlBar, LiveRunControls } from "./ControlBar";
 import { buildTimelineEntries, type WorkerBatchEntry, type WorkerRowData } from "./timelineEntries";
-import { LiveElapsed } from "./WorkerLanes";
+import { LiveElapsed, WorkerAvatar } from "./WorkerLanes";
 
 /** 交接方向与状态共用任务阶段，审批中不传输信号 */
 const signals: Record<Phase, { icon: LucideIcon; label: string }> = {
@@ -368,7 +368,7 @@ function WorkerGroup({ batch, onJumpToBatch, children }: {
       </Badge>
     </div>
     <div className="flex min-w-0 flex-col gap-0.5 self-start">
-      {visibleWorkers.map(({ row, issue }) => {
+      {visibleWorkers.map(({ row, index, issue }) => {
         const { worker, liveRun, isRunning } = row;
         const name = row.workerLabel ?? row.workerId;
         const status = isRunning ? liveRun?.last_action?.trim().split(/[\r\n]/, 1)[0] || "正在独立工作区执行任务…"
@@ -377,6 +377,7 @@ function WorkerGroup({ batch, onJumpToBatch, children }: {
           className={cn(button, "h-8 justify-start text-left", isRunning
             ? "bg-[color-mix(in_srgb,var(--blue)_5.5%,var(--surface))]" : "enabled:hover:bg-accent/50")}
           onClick={jump} disabled={!onJumpToBatch}>
+          <WorkerAvatar seed={row.workerId} index={index} status={isRunning ? "running" : issue ? "issue" : "done"} size="sm" />
           <span className={cn("shrink-0 truncate font-semibold text-foreground", isRunning ? "max-w-[42%]" : "max-w-[56%]")}>
             {name}
           </span>

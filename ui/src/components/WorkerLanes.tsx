@@ -86,17 +86,6 @@ export function WorkerAvatar({ seed, index, status, size = "md" }: WorkerAvatarP
   </span>;
 }
 
-/** 柔和脉冲状态指示点，尊重系统的减少动效偏好 */
-export function PulsingDot({ tone = "blue" }: { tone?: "blue" | "green" }): JSX.Element {
-  const color = tone === "green" ? "bg-[var(--green)]" : "bg-[var(--blue)]";
-  return (
-    <span className="relative inline-flex size-2 shrink-0" aria-hidden="true">
-      <span className={cn("absolute inline-flex h-full w-full rounded-full opacity-60 animate-ping motion-reduce:animate-none", color)} />
-      <span className={cn("relative inline-flex size-2 rounded-full", color)} />
-    </span>
-  );
-}
-
 /** 仅在叶子计时器内每秒刷新，避免触发时间轴与 Diff 工作台重绘 */
 export function LiveElapsed({ startedEpoch, elapsedSec, className }: {
   startedEpoch?: number;
