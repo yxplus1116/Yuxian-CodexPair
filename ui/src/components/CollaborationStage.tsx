@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import {
   AlertCircle, CheckCircle2, CirclePause, Loader2, Timer, type LucideIcon,
 } from "lucide-react";
@@ -9,12 +9,13 @@ import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/h
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn, focusRing } from "@/lib/utils";
 import { AntigravityLogo, CodexLogo } from "./BrandLogos";
-import type { DashboardState, LiveStatus, Phase, TaskKey, TimelineEvent } from "../types";
-import { fmtDuration, phases, readableSummary, type Tone } from "../utils/format";
+import type { DashboardState, LiveStatus, Phase, TaskKey, TaskRecord, TimelineEvent } from "../types";
+import { fmtDuration, phases, readableSummary, structuredStatusMeta, type Tone } from "../utils/format";
 import { CodexSpecs } from "./ModelUsagePanel";
 import { TaskHeading } from "./TaskHeading";
 import { ControlBar, LiveRunControls } from "./ControlBar";
-import { PulsingDot } from "./WorkerLanes";
+import { buildTimelineEntries, type WorkerBatchEntry, type WorkerRowData } from "./timelineEntries";
+import { LiveElapsed } from "./WorkerLanes";
 
 /** 交接方向与状态共用任务阶段，审批中不传输信号 */
 const signals: Record<Phase, { icon: LucideIcon; label: string }> = {
@@ -160,7 +161,7 @@ function badgeTone(phase: Phase, active: boolean, codex: boolean): Tone {
 type StandbyCopy = [title: string, context: string];
 
 /** 编码和返工期间宿主只做验证准备，回传后再执行检查 */
-const verificationPrep: StandbyCopy = ["已下发施工单，准备独立验证", "核对调用关系与边界场景，待回传后执行复验"];
+const verificationPrep: StandbyCopy = ["已下发派工单，准备独立验证", "核对调用关系与边界场景，待回传后执行复验"];
 
 /** 终态缺少归档正文时只提示可查看的记录，不推测执行结果 */
 const standbyCopy: Record<Phase, { antigravity: StandbyCopy; codex: StandbyCopy }> = {
@@ -198,7 +199,7 @@ const standbyCopy: Record<Phase, { antigravity: StandbyCopy; codex: StandbyCopy 
   },
   idle: {
     antigravity: ["架构规划与独立审查已就绪", "在对话中输入 /codex-pair 描述需求，即可启动双代理协作"],
-    codex: ["本机 Codex 引擎已就绪", "等待接收任务施工单，执行期间将实时同步改动文件与进度"],
+    codex: ["本机 Codex 引擎已就绪", "等待接收任务派工单，执行期间将实时同步改动文件与进度"],
   },
   blocked: {
     antigravity: ["协作已暂停，等待处理", "请查看时间轴中的最近记录，确认恢复协作所需的条件"],
@@ -322,8 +323,85 @@ function currentPhase(task: DashboardState["active_task"], live: LiveStatus): Ph
 /** 从实时快照定位到当前任务的历史回放 */
 export interface StageProps {
   state: DashboardState;
+  enrichedTask?: TaskRecord | null;
+  onJumpToBatch?: (batchId: string) => void;
   canSendMessage: boolean;
   onReplay: (task: TaskKey) => void;
+}
+
+function workerIssue({ worker, latestDone, isRunning }: WorkerRowData) {
+  if (isRunning || worker.status === "merged" || worker.status === "removed") return;
+  if (worker.status === "interrupted" || latestDone?.interrupted) return { label: "已中止", tone: "amber" };
+  if (worker.status === "failed" || (latestDone?.exit_code != null && latestDone.exit_code !== 0)) {
+    return { label: "运行失败", tone: "red" };
+  }
+  const status = [worker.structured_status, latestDone?.structured_status, worker.status].find(value =>
+    value && ["blocked", "need_clarification", "proposal_deviation", "need_external_help", "challenge", "clarifying"].includes(value));
+  if (status) return structuredStatusMeta(status === "clarifying" ? "need_clarification" : status);
+}
+
+function WorkerGroup({ batch, onJumpToBatch, children }: {
+  batch: WorkerBatchEntry;
+  onJumpToBatch: StageProps["onJumpToBatch"];
+  children: ReactNode;
+}): JSX.Element {
+  const total = batch.workers.length;
+  const running = batch.runningCount > 0;
+  const merged = batch.mergedCount === total;
+  const sortedWorkers = batch.workers.map((row, index) => {
+    const issue = workerIssue(row);
+    return { row, index, issue, priority: row.isRunning ? 0 : issue ? 1 : 2 };
+  }).sort((a, b) => a.priority - b.priority || a.index - b.index);
+  const visibleWorkers = sortedWorkers.slice(0, 4);
+  const jump = () => onJumpToBatch?.(batch.id);
+  const button = cn("flex w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 text-xs", focusRing,
+    "focus-visible:ring-inset focus-visible:ring-offset-0");
+
+  return <div className="agent worker-group" data-tone="green" data-active={batch.isRunning}>
+    <div className="agent-heading">
+      <span className="avatar"><CodexLogo /></span>
+      <h3>Codex 工人组</h3>
+      {children}
+      <Badge tone={!running && !merged && batch.blockedCount > 0 ? "amber" : "green"} className="whitespace-normal px-1.5">
+        {running && <Loader2 className="spin size-3.5" strokeWidth={2} aria-hidden="true" />}
+        {running ? `${total} 名工人 · ${batch.runningCount} 运行中` : merged ? `${total} 名已合并` : `已完成 ${batch.completedCount}/${total}`}
+      </Badge>
+    </div>
+    <div className="flex min-w-0 flex-col gap-0.5 self-start">
+      {visibleWorkers.map(({ row, issue }) => {
+        const { worker, liveRun, isRunning } = row;
+        const name = row.workerLabel ?? row.workerId;
+        const status = isRunning ? liveRun?.last_action?.trim().split(/[\r\n]/, 1)[0] || "正在独立工作区执行任务…"
+          : issue?.label ?? (worker.status === "removed" ? "已清理" : worker.status === "merged" ? "已合并" : "已完成");
+        return <button key={row.key} type="button" title={`${name} · ${status}`}
+          className={cn(button, "h-8 justify-start text-left", isRunning
+            ? "bg-[color-mix(in_srgb,var(--blue)_5.5%,var(--surface))]" : "enabled:hover:bg-accent/50")}
+          onClick={jump} disabled={!onJumpToBatch}>
+          <span className={cn("shrink-0 truncate font-semibold text-foreground", isRunning ? "max-w-[42%]" : "max-w-[56%]")}>
+            {name}
+          </span>
+          {isRunning ? (
+            <Loader2 className="spin size-3.5 shrink-0 text-[var(--blue)]" strokeWidth={2} aria-hidden="true" />
+          ) : issue ? (
+            <AlertCircle className={cn("size-3.5 shrink-0", issue.tone === "red" ? "text-[var(--red)]" : "text-[var(--amber)]")}
+              strokeWidth={1.75} aria-hidden="true" />
+          ) : worker.status !== "removed" && (
+            <CheckCircle2 className="size-3.5 shrink-0 text-[var(--green)]" strokeWidth={1.75} aria-hidden="true" />
+          )}
+          <span className={cn("min-w-0 truncate", isRunning ? "flex-1 text-foreground/80" : worker.status === "removed" && "text-muted-foreground")}>
+            {status}
+          </span>
+          {isRunning ? <LiveElapsed key={liveRun?.run_id ?? row.workerId} startedEpoch={liveRun?.started_epoch}
+            elapsedSec={liveRun?.elapsed_sec} className="ml-auto shrink-0 text-xs" />
+            : row.durationSec != null && <span className="ml-auto shrink-0 text-xs tabular-nums text-muted-foreground">
+              {fmtDuration(row.durationSec)}
+            </span>}
+        </button>;
+      })}
+      {total > 4 && <button type="button" className={cn(button, "min-h-6 justify-center text-primary enabled:hover:bg-accent/50")}
+        onClick={jump} disabled={!onJumpToBatch}>+{total - 4} 名 Codex 工人 · 查看全部</button>}
+    </div>
+  </div>;
 }
 
 /** 协商和审查只采用最新回传之后的宿主回复，避免沿用上一轮意见 */
@@ -373,8 +451,11 @@ function codexActivity(phase: Phase, live: LiveStatus, last?: TimelineEvent): st
 }
 
 /** 任务头部、交接状态与当前活动共用实时快照 */
-export function CollaborationStage({ state, onReplay, canSendMessage }: StageProps): JSX.Element {
+export function CollaborationStage({ state, onReplay, canSendMessage, enrichedTask, onJumpToBatch }: StageProps): JSX.Element {
   const { active_task: task, live: latest, active_workspace_key: workspace } = state;
+  const entries = useMemo(() => buildTimelineEntries(enrichedTask ?? task, latest), [enrichedTask, task, latest]);
+  const batch = entries.slice().reverse().find((entry): entry is WorkerBatchEntry =>
+    entry.kind === "worker_batch" && entry.workers.length >= 2);
   const runs = latest.active_runs?.filter(run => run.running) ?? [];
   // 最近更新可能来自刚退出的进程。仅在 Codex 持有当前任务时接续同任务的运行
   const live = latest.running || (task && task.active_actor !== "codex") ? latest
@@ -385,6 +466,8 @@ export function CollaborationStage({ state, onReplay, canSendMessage }: StagePro
   const duration = codex.length ? codex.reduce((sum, row) => sum + (row.duration_sec ?? 0), 0) : undefined;
   const last = task?.events.slice().reverse().find(event => event.kind === "codex_done");
   const model = live.model || task?.codex_model || last?.model;
+  const resolvedModel = live.model || runs.find(run => (!task || run.task_id === task.task_id) && run.model)?.model
+    || task?.codex_model || last?.model;
   const effort = live.effort || live.effort_override || task?.effort_override || task?.codex_effort || last?.effort;
   const source = live.effort_source ?? (live.effort_override ? "override" : task?.effort_source);
   const override = source ? source === "override" : Boolean(task?.effort_override);
@@ -399,7 +482,7 @@ export function CollaborationStage({ state, onReplay, canSendMessage }: StagePro
         workspace={state.workspaces.find(item => item.workspace_key === workspace)?.name}>
         {(runs.length > 1 || (!latest.running && runs.length > 0)) &&
           <Badge tone="blue" className="gap-1.5">
-            <PulsingDot tone="blue" />并行运行中 {runs.length}
+            <Loader2 className="spin size-3" strokeWidth={2} aria-hidden="true" />{runs.length} 名工人运行中
           </Badge>}
       </TaskHeading>
       <div className="arena">
@@ -408,12 +491,14 @@ export function CollaborationStage({ state, onReplay, canSendMessage }: StagePro
         </Agent>
         <Conduit phase={phase} live={live} wall={task?.wall_duration_sec} coding={task?.total_codex_sec ?? duration}
           replay={task ? () => onReplay(task) : undefined} />
-        <Agent codex active={Boolean(live.running)} phase={phase} label={codexLabel} description={outcome}>
+        {batch ? <WorkerGroup batch={batch} onJumpToBatch={onJumpToBatch}>
+          <CodexSpecs rows={rows} model={resolvedModel} effort={effort} override={override} />
+        </WorkerGroup> : <Agent codex active={Boolean(live.running)} phase={phase} label={codexLabel} description={outcome}>
           <CodexSpecs rows={rows} model={model} effort={effort} override={override} />
-        </Agent>
+        </Agent>}
       </div>
       {workspace && <LiveRunControls key={JSON.stringify([workspace, task?.task_id])}
-        workspace={workspace} taskId={task?.task_id} live={latest} />}
+        workspace={workspace} taskId={task?.task_id} live={latest} workers={(enrichedTask ?? task)?.workers} />}
       {canSendMessage && task && task.phase === phase && <ControlBar task={task} />}
     </Card>
   );
