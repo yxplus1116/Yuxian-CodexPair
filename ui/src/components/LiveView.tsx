@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   ArrowRight, FileCode2, FileText, GitCommitHorizontal,
   ShieldCheck, Terminal,
@@ -8,16 +8,17 @@ import { Card } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { getTask } from "../mcp";
 import { AntigravityLogo, CodexLogo } from "./BrandLogos";
-import type { DashboardState, LiveStatus, TaskRecord } from "../types";
+import type { DashboardState, LiveStatus, TaskRecord, TimelineEvent } from "../types";
 import { CollaborationStage, type StageProps } from "./CollaborationStage";
 import { CopyButton } from "./Feedback";
 import { taskFiles } from "./FileListView";
 import { FileDiffWorkbench } from "./FileDiffWorkbench";
 import { MarkdownView } from "./MarkdownView";
 import { TerminalLogView } from "./TerminalLogView";
+import { buildTimelineEntries, collectActiveRuns } from "./timelineEntries";
 import { TimelineList, TimelineSort, type TimelineJump } from "./TimelineList";
 import { TimelineOverviewTrigger } from "./TimelineOverview";
-import { collectActiveRuns, PulsingDot } from "./WorkerLanes";
+import { PulsingDot } from "./WorkerLanes";
 
 const examples = [
   "/codex-pair 帮我排查并修复当前项目里的一个 Bug",
@@ -59,6 +60,69 @@ const panels = [
   { id: "log", prefix: "", name: "实时日志", icon: Terminal },
 ] as const;
 
+function isClipped(event: TimelineEvent): boolean {
+  return event.detail.endsWith("\n... (点击查看完整内容)");
+}
+
+/** 保留归档顺序，重叠部分以实时快照为准，末尾追加归档尚未收录的新事件。 */
+function mergeLiveTask(task: TaskRecord, full: TaskRecord): TaskRecord {
+  const pending = new Map(task.events.map(event => [event.event_id, event]));
+  const events = full.events.map(event => {
+    const live = pending.get(event.event_id);
+    if (!live) return event;
+    pending.delete(event.event_id);
+    return {
+      ...event, ...live,
+      detail: isClipped(live) ? event.detail : live.detail,
+      prompt_preview: live.prompt_preview ?? event.prompt_preview,
+      prompt_truncated: live.prompt_truncated ?? event.prompt_truncated,
+      last_message_preview: live.last_message_preview ?? event.last_message_preview,
+      last_message_truncated: live.last_message_truncated ?? event.last_message_truncated,
+      result_preview: live.result_preview ?? event.result_preview,
+      result_truncated: live.result_truncated ?? event.result_truncated,
+    };
+  });
+  events.push(...pending.values());
+  return { ...task, events, workers: task.workers?.length ? task.workers : full.workers };
+}
+
+/** 各页签共用归档，只在任务或事件窗口变化时补齐，避免每次轮询都请求详情。 */
+function useEnrichedLiveTask(task: TaskRecord | null, history: DashboardState["history"]) {
+  const workspaceKey = task?.workspace_key ?? "";
+  const taskId = task?.task_id ?? "";
+  const events = task?.events ?? [];
+  const card = history.find(item => item.workspace_key === workspaceKey && item.task_id === taskId);
+  const eventCount = card?.event_count ?? events.length;
+  const clippedIds = events.filter(isClipped).map(event => event.event_id);
+  const needsFetch = Boolean(workspaceKey && taskId)
+    && (eventCount > events.length || events.length >= 30 || clippedIds.length > 0);
+  const clippedKey = JSON.stringify(clippedIds);
+  const firstId = events[0]?.event_id;
+  const lastId = events[events.length - 1]?.event_id;
+  const [cached, setCached] = useState<TaskRecord>();
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    setFailed(false);
+    if (!needsFetch) {
+      setCached(undefined);
+      return;
+    }
+    let active = true;
+    void getTask({ workspace_key: workspaceKey, task_id: taskId }).then(full => {
+      if (!active) return;
+      if (full.workspace_key === workspaceKey && full.task_id === taskId) setCached(full);
+      else setFailed(true);
+    }).catch(() => { if (active) setFailed(true); });
+    return () => { active = false; };
+  }, [workspaceKey, taskId, needsFetch, task?.updated_at, eventCount, firstId, lastId, clippedKey]);
+
+  const archive = needsFetch && cached?.workspace_key === workspaceKey && cached.task_id === taskId ? cached : undefined;
+  const enrichedTask = useMemo(() => task && archive ? mergeLiveTask(task, archive) : task, [task, archive]);
+  const truncatedHistory = eventCount > (enrichedTask?.events.length ?? 0)
+    || (!card && events.length === 30 && !archive);
+  return { enrichedTask, truncatedHistory, failed };
+}
+
 /** 排序和跳转属于当前任务，切换页签后仍沿用用户选择的顺序 */
 interface LiveTimelineProps {
   task: TaskRecord | null;
@@ -66,36 +130,21 @@ interface LiveTimelineProps {
   revision: number;
   jump?: TimelineJump;
   descending: boolean;
+  truncatedHistory: boolean;
+  failed: boolean;
   onOpenLog: () => void;
   onOpenFiles: () => void;
 }
 
-/** 仅在查看含裁剪正文的实时轴时补齐原文，不用历史详情覆盖更新的实时事件 */
-function LiveTimeline({ task, live, revision, jump, descending, onOpenLog, onOpenFiles }: LiveTimelineProps): JSX.Element {
-  const workspaceKey = task?.workspace_key ?? "";
-  const taskId = task?.task_id ?? "";
-  const events = task?.events ?? [];
-  const [details, setDetails] = useState<Map<string, string>>();
-  const [failed, setFailed] = useState(false);
-  const clipped = events.filter(event => event.detail.endsWith("\n... (点击查看完整内容)"));
-  const ids = task && clipped.length ? JSON.stringify(clipped.map(event => event.event_id)) : undefined;
-  useEffect(() => {
-    if (!ids || !workspaceKey || !taskId) return;
-    let active = true;
-    setFailed(false);
-    void getTask({ workspace_key: workspaceKey, task_id: taskId }).then(full => {
-      if (active) setDetails(new Map(full.events.map(event => [event.event_id, event.detail])));
-    }).catch(() => { if (active) setFailed(true); });
-    return () => { active = false; };
-  }, [workspaceKey, taskId, ids, revision]);
-  const timeline = task && details && clipped.length ? {
-    ...task, events: events.map(event => clipped.includes(event)
-      ? { ...event, detail: details.get(event.event_id) ?? event.detail } : event),
-  } : task;
+function LiveTimeline({
+  task, live, revision, jump, descending, truncatedHistory, failed, onOpenLog, onOpenFiles,
+}: LiveTimelineProps): JSX.Element {
   return <>
-    {events.length === 30 && <p className="archive-hint">显示最近 30 条记录，完整时间轴可在历史回放中查看</p>}
-    {ids && failed && <p className="archive-hint" role="alert">部分正文仅显示摘要，请刷新看板重试</p>}
-    <TimelineList task={timeline} live={live} revision={revision} hideHeader showWorkers
+    {truncatedHistory && <p className="archive-hint">{task?.events.length === 30
+      ? "显示最近 30 条记录，完整时间轴可在历史回放中查看"
+      : "记录尚未补齐，完整时间轴可在历史回放中查看"}</p>}
+    {failed && <p className="archive-hint" role="alert">未能补齐时间轴记录或正文，请重新打开实时视图重试</p>}
+    <TimelineList task={task} live={live} revision={revision} hideHeader
       descending={descending} jump={jump} onOpenLog={onOpenLog} onOpenFiles={onOpenFiles} />
   </>;
 }
@@ -106,12 +155,14 @@ function Inspector({ state, revision }: { state: DashboardState; revision: numbe
   const [descending, setDescending] = useState(true);
   const [jump, setJump] = useState<TimelineJump>();
   const { active_task: task, live, live_prompt_preview: prompt } = state;
-  const events = task?.events ?? [];
+  const { enrichedTask, truncatedHistory, failed } = useEnrichedLiveTask(task, state.history);
+  const entries = useMemo(() => buildTimelineEntries(enrichedTask, live), [enrichedTask, live]);
+  const enrichedEvents = enrichedTask?.events ?? [];
   const files = task ? taskFiles(task) : [];
   const activeRuns = collectActiveRuns(live, task);
   const isRunning = activeRuns.length > 0;
-  const hasTimeline = Boolean(task || isRunning);
-  const counts = { log: null, prompt: null, files: files.length, timeline: events.length };
+  const hasTimeline = entries.length > 0 || Boolean(enrichedTask || isRunning);
+  const counts = { log: null, prompt: null, files: files.length, timeline: entries.length };
   /** 切换到时间轴和定位同批提交，连续选择同一事件也会重新定位 */
   function selectEvent(id: string): void {
     setActive("timeline");
@@ -122,9 +173,9 @@ function Inspector({ state, revision }: { state: DashboardState; revision: numbe
     <Tabs value={active} onValueChange={id => { setJump(undefined); setActive(id); }}
       render={<Card className="inspector" role="region" aria-label="实时详情" />}>
       <div className="inspector-tabs items-center gap-2 overflow-x-auto bg-card px-3 max-[600px]:gap-1 max-[600px]:px-1.5 max-[480px]:gap-0.5 max-[480px]:px-1">
-        {events.length > 0 && (
+        {entries.length > 0 && (
           <div className="shrink-0">
-            <TimelineOverviewTrigger events={events} onSelectEvent={selectEvent} />
+            <TimelineOverviewTrigger events={enrichedEvents} entries={entries} onSelectEvent={selectEvent} />
           </div>
         )}
         <TabsList variant="underline" aria-label="检查内容"
@@ -143,13 +194,14 @@ function Inspector({ state, revision }: { state: DashboardState; revision: numbe
             </TabsTrigger>
           ))}
         </TabsList>
-        {active === "timeline" && events.length >= 2 && (
+        {active === "timeline" && entries.length >= 2 && (
           <TimelineSort descending={descending} onToggleDescending={() => setDescending(value => !value)} />
         )}
       </div>
       <TabsContent value="timeline" className="inspector-pane focus-visible:ring-inset">
         {hasTimeline ? (
-          <LiveTimeline task={task} live={live} revision={revision} jump={jump} descending={descending}
+          <LiveTimeline task={enrichedTask} live={live} revision={revision} jump={jump} descending={descending}
+            truncatedHistory={truncatedHistory} failed={failed}
             onOpenLog={() => setActive("log")} onOpenFiles={() => setActive("files")} />
         ) : (
           <div className="empty"><GitCommitHorizontal strokeWidth={1.75} />暂无事件记录</div>

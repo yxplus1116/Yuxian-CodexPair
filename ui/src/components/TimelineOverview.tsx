@@ -1,42 +1,69 @@
-import { useRef, useState, type KeyboardEvent } from "react";
+import { useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { LayoutList } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
 import { focusRing } from "@/lib/utils";
 import type { TimelineEvent } from "../types";
-import { fmtDuration, fmtShortTime, formatDurationInText, type Tone } from "../utils/format";
-import { timelineActor } from "./timelineActors";
-import type { TimelineEntry } from "./timelineEntries";
+import { fmtDuration, fmtShortTime, type Tone } from "../utils/format";
+import { isDeliveryCompleted, timelineActor } from "./timelineActors";
+import { buildTimelineEntries, type TimelineEntry } from "./timelineEntries";
 
 /** 事件保持归档顺序，选择后由所在视图负责切换页签和定位 */
 interface OverviewProps {
-  events: TimelineEvent[];
+  events?: TimelineEvent[];
   entries?: TimelineEntry[];
   onSelectEvent: (id: string) => void;
 }
 
-/** 结果色仅标记失败或验收，不改变参与者名称的颜色 */
-function stepResult(event: TimelineEvent): Tone | undefined {
-  if (event.kind === "blocked" || (event.exit_code != null && event.exit_code !== 0)) return "red";
-  if (event.kind === "completed") return "green";
+/** 图标标记执行结果，不改变参与者名称的颜色。 */
+function stepResult(entry: TimelineEntry): Tone | undefined {
+  if (entry.kind === "live_run") return "blue";
+  if (entry.kind === "worker_batch") {
+    if (entry.isRunning) return "blue";
+    if (entry.blockedCount > 0) return "red";
+    return entry.mergedCount > 0 ? "green" : undefined;
+  }
+  const { event } = entry;
+  if (event.kind === "blocked" || event.interrupted === true || (event.exit_code != null && event.exit_code !== 0)
+    || (event.kind === "codex_done" && event.structured_status === "blocked")) return "red";
+  if (isDeliveryCompleted(event) || event.kind === "completed") return "green";
+}
+
+function stepDuration(entry: TimelineEntry): string {
+  if (entry.kind === "live_run") {
+    const { run } = entry;
+    return run.elapsed_sec != null ? fmtDuration(run.elapsed_sec) : "进行中";
+  }
+  if (entry.kind === "worker_batch" && entry.isRunning) return `${entry.completedCount}/${entry.workers.length}`;
+  const sec = entry.kind === "event" ? entry.event.duration_sec : entry.maxWorkerDurationSec ?? entry.totalDurationSec;
+  return sec != null ? fmtDuration(sec) : "";
 }
 
 /** 只有浮层挂载时才格式化整组步骤，避免轮询时重复处理隐藏列表。 */
-function OverviewSteps({ events, onSelectEvent, open }: OverviewProps & { open: boolean }): JSX.Element {
+function OverviewSteps({ entries, onSelectEvent, open }: {
+  entries: TimelineEntry[];
+  onSelectEvent: OverviewProps["onSelectEvent"];
+  open: boolean;
+}): JSX.Element {
   return <>
-    {events.map(event => {
-      const title = formatDurationInText(event.title);
-      const { shortName, icon: Icon, tone } = timelineActor(event.actor);
-      const time = fmtShortTime(event.timestamp);
-      const duration = event.duration_sec != null ? ` · ${fmtDuration(event.duration_sec)}` : "";
-      return <li key={event.event_id} data-tone={tone}>
+    {entries.map(entry => {
+      const { title, timestamp } = entry;
+      const { shortName, icon: Icon, tone } = entry.kind === "event"
+        ? timelineActor(entry.event.actor, entry.event.kind) : timelineActor("codex");
+      const running = entry.kind === "live_run" || (entry.kind === "worker_batch" && entry.isRunning);
+      const time = timestamp ? fmtShortTime(timestamp) : "";
+      const label = stepDuration(entry);
+      const duration = time && label ? ` · ${label}` : label;
+      return <li key={entry.id} data-tone={running ? "blue" : tone}>
         <button type="button" className={focusRing} title={title} tabIndex={open ? 0 : -1}
-          onClick={() => onSelectEvent(event.event_id)}>
-          <span className="step-icon" data-tone={stepResult(event)} aria-hidden="true"><Icon strokeWidth={1.75} /></span>
+          onClick={() => onSelectEvent(entry.id)}>
+          <span className="step-icon" data-tone={stepResult(entry)} aria-hidden="true"><Icon strokeWidth={1.75} /></span>
           <span className="step-actor">{shortName}</span>
           <span className="step-title">{title}</span>
           <span className="step-time" title={time + duration}>
-            <time dateTime={event.timestamp}><span>{time.slice(0, -8)}</span>{time.slice(-8)}</time>
+            {time && <time dateTime={timestamp}>
+              {time.length >= 8 ? <><span>{time.slice(0, -8)}</span>{time.slice(-8)}</> : time}
+            </time>}
             {duration && <span className="step-duration">{duration}</span>}
           </span>
         </button>
@@ -46,7 +73,8 @@ function OverviewSteps({ events, onSelectEvent, open }: OverviewProps & { open: 
 }
 
 /** 实时和历史共用同一入口，跨越触发器与浮层间隙时保留短暂的悬停窗口 */
-export function TimelineOverviewTrigger({ events, onSelectEvent }: OverviewProps): JSX.Element {
+export function TimelineOverviewTrigger({ events, entries, onSelectEvent }: OverviewProps): JSX.Element {
+  const resolvedEntries = useMemo(() => entries ?? buildTimelineEntries({ events: events ?? [] }), [entries, events]);
   const list = useRef<HTMLOListElement>(null);
   const [open, setOpen] = useState(false);
   const jumping = useRef(false);
@@ -86,9 +114,9 @@ export function TimelineOverviewTrigger({ events, onSelectEvent }: OverviewProps
     </PopoverTrigger>
     <PopoverContent initialFocus={false} finalFocus={!jumping.current} onKeyDown={navigate}
       className="timeline-overview relative z-auto max-h-[min(420px,var(--available-height))] overflow-hidden p-0">
-      <header className="group"><PopoverTitle>流程总览</PopoverTitle><span className="muted">共 {events.length} 步</span></header>
+      <header className="group"><PopoverTitle>流程总览</PopoverTitle><span className="muted">共 {resolvedEntries.length} 步</span></header>
       <ol ref={list}>
-        <OverviewSteps events={events} open={open} onSelectEvent={id => {
+        <OverviewSteps entries={resolvedEntries} open={open} onSelectEvent={id => {
           jumping.current = true;
           setOpen(false);
           onSelectEvent(id);
