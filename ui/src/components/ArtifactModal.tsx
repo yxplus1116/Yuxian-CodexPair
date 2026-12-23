@@ -13,7 +13,7 @@ import { FileDiffWorkbench } from "./FileDiffWorkbench";
 import { Delta, eventFiles, fileTotals, type ChangedFile } from "./FileListView";
 import { MarkdownView } from "./MarkdownView";
 import { TerminalLogView } from "./TerminalLogView";
-import { deriveEventTitle } from "./timelineTitles";
+import { buildDispatchKindMap, deriveEventTitle } from "./timelineTitles";
 
 /** 同一组定义驱动时间轴按钮和弹窗标签，缺失的材料不提供入口 */
 const tabs = [
@@ -138,10 +138,11 @@ function ArtifactModal({
   task, event, actor, files, revision, available, initial, finalFocus,
 }: ModalProps): JSX.Element {
   const closeButton = useRef<HTMLButtonElement>(null);
+  const dispatchKinds = useMemo(() => buildDispatchKindMap(task.events), [task.events]);
   return <DialogContent initialFocus={closeButton} finalFocus={finalFocus} showCloseButton={false}
     className="max-w-[min(1180px,calc(100vw-24px))] h-[min(86dvh,860px)] w-full p-0 gap-0 overflow-hidden">
     <DialogHeader className="relative shrink-0 pb-2 pl-4 pr-12 pt-3">
-      <DialogTitle className="line-clamp-2">{deriveEventTitle(event)}</DialogTitle>
+      <DialogTitle className="line-clamp-2">{deriveEventTitle(event, dispatchKinds)}</DialogTitle>
       <DialogClose ref={closeButton} aria-label="关闭查看器" title="关闭查看器"
         render={<Button variant="ghost" size="icon-sm" className="absolute right-2 top-2" />}>
         <X strokeWidth={1.75} />

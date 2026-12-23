@@ -176,7 +176,6 @@ interface TimelineProps extends Partial<SortProps> {
   live?: LiveStatus;
   revision: string | number;
   hideHeader?: boolean;
-  showWorkers?: boolean;
   jump?: TimelineJump;
   onOpenLog?: () => void;
   onOpenFiles?: () => void;
