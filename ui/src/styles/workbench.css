@@ -77,14 +77,14 @@
 .modes button .lucide { width: 14px; height: 14px; }
 .diff-layout {
   display: grid; min-width: 0; overflow-x: clip;
-  grid-template-columns: clamp(220px, 26%, 300px) minmax(0, 1fr);
+  grid-template-columns: clamp(268px, 31%, 380px) minmax(0, 1fr);
 }
 .diff-layout .files {
   min-width: 0; max-height: calc(var(--diff-height) + 54px); overflow-y: auto; border-right: 1px solid var(--border);
 }
 .file {
-  width: 100%; padding: 9px 12px; display: grid; grid-template-columns: auto minmax(0,1fr) auto;
-  gap: 9px; text-align: left; border-radius: 0; color: var(--muted-foreground);
+  width: 100%; padding: 8px 10px; display: grid; grid-template-columns: auto minmax(0,1fr) auto;
+  gap: 7px; align-items: center; text-align: left; border-radius: 0; color: var(--muted-foreground);
 }
 .file + .file { border-top: 1px solid var(--rule); }
 .file:hover { background: var(--canvas); }
@@ -94,20 +94,15 @@
 .file-name { display: grid; min-width: 0; color: var(--ink); font-size: 13px; }
 .file[aria-pressed="true"] strong { color: var(--blue); }
 .file-name > * { text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
-.file-source {
-  display: flex; align-items: center; gap: 4px; justify-self: start; max-width: 100%; min-width: 0;
-  margin-top: 3px; padding: 0 5px; border-radius: 5px; font-size: 11px; line-height: 17px;
-  background: var(--muted); color: var(--muted-foreground);
-}
-.file-source > span { overflow: hidden; text-overflow: ellipsis; }
 .delta {
-  display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: end; gap: 3px 6px;
+  display: inline-flex; align-items: center; justify-content: end;
   font: 600 12px/1.5 var(--sans); font-variant-numeric: tabular-nums;
 }
+.delta-counts { display: inline-flex; gap: 6px; white-space: nowrap; }
 .insertions { color: color-mix(in srgb, var(--green) 83%, var(--ink)); }
 .deletions { color: var(--red); }
-.file .delta { max-width: 82px; }
-.diff-bar { display: flex; gap: 2px; flex-basis: 100%; justify-content: end; }
+.file .delta { flex-direction: column; align-items: flex-end; gap: 2px; max-width: none; }
+.file .diff-bar { display: flex; gap: 2px; flex-basis: auto; justify-content: end; }
 .diff-bar i { width: 8px; height: 5px; background: var(--border); border-radius: 1px; }
 .diff-bar [data-part="add"] { background: var(--green); }
 .diff-bar [data-part="del"] { background: var(--red); }
@@ -188,7 +183,7 @@
   .diff-path { flex-basis: 100%; }
 }
 @container (max-width: 759px) {
-  .diff-layout { grid-template-columns: clamp(156px, 32%, 220px) minmax(0, 1fr); }
+  .diff-layout { grid-template-columns: clamp(216px, 36%, 284px) minmax(0, 1fr); }
   .file { min-height: 48px; padding: 7px 9px; gap: 3px 7px; }
   .diff-total { gap: 6px; }
 }
@@ -196,7 +191,7 @@
   .diff-total { flex: 1; }
   .diff-filters { order: 1; flex-basis: 100%; }
   .file { grid-template-columns: auto minmax(0,1fr); align-items: start; }
-  .file > :is(.delta,.muted) { grid-column: 2; max-width: 100%; justify-content: start; }
+  .file > :is(.delta,.muted) { grid-column: 2; max-width: 100%; justify-content: start; align-items: flex-start; }
   .file .diff-bar { display: none; }
   .diff-path strong { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
   .diff-layout { grid-template-columns: minmax(0, 1fr); }

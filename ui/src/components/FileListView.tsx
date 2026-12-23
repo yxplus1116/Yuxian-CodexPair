@@ -170,7 +170,10 @@ export function Delta({ added, deleted, bar = false }: {
   const total = added + deleted;
   const green = !deleted ? 5 : !added ? 0 : Math.max(1, Math.min(4, Math.round(5 * added / total)));
   return <span className="delta">
-    <span className="insertions">+{added}</span><span className="deletions">-{deleted}</span>
+    <span className="delta-counts">
+      <span className="insertions">+{added}</span>
+      <span className="deletions">-{deleted}</span>
+    </span>
     {bar && <span className="diff-bar" aria-hidden="true">
       {[0, 1, 2, 3, 4].map(n => <i key={n} data-part={!total ? "empty" : n < green ? "add" : "del"} />)}
     </span>}
@@ -178,23 +181,17 @@ export function Delta({ added, deleted, bar = false }: {
 }
 
 /** 文件行只切换面板内对比对象，编辑器与复制操作由查看器提供 */
-export function FileListView({ files, selected, onSelect, showSources = false }: {
-  files: ChangedFile[]; showSources?: boolean; selected?: string; onSelect: (path: string) => void;
+export function FileListView({ files, selected, onSelect }: {
+  files: ChangedFile[]; selected?: string; onSelect: (path: string) => void;
 }): JSX.Element {
   return <div className="files" role="group" aria-label="选择改动文件">
-    {files.map(({ status, directory, basename, path, added, deleted, is_binary, sources }) => (
+    {files.map(({ status, directory, basename, path, added, deleted, is_binary }) => (
       <button className="file" key={path} title={path} aria-pressed={path === selected}
         aria-label={`查看差异 ${path}`} onClick={() => onSelect(path)}>
         <GitStatus status={status} />
         <span className="file-name">
           <strong>{basename}</strong>
           {directory && <span className="muted mono">{directory}</span>}
-          {showSources && sources?.length ? (
-            <span className="file-source" title={`来源：${sources.map(source => source.label).join("、")}`}>
-              <span>{primarySource(sources).label}</span>
-              {sources.length > 1 && `+${sources.length - 1}`}
-            </span>
-          ) : null}
         </span>
         {is_binary ? <span className="muted">二进制</span> : <Delta added={added} deleted={deleted} bar />}
       </button>
