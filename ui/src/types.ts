@@ -93,6 +93,7 @@ export type ModelUsage = z.infer<typeof modelUsage>;
 const totals = {
   model_usage: z.array(modelUsage).default([]),
   total_billable_tokens: count.nullish(),
+  total_tokens: count.nullish(),
 };
 
 /** 推理来源独立于 CLI 实际报告的强度，旧记录可缺省 */

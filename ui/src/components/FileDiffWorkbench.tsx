@@ -1,4 +1,4 @@
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown, ClipboardCopy, Columns2, ExternalLink, FileCode2, FolderOpen, LoaderCircle, Rows2, Search, X,
 } from "lucide-react";
@@ -7,6 +7,8 @@ import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { getFileDiff, openFile } from "../mcp";
 import { useReview } from "../ReviewDrafts";
 import { sameTask, type ReviewDraft } from "../utils/review";
@@ -17,7 +19,7 @@ import { CopyButton, Feedback, Notice, copyText } from "./Feedback";
 import { Delta, FileListView, GitStatus, fileKind, fileTotals, type ChangedFile } from "./FileListView";
 
 const sources = { archive: "归档快照", working_tree: "工作区实时", commit: "提交", untracked: "新增文件" };
-const modeButton = "gap-1 px-1.5 text-muted-foreground aria-pressed:bg-card aria-pressed:text-foreground aria-pressed:shadow-sm";
+type DiffMode = "unified" | "split";
 const filters = [
   ["all", "全部"], ["added", "新增"], ["modified", "修改"], ["deleted", "删除"],
 ] as const;
@@ -87,10 +89,17 @@ function DiffHeader({ diff, cwd }: { diff: FileDiff; cwd: string }): JSX.Element
         <span>复制 Diff</span>
       </CopyButton>
       <CopyButton label="路径" text={path} />
-      {safe && <Button variant="ghost" size="icon-sm" title="在编辑器打开" aria-label="在编辑器打开" disabled={opening}
-        onClick={event => void reveal(event.currentTarget)}>
-        {opening ? <LoaderCircle strokeWidth={1.75} className="spin" /> : <ExternalLink strokeWidth={1.75} />}
-      </Button>}
+      {safe && (
+        <Tooltip>
+          <TooltipTrigger render={
+            <Button variant="ghost" size="icon-sm" aria-label="在编辑器打开" disabled={opening}
+              onClick={event => void reveal(event.currentTarget)} />
+          }>
+            {opening ? <LoaderCircle strokeWidth={1.75} className="spin" /> : <ExternalLink strokeWidth={1.75} />}
+          </TooltipTrigger>
+          <TooltipContent>在编辑器打开</TooltipContent>
+        </Tooltip>
+      )}
     </div>
   </header>;
 }
@@ -154,36 +163,25 @@ function editorBase(task: TaskRecord, runId?: string): string {
   return event?.worker_id || event?.worktree_path ? "" : task.cwd;
 }
 
-/** 草稿跳转可临时查看其他轮次；手动选择文件后回到原工作台范围 */
+/** 草稿跳转可临时查看其他轮次；手动选择文件后回到原工作台范围；默认全宽下统一单栏，可手动切换双栏对比 */
 export function FileDiffWorkbench({
   task, files, runId: baseRun, revision, live = false, openBasePath, diffStat,
 }: WorkbenchProps): JSX.Element {
   const { drafts, setDrafts } = useReview();
-  const root = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
-  const [wide, setWide] = useState(false);
   const [selected, setSelected] = useState<string>();
   const [jump, setJump] = useState<DraftJump>();
   const [reload, setReload] = useState(0);
   const [filter, setFilter] = useState<Filter>("all");
   const [query, setQuery] = useState("");
-  const [manualSplit, setManualSplit] = useState<boolean>();
-  const split = manualSplit ?? wide;
+  const [mode, setMode] = useState<DiffMode>("unified");
+  const split = mode === "split";
   // 文件完全移出本轮列表时可能没有新的补丁可读，仍保留原文和编辑入口
   useEffect(() => {
     const missing = drafts.filter(row => sameTask(row, task) && row.run_id === (baseRun ?? "") && !row.stale
       && row.file_path !== jump?.file_path && !files.some(file => file.path === row.file_path));
     if (missing.length) setDrafts(rows => rows.map(row => missing.includes(row) ? { ...row, stale: true } : row));
   }, [drafts, task, files, baseRun, jump, setDrafts]);
-  useLayoutEffect(() => {
-    const pane = root.current;
-    if (!pane) return;
-    const splitWidth = 820;
-    const observer = new ResizeObserver(([entry]) => setWide(entry.contentRect.width >= splitWidth));
-    observer.observe(pane);
-    setWide(pane.clientWidth >= splitWidth);
-    return () => observer.disconnect();
-  }, []);
 
   const needle = query.trim().toLowerCase();
   const counts: Record<Filter, number> = { all: 0, added: 0, modified: 0, deleted: 0 };
@@ -199,7 +197,7 @@ export function FileDiffWorkbench({
   const runId = jump ? jump.run_id || undefined : baseRun;
   const otherScope = jump && (runId !== baseRun || !matches.some(file => file.path === path));
   const totals = fileTotals(files);
-  return <div className="workbench" ref={root}>
+  return <div className="workbench">
     <DraftBar task={task} onJump={({ id, file_path, run_id }) => {
       setFilter("all"); setQuery(""); setSelected(file_path); setJump({ id, file_path, run_id });
     }} />
@@ -221,16 +219,17 @@ export function FileDiffWorkbench({
           </div>
           <FileFilterSelect value={filter} counts={counts} onChange={value => { setJump(undefined); setFilter(value); }} />
         </div>
-        <div className="modes inline-flex gap-0.5 rounded-lg bg-muted p-0.5" role="group" aria-label="差异视图">
-          <Button variant="ghost" size="sm" aria-label="Unified 单栏" title="Unified 单栏" aria-pressed={!split}
-            className={modeButton} onClick={() => setManualSplit(false)}>
-            <Rows2 strokeWidth={1.75} />单栏
-          </Button>
-          <Button variant="ghost" size="sm" aria-label="Split 双栏对比" title="Split 双栏对比" aria-pressed={split}
-            className={modeButton} onClick={() => setManualSplit(true)}>
-            <Columns2 strokeWidth={1.75} />双栏对比
-          </Button>
-        </div>
+        <ToggleGroup<DiffMode> value={[mode]} onValueChange={next => { if (next[0]) setMode(next[0]); }}
+          aria-label="差异视图" className="modes inline-flex flex-nowrap gap-0.5 rounded-lg bg-muted p-0.5">
+          <ToggleGroupItem value="unified" variant="soft" size="sm" aria-label="Unified 单栏"
+            className="h-7 gap-1 px-2 text-xs data-[pressed]:bg-card data-[pressed]:text-primary data-[pressed]:shadow-sm dark:data-[pressed]:bg-accent">
+            <Rows2 strokeWidth={1.75} aria-hidden="true" />单栏
+          </ToggleGroupItem>
+          <ToggleGroupItem value="split" variant="soft" size="sm" aria-label="Split 双栏对比"
+            className="h-7 gap-1 px-2 text-xs data-[pressed]:bg-card data-[pressed]:text-primary data-[pressed]:shadow-sm dark:data-[pressed]:bg-accent">
+            <Columns2 strokeWidth={1.75} aria-hidden="true" />双栏对比
+          </ToggleGroupItem>
+        </ToggleGroup>
       </div>
       {otherScope && <div className="wrap diff-warning">
         正在查看批注来源 · {runId || "任务级差异"}

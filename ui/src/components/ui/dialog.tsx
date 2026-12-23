@@ -20,24 +20,37 @@ export const DialogBackdrop = forwardRef<HTMLDivElement, BaseDialog.Backdrop.Pro
 });
 
 type DialogContentProps = BaseDialog.Popup.Props & {
+  variant?: "modal" | "sheet";
   showCloseButton?: boolean;
   portalContainer?: BaseDialog.Portal.Props["container"];
 };
 
+const modalPopupClasses = [
+  "fixed left-1/2 top-1/2 z-50 flex max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2",
+  "flex-col gap-3 overflow-y-auto overscroll-contain rounded-lg border border-border bg-card p-4 text-[13px] text-card-foreground shadow-lg outline-none",
+  "transition-[opacity,transform] duration-150 ease-out motion-reduce:transition-none",
+  "data-[starting-style]:scale-95 data-[starting-style]:opacity-0 data-[ending-style]:scale-95 data-[ending-style]:opacity-0",
+];
+
+const sheetPopupClasses = [
+  "fixed inset-y-0 right-0 left-auto top-0 z-50 flex h-full w-full max-w-[420px] translate-x-0 translate-y-0",
+  "flex-col gap-0 overflow-hidden rounded-none border-l border-border bg-card p-0 text-[13px] text-card-foreground shadow-xl outline-none",
+  "transition-transform duration-200 ease-out motion-reduce:transition-none",
+  "data-[starting-style]:translate-x-full data-[ending-style]:translate-x-full",
+];
+
 export const DialogContent = forwardRef<HTMLDivElement, DialogContentProps>(function DialogContent(
-  { children, className, showCloseButton = true, portalContainer, ...props }, ref,
+  { children, className, variant = "modal", showCloseButton = true, portalContainer, ...props }, ref,
 ) {
   return <DialogPortal container={portalContainer}>
     <DialogBackdrop />
-    <BaseDialog.Popup ref={ref} data-slot="dialog-content" className={mergeClassName([
-      "fixed left-1/2 top-1/2 z-50 flex max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2",
-      "flex-col gap-3 overflow-y-auto overscroll-contain rounded-lg border border-border bg-card p-4 text-[13px] text-card-foreground shadow-lg outline-none",
-      "transition-[opacity,transform] duration-150 ease-out motion-reduce:transition-none",
-      "data-[starting-style]:scale-95 data-[starting-style]:opacity-0 data-[ending-style]:scale-95 data-[ending-style]:opacity-0",
-    ], className)} {...props}>
+    <BaseDialog.Popup ref={ref} data-slot="dialog-content" data-variant={variant}
+      className={mergeClassName(variant === "sheet" ? sheetPopupClasses : modalPopupClasses, className)} {...props}>
       {children}
       {showCloseButton && <DialogClose aria-label="关闭" className={cn(
-        buttonVariants({ variant: "ghost", size: "icon-sm" }), "absolute right-2 top-2 text-muted-foreground",
+        buttonVariants({ variant: "ghost", size: "icon-sm" }),
+        "absolute text-muted-foreground",
+        variant === "sheet" ? "right-3 top-3" : "right-2 top-2",
       )}>
         <X aria-hidden="true" />
       </DialogClose>}

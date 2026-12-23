@@ -19,12 +19,17 @@ export const TabsTrigger = forwardRef<HTMLButtonElement, BaseTabs.Tab.Props>(fun
   { className, ...props }, ref,
 ) {
   return <BaseTabs.Tab ref={ref} data-slot="tabs-trigger" className={mergeClassName([
-    "inline-flex h-7 items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-xs font-medium",
-    "hover:text-foreground data-[active]:text-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-50",
-    "group-data-[variant=segmented]/tabs:data-[active]:bg-card group-data-[variant=segmented]/tabs:data-[active]:shadow-sm",
-    "group-data-[variant=underline]/tabs:h-8 group-data-[variant=underline]/tabs:rounded-none",
+    "inline-flex h-7 items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-[12.5px] font-medium leading-none",
+    "text-muted-foreground transition-colors motion-reduce:transition-none",
+    "hover:text-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-50",
+    "group-data-[variant=segmented]/tabs:data-[active]:bg-card group-data-[variant=segmented]/tabs:data-[active]:text-primary",
+    "group-data-[variant=segmented]/tabs:data-[active]:font-semibold group-data-[variant=segmented]/tabs:data-[active]:shadow-sm",
+    "group-data-[variant=segmented]/tabs:data-[active]:ring-1 group-data-[variant=segmented]/tabs:data-[active]:ring-[var(--border)]",
+    "dark:group-data-[variant=segmented]/tabs:data-[active]:bg-accent dark:group-data-[variant=segmented]/tabs:data-[active]:ring-[var(--accent-border)]",
+    "group-data-[variant=underline]/tabs:h-9 group-data-[variant=underline]/tabs:rounded-none group-data-[variant=underline]/tabs:px-3 group-data-[variant=underline]/tabs:text-[13px]",
     "group-data-[variant=underline]/tabs:border-b-2 group-data-[variant=underline]/tabs:border-transparent",
-    "group-data-[variant=underline]/tabs:data-[active]:border-primary", focusRing,
+    "group-data-[variant=underline]/tabs:data-[active]:border-primary group-data-[variant=underline]/tabs:data-[active]:text-primary group-data-[variant=underline]/tabs:data-[active]:font-semibold",
+    focusRing,
   ], className)} {...props} />;
 });
 

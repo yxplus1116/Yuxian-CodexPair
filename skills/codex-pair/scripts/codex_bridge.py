@@ -1176,8 +1176,10 @@ def _worktree_action(args: argparse.Namespace) -> list[dict[str, Any]] | dict[st
                                               delete_branch=args.delete_branch, force=args.force)
     if args.action in ("merge", "cleanup"):
         status = "merged" if args.action == "merge" else "removed"
-        pair_store.upsert_task_event(cwd=repo, task_id=row["task_id"],
-                                     worker_update={"worker_id": args.worker, "status": status})
+        worker_update: dict[str, Any] = {"worker_id": args.worker, "status": status, "dirty": False}
+        if args.action == "merge" and row.get("commits_ahead") is not None:
+            worker_update["commits_ahead"] = row["commits_ahead"]
+        pair_store.upsert_task_event(cwd=repo, task_id=row["task_id"], worker_update=worker_update)
         result["status"] = status
     return {"worker_id": args.worker, "task_id": row["task_id"], **result}
 

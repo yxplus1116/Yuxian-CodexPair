@@ -3,8 +3,10 @@ import {
   AlertCircle, CheckCircle2, CirclePause, Loader2, Timer, type LucideIcon,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn, focusRing } from "@/lib/utils";
 import { AntigravityLogo, CodexLogo } from "./BrandLogos";
 import type { DashboardState, LiveStatus, Phase, TaskKey, TimelineEvent } from "../types";
@@ -12,6 +14,7 @@ import { fmtDuration, phases, readableSummary, type Tone } from "../utils/format
 import { CodexSpecs } from "./ModelUsagePanel";
 import { TaskHeading } from "./TaskHeading";
 import { ControlBar, LiveRunControls } from "./ControlBar";
+import { PulsingDot } from "./WorkerLanes";
 
 /** 交接方向与状态共用任务阶段，审批中不传输信号 */
 const signals: Record<Phase, { icon: LucideIcon; label: string }> = {
@@ -64,7 +67,27 @@ function Conduit({ phase, live, wall, coding, replay }: {
   const { direction, tone } = phases[phase];
   const { label, icon: Icon } = signals[phase];
   const hubLoading = Boolean(live.running) || Icon === Loader2;
-  return <div className="conduit" data-tone={tone} data-done={phase === "done"}>
+    const hub = (
+      <Button variant="outline"
+        className={cn(
+          "hub h-auto flex-wrap whitespace-normal rounded-full border-[var(--line)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold leading-[17px] text-[var(--accent-text)]",
+          "shadow-[0_2px_7px_var(--tint),0_1px_2px_var(--border)] hover:border-[var(--tone-accent)] hover:bg-[var(--surface)] hover:text-[var(--accent-text)]",
+          "max-[1120px]:flex-col max-[1120px]:gap-0.5 max-[1120px]:px-2.5 max-[1120px]:py-1.5",
+          "max-[679px]:max-w-[min(76%,224px)] max-[679px]:flex-row max-[679px]:gap-x-1.5 max-[679px]:gap-y-0.5 max-[679px]:px-2.5 max-[679px]:py-1",
+          phase === "done" && wall != null && wall >= 3600 && "max-[679px]:flex-col max-[679px]:py-1",
+        )}
+        data-hours={phase === "done" && wall != null && wall >= 3600}
+        disabled={!replay} onClick={replay}>
+        <span>
+          {hubLoading ? <Loader2 className="spin" strokeWidth={2} aria-hidden="true" /> : <Icon strokeWidth={1.75} />}
+          {label}
+        </span>
+        {live.running ? <Elapsed key={live.run_id} live={live} /> : phase === "done" && wall != null
+          ? <span className="elapsed"><Timer strokeWidth={1.75} />总耗时 {fmtDuration(wall)}</span>
+          : coding != null && <span className="elapsed"><Timer strokeWidth={1.75} />{fmtDuration(coding)}</span>}
+      </Button>
+    );
+    return <div className="conduit" data-tone={tone} data-done={phase === "done"}>
     <svg className="channels" viewBox="0 0 280 110" preserveAspectRatio="none" fill="none" aria-hidden="true">
       <defs>
         <linearGradient id={id} x1="0" x2="280" gradientUnits="userSpaceOnUse">
@@ -90,16 +113,12 @@ function Conduit({ phase, live, wall, coding, replay }: {
       <Channel path="M162 110 C162 91 258 103 258 55 S162 19 162 0"
         gradient={id + "v"} active={direction === "reverse"} reverse />
     </svg>
-    <button className="hub" data-hours={phase === "done" && wall != null && wall >= 3600}
-      title={replay ? "打开当前任务回放" : undefined} disabled={!replay} onClick={replay}>
-      <span>
-        {hubLoading ? <Loader2 className="spin" strokeWidth={2} aria-hidden="true" /> : <Icon strokeWidth={1.75} />}
-        {label}
-      </span>
-      {live.running ? <Elapsed key={live.run_id} live={live} /> : phase === "done" && wall != null
-        ? <span className="elapsed"><Timer strokeWidth={1.75} />总耗时 {fmtDuration(wall)}</span>
-        : coding != null && <span className="elapsed" title="Codex 累计运行"><Timer strokeWidth={1.75} />{fmtDuration(coding)}</span>}
-    </button>
+    {replay ? (
+      <Tooltip>
+        <TooltipTrigger render={hub} />
+        <TooltipContent>{coding != null && !live.running && phase !== "done" ? "打开当前任务回放 · Codex 累计运行" : "打开当前任务回放"}</TooltipContent>
+      </Tooltip>
+    ) : hub}
   </div>;
 }
 
@@ -375,11 +394,13 @@ export function CollaborationStage({ state, onReplay, canSendMessage }: StagePro
   const outcome = codexActivity(phase, live, last);
   const [hostLabel, codexLabel] = agentStatuses(phase, live);
   return (
-    <Card className="stage" role="region" aria-label="协作任务">
+    <Card className="stage shrink-0" role="region" aria-label="协作任务">
       <TaskHeading compact task={task} phase={phase}
         workspace={state.workspaces.find(item => item.workspace_key === workspace)?.name}>
         {(runs.length > 1 || (!latest.running && runs.length > 0)) &&
-          <Badge tone="green">工作区运行中 {runs.length}</Badge>}
+          <Badge tone="blue" className="gap-1.5">
+            <PulsingDot tone="blue" />并行运行中 {runs.length}
+          </Badge>}
       </TaskHeading>
       <div className="arena">
         <Agent active={planningActive} phase={phase} label={hostLabel} description={planning}>

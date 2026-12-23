@@ -10,15 +10,15 @@ export const buttonVariants = cva([
 ], {
   variants: {
     variant: {
-      default: "bg-primary text-primary-foreground hover:opacity-90",
-      secondary: "bg-secondary text-secondary-foreground hover:opacity-90",
-      outline: "border border-input bg-card text-foreground hover:bg-accent hover:text-accent-foreground",
+      default: "bg-primary text-primary-foreground shadow-sm hover:opacity-90",
+      secondary: "bg-secondary text-secondary-foreground hover:bg-accent hover:text-accent-foreground",
+      outline: "border border-input bg-card text-foreground hover:border-[var(--accent-border)] hover:bg-accent hover:text-accent-foreground",
       ghost: "bg-transparent text-foreground hover:bg-accent hover:text-accent-foreground",
-      destructive: "bg-destructive text-destructive-foreground hover:opacity-90",
+      destructive: "bg-destructive text-destructive-foreground shadow-sm hover:opacity-90",
       link: "bg-transparent text-primary underline-offset-4 hover:underline",
     },
     size: {
-      default: "h-8 px-3 text-xs",
+      default: "h-8 px-3 text-[13px]",
       sm: "h-7 px-2.5 text-xs",
       xs: "h-6 px-2 text-xs",
       icon: "h-8 w-8 p-0",

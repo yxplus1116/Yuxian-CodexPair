@@ -31,7 +31,7 @@ export function Header({
   const notes = pending || summary?.enabled_count || 0;
   const memoryLabel = notes ? `项目记忆，${notes} 条${pending ? "待审核" : "已启用"}` : "项目记忆";
   return (
-    <header className="topbar">
+    <header className="topbar shrink-0">
       <div className="shell toolbar">
         <div className="row brand">
           <BrandMark />
@@ -45,7 +45,7 @@ export function Header({
         <Tabs value={view} onValueChange={next => onView(next)}
           className="flex min-w-max max-[600px]:col-span-full max-[600px]:row-start-2 max-[600px]:min-w-0">
           <TabsList variant="segmented" aria-label="看板视图"
-            className="w-full max-[860px]:[&>button]:gap-1 max-[860px]:[&>button]:px-1.5 max-[600px]:[&>button]:flex-auto">
+            className="w-full max-[860px]:[&>button]:gap-1 max-[860px]:[&>button]:px-2 max-[600px]:[&>button]:flex-auto">
             <TabsTrigger value="live" aria-controls="dashboard-view"
               aria-label={anyRunning ? "实时协作，Codex 正在运行" : "实时协作"}
               title={anyRunning ? "有工作区正在运行 Codex" : undefined}>
@@ -55,11 +55,14 @@ export function Header({
             </TabsTrigger>
             <TabsTrigger value="history" aria-controls="dashboard-view" aria-label="历史回放">
               <History aria-hidden="true" className="max-[400px]:hidden min-[601px]:max-[760px]:hidden" />历史回放
-              {count != null && <Badge variant="outline" className="px-1.5 py-0 tabular-nums">{count}</Badge>}
+              {count != null && <Badge variant={view === "history" ? "tone" : "outline"}
+                tone={view === "history" ? "blue" : undefined}
+                className="px-1.5 py-0 tabular-nums">{count}</Badge>}
             </TabsTrigger>
             <TabsTrigger value="playbook" aria-controls="dashboard-view" aria-label={memoryLabel} title={memoryLabel}>
               <BookMarked aria-hidden="true" className="max-[400px]:hidden min-[601px]:max-[760px]:hidden" />项目记忆
-              {notes > 0 && <Badge variant={pending ? "tone" : "outline"} tone={pending ? "amber" : undefined}
+              {notes > 0 && <Badge variant={pending || view === "playbook" ? "tone" : "outline"}
+                tone={pending ? "amber" : view === "playbook" ? "blue" : undefined}
                 className="px-1.5 py-0 tabular-nums">{notes}</Badge>}
             </TabsTrigger>
           </TabsList>

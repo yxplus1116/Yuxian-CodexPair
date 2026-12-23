@@ -239,6 +239,19 @@ def _cache_hit_rate(usage: dict[str, Any]) -> float:
     return round(usage.get("cached_input_tokens", 0) / inputs, 4) if inputs > 0 else 0.0
 
 
+def consumed_tokens(usage: dict[str, Any] | None) -> int:
+    """Return total consumed tokens (including cached inputs), falling back to billable_tokens for stdout-only runs."""
+    if not usage:
+        return 0
+    total = int(usage.get("total_tokens") or 0)
+    if total > 0:
+        return total
+    inputs = int(usage.get("input_tokens") or 0)
+    if inputs > 0:
+        return inputs + int(usage.get("output_tokens") or 0)
+    return int(usage.get("billable_tokens") or 0)
+
+
 def run_token_usage(
     stdout_tokens: int | None, after: dict[str, int] | None, before: dict[str, int] | None = None,
 ) -> dict[str, Any] | None:
@@ -1152,6 +1165,7 @@ def repair_and_enrich_task(
     view["file_changes"] = git_diff.legacy_changes(dict(view, events=parent_events), cwd)
     view["model_usage"] = compute_model_usage(view)
     view["total_billable_tokens"] = sum(row.get("billable_tokens", 0) for row in view["model_usage"])
+    view["total_tokens"] = sum(consumed_tokens(row) for row in view["model_usage"])
     view["wall_duration_sec"] = _wall_duration(view)
     view["total_codex_sec"] = round(sum(
         float(event.get("duration_sec") or 0) for event in events if event.get("kind") == "codex_done"
@@ -1199,6 +1213,7 @@ def _task_card(task: dict[str, Any]) -> dict[str, Any]:
         "effort_source": task["effort_source"],
         "model_usage": task["model_usage"],
         "total_billable_tokens": task["total_billable_tokens"],
+        "total_tokens": task["total_tokens"],
         "git_branch": task.get("git_branch"),
         "changed_files": (task.get("changed_files") or [])[:25],
         "file_changes": task["file_changes"][:25],
@@ -1333,6 +1348,7 @@ def build_dashboard_state(filter_workspace_key: str | None = None) -> dict[str, 
             "total_fix_rounds": total_fix_rounds,
             "avg_codex_sec": avg_sec,
             "total_billable_tokens": sum(c["total_billable_tokens"] for c in history_cards),
+            "total_tokens": sum(c["total_tokens"] for c in history_cards),
             "model_usage": _aggregate_usage([row for c in history_cards for row in c["model_usage"]]),
         },
     }

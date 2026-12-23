@@ -2381,6 +2381,48 @@ class UsageTests(Sandbox):
         self.assertEqual(by_model["second"]["cache_hit_rate"], 0.25)
         self.assertTrue(by_model["Antigravity"]["tokens_available"])
         self.assertEqual(task["total_billable_tokens"], 255)
+        self.assertEqual(task["total_tokens"], 375)
+
+    def test_total_tokens_prefers_consumed_total_and_preserves_billable(self):
+        """Expose total consumed tokens (incl. cached inputs) while keeping billable_tokens intact."""
+        store.upsert_task_event(cwd=self.cwd, start_new_task=True, event={
+            "kind": "codex_done", "model": "gpt-5.4",
+            "token_usage": {
+                "source": "rollout+stdout",
+                "input_tokens": 20_000_000,
+                "cached_input_tokens": 18_000_000,
+                "uncached_input_tokens": 2_000_000,
+                "output_tokens": 500_000,
+                "total_tokens": 20_500_000,
+                "billable_tokens": 2_500_000,
+            },
+        })
+        store.upsert_task_event(cwd=self.cwd, start_new_task=True, event={
+            "kind": "codex_done", "model": "gpt-5.4-legacy-rollout",
+            "token_usage": {
+                "source": "rollout",
+                "input_tokens": 1_000_000,
+                "cached_input_tokens": 800_000,
+                "output_tokens": 200_000,
+                "billable_tokens": 400_000,
+            },
+        })
+        store.upsert_task_event(cwd=self.cwd, start_new_task=True, event={
+            "kind": "codex_done", "model": "gpt-5.4-stdout",
+            "token_usage": {"source": "stdout", "billable_tokens": 300_000},
+        })
+        state = store.build_dashboard_state()
+        by_model = {card["model_usage"][0]["model"]: card for card in state["history"]}
+        self.assertEqual(by_model["gpt-5.4"]["total_tokens"], 20_500_000)
+        self.assertEqual(by_model["gpt-5.4"]["total_billable_tokens"], 2_500_000)
+        self.assertEqual(by_model["gpt-5.4-legacy-rollout"]["total_tokens"], 1_200_000)
+        self.assertEqual(by_model["gpt-5.4-legacy-rollout"]["total_billable_tokens"], 400_000)
+        self.assertEqual(by_model["gpt-5.4-stdout"]["total_tokens"], 300_000)
+        self.assertEqual(by_model["gpt-5.4-stdout"]["total_billable_tokens"], 300_000)
+        self.assertEqual(state["stats"]["total_tokens"], 22_000_000)
+        self.assertEqual(state["stats"]["total_billable_tokens"], 3_200_000)
+        self.assertEqual(state["active_task"]["total_tokens"], 300_000)
+        self.assertEqual(store.consumed_tokens(None), 0)
 
 
 class EffortTests(Sandbox):
@@ -2827,6 +2869,7 @@ class WorktreeTests(GitSandbox):
         with patch.dict(os.environ, CODEX_PAIR_DATA_DIR=str(self.cwd / "cache")):
             with self.assertRaises(ValueError):
                 self.create()
+        self.assertEqual(self.git("branch", "--list", "cp/*"), "")
         self.assertEqual(self.git("branch", "--list", "codex-pair/*"), "")
 
     def test_reject_redirects_and_external_removal(self):
@@ -2954,6 +2997,60 @@ class WorktreeTests(GitSandbox):
         self.assertFalse(path.exists())
         self.assertFalse(wt.list_worktrees(self.cwd, self.key)[0]["exists"])
         self.assertEqual(self.git("branch", "--list", row["branch"]), "")
+
+    def test_concise_worker_branch_naming(self):
+        """Auto-generated and custom task IDs map to concise, collision-free cp/ branches"""
+        self.assertEqual(wt.worker_branch("20261222-215742-d6f275", "shell-live"), "cp/d6f275/shell-live")
+        self.assertEqual(wt.worker_branch("race", "one"), "cp/race/one")
+        self.assertEqual(wt.worker_branch("m2-fix", "one"), "cp/m2-fix/one")
+        first = wt.worker_branch("trial / 测试", "one")
+        second = wt.worker_branch("trial / 另外", "one")
+        self.assertNotEqual(first, second)
+        for branch in (first, second):
+            self.assertRegex(branch, r"^cp/trial-[0-9a-f]{6}/one$")
+        self.assertRegex(wt.worker_branch("测试", "one"), r"^cp/t-[0-9a-f]{6}/one$")
+        long_a = wt.worker_branch("very-long-custom-task-alpha", "one")
+        long_b = wt.worker_branch("very-long-custom-task-beta", "one")
+        self.assertNotEqual(long_a, long_b)
+        self.assertRegex(long_a, r"^cp/very-lon-[0-9a-f]{6}/one$")
+
+    def test_legacy_codex_pair_branch_compatibility(self):
+        """Existing codex-pair/ worktrees remain reusable, listable, diffable, mergeable, and removable"""
+        task_id = "20261222-215742-d6f275"
+        legacy = wt._legacy_worker_branch(task_id, "one")
+        self.assertEqual(legacy, f"codex-pair/{task_id}/one")
+        path = wt._worker_root(self.key) / "one"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.git("worktree", "add", "-b", legacy, str(path), self.head)
+
+        reused = wt.create_worktree(self.cwd, self.key, task_id, "one", base_ref=self.head)
+        self.assertEqual(reused["branch"], legacy)
+        self.assertEqual(reused["worktree_path"], str(path))
+
+        self.commit_worker(path, "legacy-winner")
+        worker_rec = {
+            **reused, "worktree_branch": legacy, "status": "completed", "run_id": "r-legacy",
+        }
+        store.upsert_task_event(
+            cwd=self.cwd, task_id=task_id, worker_update=worker_rec,
+            event={**worker_rec, "kind": "codex_done"},
+        )
+        listed, = wt.list_worktrees(self.cwd, self.key, task_id=task_id)
+        self.assertEqual((listed["branch"], listed["exists"], listed["dirty"], listed["commits_ahead"]),
+                         (legacy, True, False, 1))
+        diff = store.extract_file_diff(self.key, "a.txt", task_id, "r-legacy")
+        self.assertIn("+legacy-winner", diff["raw_diff"])
+
+        merged = wt.merge_worktree(self.cwd, self.key, branch=legacy, worktree_path=str(path),
+                                   expected_target_head=self.head, ff_only=True)
+        self.assertTrue(merged["merged"])
+        self.assertEqual(self.file.read_text(), "legacy-winner\n")
+
+        removed = wt.remove_worktree(self.cwd, self.key, worktree_path=str(path), branch=legacy, delete_branch=True)
+        self.assertTrue(removed["removed"])
+        self.assertTrue(removed["branch_deleted"])
+        self.assertFalse(path.exists())
+        self.assertEqual(self.git("branch", "--list", legacy), "")
 
 
 class WorktreeRegistryTests(GitSandbox):
@@ -3228,14 +3325,19 @@ if "-o" in args:
         self.assertEqual(diff["changed_files"], ["a.txt"])
         self.assertIn("a.txt", diff["diff_stat"])
         self.assertIn("error", action("merge", "--expected-head", "stale", ok=False))
-        self.assertEqual(store.load_tasks(self.key)[0]["workers"][0]["status"], "completed")
+        pre_merge = store.load_tasks(self.key)[0]["workers"][0]
+        self.assertEqual((pre_merge["status"], pre_merge["dirty"], pre_merge["commits_ahead"]), ("completed", True, 0))
         merged = action("merge", "--expected-head", self.head, "--ff-only")
         self.assertEqual(merged["merged_head"], row["head"])
         self.assertEqual(self.file.read_text(), "one\n")
-        self.assertEqual(store.load_tasks(self.key)[0]["workers"][0]["status"], "merged")
+        after_merge = store.load_tasks(self.key)[0]["workers"][0]
+        self.assertEqual((after_merge["status"], after_merge["dirty"], after_merge["commits_ahead"]),
+                         ("merged", False, 1))
         self.assertTrue(action("cleanup", "--delete-branch")["removed"])
         self.assertFalse(path.exists())
-        self.assertEqual(store.load_tasks(self.key)[0]["workers"][0]["status"], "removed")
+        after_cleanup = store.load_tasks(self.key)[0]["workers"][0]
+        self.assertEqual((after_cleanup["status"], after_cleanup["dirty"], after_cleanup["commits_ahead"]),
+                         ("removed", False, 1))
         self.assertFalse(action("list")[0]["exists"])
 
     def test_live_fork_and_pre_dispatch_fallback(self):

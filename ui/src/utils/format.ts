@@ -115,11 +115,24 @@ export function readableSummary(raw?: string | null): string {
   return lines.join("\n");
 }
 
-/** 计费摘要沿用十进制单位，缺测不显示为零 */
+/** Token 摘要沿用十进制单位，缺测不显示为零 */
 export function fmtTokens(n?: number | null): string {
   if (n == null || !Number.isFinite(n)) return "暂无";
   if (n < 1000) return String(Math.round(n));
   return n < 1000000 ? `${Number((n / 1000).toFixed(1))}K` : `${Number((n / 1000000).toFixed(2))}M`;
+}
+
+/** 优先使用总消耗（含缓存输入），缺失时退回输入加输出或旧版计费量 */
+export function consumedTokens(usage?: TokenUsage | null): number | undefined {
+  if (!usage) return undefined;
+  if (usage.total_tokens != null && usage.total_tokens > 0) return usage.total_tokens;
+  if (usage.input_tokens != null && usage.input_tokens > 0) return usage.input_tokens + (usage.output_tokens ?? 0);
+  return usage.billable_tokens;
+}
+
+/** 汇总多条模型或轮次记录的总消耗 Token */
+export function sumConsumedTokens(rows: readonly TokenUsage[]): number {
+  return rows.reduce((total, row) => total + (consumedTokens(row) ?? 0), 0);
 }
 
 /** 短数字始终提供可核对的精确值 */
@@ -129,9 +142,15 @@ export function exactTokens(n?: number | null): string {
 
 /** 终端只报告计费量时，不推测缓存和推理明细 */
 export function usageTitle(usage: TokenUsage): string {
+  const consumed = consumedTokens(usage);
   const fields = [
-    ["计费", usage.billable_tokens], ["输入", usage.input_tokens], ["缓存命中", usage.cached_input_tokens],
-    ["未缓存", usage.uncached_input_tokens], ["输出", usage.output_tokens], ["推理", usage.reasoning_output_tokens],
+    ["总消耗", consumed],
+    ["输入", usage.input_tokens],
+    ["缓存命中", usage.cached_input_tokens],
+    ["未缓存", usage.uncached_input_tokens],
+    ["输出", usage.output_tokens],
+    ["推理", usage.reasoning_output_tokens],
+    ["计费", usage.billable_tokens != null && usage.billable_tokens !== consumed ? usage.billable_tokens : undefined],
   ] as const;
   return fields.flatMap(([label, value]) => value == null ? [] : [label + " " + exactTokens(value)]).join("\n");
 }
