@@ -254,6 +254,7 @@ def list_worktrees(repo_cwd: Path, workspace_key: str, *, task_id: str | None = 
             branch = saved
             exists = path.is_dir() and registered.get(path) == branch
             row = {"worker_id": wid, "task_id": tid, "status": worker.get("status"),
+                   "worker_label": worker.get("worker_label"),
                    "branch": branch, "worktree_path": str(path), "base_commit": worker["base_commit"],
                    "running": _running(runs, path, branch), "exists": exists,
                    "dirty": None, "commits_ahead": None, "head": None}
