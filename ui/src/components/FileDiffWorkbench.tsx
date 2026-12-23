@@ -296,7 +296,7 @@ export function FileDiffWorkbench({
       {!matches.length && !jump ? <div className="empty">没有匹配的文件
         <Button variant="link" size="xs" onClick={() => { setSource("all"); setFilter("all"); setQuery(""); }}>重置筛选</Button>
       </div> : <div className="diff-layout" data-dual="true">
-        <FileListView files={matches} showSources={hasWorkerSources} selected={path} onSelect={name => {
+        <FileListView files={matches} selected={path} onSelect={name => {
           // 运行时再次点击同一文件也要读取磁盘上的最新内容
           if (live && name === path) setReload(value => value + 1);
           setJump(undefined);
