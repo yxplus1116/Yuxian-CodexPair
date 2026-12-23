@@ -8,6 +8,10 @@
 
 在项目对话中输入 `/codex-pair` 即可启动双智能体结对协作：由 **Antigravity** 负责代码调研、方案规划与独立验收，由本机 **Codex CLI** 负责架构挑刺、编码实现与反向代码审查。可从右侧栏 **+** 菜单或左侧导航栏打开 **YuXian & Codex** 面板实时跟进任务进展与历史回放。
 
+![实时协作中的 Codex 工人组、中途纠偏选择器与并行批次](assets/screenshots/01-live-multi-worker-stage.png)
+
+*Antigravity 与 5 名 Codex 工人协作，其中 2 名正在运行，可按职责选择纠偏对象。*
+
 ### 2.1 核心特性
 
 - **自适应协作深度（Adaptive Depth）**：Antigravity 会根据改动风险动态声明 `fast`（极速）、`pair`（结对）、`deep`（深度）或 `critical`（关键），并在历史卡片中标记。大需求轨道（Track B）始终需经你批准方案后才会开始实施。
@@ -32,22 +36,51 @@
 
 ### 使用看板面板协作
 
-- **方案审批与澄清**：在 **实时协作** 视图中一键批准方案、带修改意见打回，或要求让 Codex 再挑刺一轮；遇到澄清问题可就地回复，契约变更必须由你确认。
-- **Diff 检视与行级批注**：点开任意变更文件的 Diff，可在行号旁添加多处行级评论，随后附加到下一条对话消息或直接发送修复请求（消息与附件能力取决于宿主环境支持）。
-- **沉淀项目记忆**：在 **项目记忆**（Workspace Playbook）中审核、编辑、启用或删除项目规则。模型提议的新规则默认处于待审核状态，经你启用后会自动附加到后续提示词派发中；传入 `--no-playbook` 可单次跳过，原生无提示词 `review` 不受影响。
-- **全流程历史回放**：在 **历史回放** 中查阅历次派工单、终端日志、Token 用量明细、Diff 补丁与最终报告，展开 **结构化结果** 可查看归档 JSON（默认归档路径为 `~/.cache/antigravity-codex-bridge/`）。
+#### 确认方案与跟进进度
+
+Track B 进入 **待确认方案** 后，在 **实时协作** 中选择 **批准并开始实施**、**让 Codex 再挑刺一轮** 或 **带意见修改**。澄清问题可就地回复，契约变更须由你确认。
+
+![Track B 方案审批按钮与展开的流程总览](assets/screenshots/04-plan-approval-and-overview.png)
+
+*悬停打开 **流程总览**，每批并行开发只占一步。*
+
+多名工人并行执行时，顶部右侧卡片切换为 **Codex 工人组**。点击带蜜蜂头像的工人行或 **查看全部**，即可跳到同一任务时间轴上的 **多路协同开发 · N 名 Codex 工人** 批次。展开工人行，点击 **查看变更** 即可就地检视该工人的 Diff。
+
+#### 按来源审查文件
+
+**改动文件** 实时汇总 **主工作区** 和所有隔离工人的改动，合入前即可查看。同一路径只列一次。用 **来源筛选** 选择 **全部来源**、**主工作区** 或某位工人，选定工人后点开文件即可直达对应的 Diff。
+
+![改动文件中的来源筛选、完整文件名与行级批注](assets/screenshots/02-files-multisource-diff.png)
+
+*在行号旁添加批注，可随下一条消息发送或直接请求修复，具体取决于宿主的消息与附件能力。*
+
+#### 沉淀项目记忆
+
+在 **项目记忆**（Workspace Playbook）中审核、编辑、启用或删除项目规则。模型提议的新规则默认待审核，启用后会自动附加到后续提示词中。传入 `--no-playbook` 可单次跳过，原生无提示词 `review` 不受影响。
+
+### 全流程历史回放
+
+在 **历史回放** 中从侧栏选择任务，先看顶部五项指标，再展开并行批次中的工人行。**第 3–4 轮 · 返工 1 次** 标明轮次和返工次数。逐轮对照蓝色的 **Antigravity · 派工单** 与绿色的 **Codex · 汇报**，可追溯受阻原因和修复过程。
+
+![历史回放中的任务指标、已交付标记与展开的工人返工记录](assets/screenshots/03-history-rework-and-roles.png)
+
+*从第 3 轮首次开发受阻到最终 **已交付**，可逐轮核对 Token 用量、终端日志、Diff 补丁和报告。*
+
+展开 **结构化结果** 可查看归档 JSON，默认归档目录为 `~/.cache/antigravity-codex-bridge/`。
 
 ### 运行中途纠偏与优雅中止
 
 `run`、`consult`、`fork`（带指令时）和 `resume`（工作区已记录或显式传入会话 UUID 时）**默认开启实时控制**，会在单轮执行期间按需启动 `codex app-server` 与短生命周期本地 Unix Socket，空闲时零后台开销。如需强制直连 `codex exec --json`，可传入 `--no-live-control`（仅在指令派发前允许回退至 `exec`）。
 
-在侧边栏或全局视图中，若有多个并发运行实例，可先选择目标 Worker：在 **中途纠偏** 输入框填写补充指令（最多 4000 字）并点击 **发送纠偏**（发送失败会保留草稿以便重试）；如需停止，点击 **优雅中止** 后再点 **确认中止**，等待本轮安全收尾后检查已产生的部分改动。原生 `review` 或 `--no-live-control` 等直连模式仅展示提示信息。
+在侧边栏或全局视图中，若有多个可控实例正在运行，先在 **中途纠偏** 中选择工人。选择器优先显示中文职责名（`worker_label`），未设置时显示 `worker_id`。在输入框中填写补充指令（最多 4000 字）并点击 **发送纠偏**（发送失败会保留草稿以便重试）；如需停止，点击 **优雅中止** 后再点 **确认中止**，等待本轮安全收尾后检查已产生的部分改动。原生 `review` 或 `--no-live-control` 等直连模式仅展示提示信息。
 
-### 对比隔离候选工作区
+### 并行开发与方案竞速
 
-宿主会先锁定共同基准提交，再为每个候选方案在独立 Git Worktree 中启动全新 `run` 或从同一基线会话 `fork`。在 **候选工作区** 栏可直观对比分支、状态、领先提交数与变更文件统计；点击 **查看改动** 打开对应方案的 Diff，工作区存在期间也可直接在编辑器中打开该目录，清理后仍可查阅归档补丁。
+文件范围互不重叠且无需新增共享接口时，Antigravity 从同一固定提交一次性并行启动所有隔离 Git Worktree。若各路需要新的共享类型或函数签名才能独立通过类型检查，先用约 3 分钟冻结契约，只写类型定义和空桩，不写业务或聚合逻辑。提交并合入后，以新提交为共同基准，一次性并行派发全部实现任务。
 
-Antigravity 会对每个候选方案独立运行验收检查。对比结果并由你批准胜出提交后，在双方工作区均干净的前提下，通过 `worktree merge --expected-head` 校验目标分支 HEAD 并完成合入；其余候选工作区未经你明确授权不会自动删除。
+每位工人可启动新的 `run`，或从同一基线会话 `fork`。派发时可用 `--worker-label "<职责名>"` 指定简短中文职责名，时间轴会同时显示职责名和 `cp/<tag>/<worker>` 分支。隔离任务 `resume` 时省略该参数即可沿用原名。
+
+竞速方案涉及重叠范围时，须先由你明确批准方案范围和比较标准。Antigravity 对各方案独立执行相同的验收检查。你批准胜出提交及合入操作后，双方工作区须保持干净，宿主用 `worktree merge --expected-head` 核对目标分支 HEAD 后合入。未经你授权，其余工作树会保留。清理后仍可查阅归档补丁。
 
 ### 当 Codex 需要外部协助时
 
@@ -61,12 +94,20 @@ Antigravity 会对每个候选方案独立运行验收检查。对比结果并�
 
 Start with `/codex-pair` in a project chat. **Antigravity** investigates, plans and independently verifies the work. Your local **Codex CLI** challenges plans, implements approved changes and reviews diffs. Open **YuXian & Codex** from the side-pane **+** menu or left sidebar to follow the task in real time.
 
+| Live collaboration | Track B approval |
+| --- | --- |
+| ![Worker group and steering menu](assets/screenshots/01-live-multi-worker-stage.png) | ![Plan approval and workflow overview](assets/screenshots/04-plan-approval-and-overview.png) |
+| Steer one of the two running workers by role. | Review the plan and see each parallel batch as one step. |
+| **Changed Files** | **History** |
+| ![Source filter and inline diff](assets/screenshots/02-files-multisource-diff.png) | ![Task metrics and expanded worker history](assets/screenshots/03-history-rework-and-roles.png) |
+| Filter by worker and comment on individual lines. | Trace a blocked turn through rework to delivery. |
+
 ### What's new in 2.1
 
 - **Adaptive depth.** Antigravity announces `fast` (极速), `pair` (结对), `deep` (深度) or `critical` (关键) based on risk. History shows the selected depth. Track B always requires your approval.
 - **Independent planning.** Antigravity leads product and UI drafts. Codex leads deep technical work from neutral requirements. For high-risk designs, both plan independently before comparing trade-offs.
 - **Parallel verification prep.** While Codex codes, Antigravity traces callers and prepares private boundary checks against a stable baseline. It runs them after handoff.
-- **Early skeleton review.** Before a wide migration, Codex can pause once at a planned interface checkpoint. Look for **骨架审查** (`request_review`) in the timeline or candidate lane. Continuing after review leaves the fix count unchanged.
+- **Early skeleton review.** Before a wide migration, Codex can pause once at a planned interface checkpoint. Look for **骨架审查** (`request_review`) in the timeline. Continuing after review leaves the fix count unchanged.
 - **Layer 3 Reverse QA.** Codex reproduces findings before fixing them and can challenge a mistaken or risky fix with evidence. Antigravity checks the full report and asks you before changing scope or contracts.
 
 ### Choose a workflow
@@ -85,20 +126,31 @@ All five dispatch commands (`run`, `resume`, `fork`, `consult`, `review`) use yo
 
 ### Work from the dashboard
 
-- **Plan and clarify.** In **实时协作**, approve the plan, request revisions or explicitly ask for another consultation. Answer a clarification in place. Contract changes require your approval.
-- **Inspect and comment.** Open a file diff, add comments beside line numbers, then attach them to the next message or send a fix request. Messaging and attachment actions depend on host capabilities.
+- **Approve a plan.** When Track B reaches **待确认方案** in **实时协作**, choose **批准并开始实施** to start, **让 Codex 再挑刺一轮** for another review or **带意见修改** to request revisions. Answer questions in place. Contract changes require your approval.
+- **Follow parallel work.** The top-right card switches to **Codex 工人组**. Click a row with a bee avatar or **查看全部** to jump to **多路协同开发 · N 名 Codex 工人** on the task timeline. Each batch counts as one step in **流程总览**. Expand a worker and select **查看变更** to inspect its diff inline.
+- **Review Changed Files (改动文件).** The list updates in real time across the main workspace and all isolated workers, even before merge. Each path appears once. Use **来源筛选** to see all sources (**全部来源**), the main workspace (**主工作区**) or one worker. Select a worker and open a file to see that worker’s diff.
+- **Comment on a diff.** Add comments beside line numbers, then attach them to the next message or send a fix request. Messaging and attachment actions depend on host capabilities.
 - **Curate project knowledge.** In **项目记忆** (Workspace Playbook), review, edit, enable or remove rules. Model proposals stay pending until you approve them. The bridge appends approved notes to prompt-based dispatches as guidance. Use `--no-playbook` to skip them. Native scope-only review stays unchanged.
-- **Replay.** In **历史回放**, inspect briefs, logs, token usage when available, diffs and final reports. **结构化结果** shows archived JSON. The default archive is `~/.cache/antigravity-codex-bridge/`.
+
+### Replay task history
+
+Select a task in **历史回放** to see five key metrics. Expand a worker in a parallel batch to trace the rounds and retries. **第 3–4 轮 · 返工 1 次** means rounds 3–4 included one rework pass. Compare the blue **Antigravity · 派工单** brief with the green **Codex · 汇报** report for each turn. **已交付** marks delivery.
+
+Inspect logs, token usage when available, diffs and final reports. **结构化结果** shows archived JSON. The default archive is `~/.cache/antigravity-codex-bridge/`.
 
 ### Steer a running turn
 
 Live control is enabled by default for `run`, `consult`, `fork` (with a prompt) and `resume` (with a resolved session UUID), starting an on-demand `codex app-server` and a short-lived Unix socket for that turn. Pass `--no-live-control` to force `codex exec --json` directly. Fallback to exec is possible only before dispatch.
 
-In either the side pane or global view, select the running worker when prompted. Enter up to 4000 characters in **中途纠偏** and choose **发送纠偏**. Failed requests retain the draft. To interrupt, choose **优雅中止**, then **确认中止**. Wait for the final state and inspect any partial edits. Direct exec runs (such as native `review` or `--no-live-control`) show a hint only.
+In either the side pane or global view, select a running worker when prompted. The picker shows the Chinese role (`worker_label`) or falls back to `worker_id`. Enter up to 4000 characters in **中途纠偏** and choose **发送纠偏**. Failed requests retain the draft. To interrupt, choose **优雅中止**, then **确认中止**. Wait for the final state and inspect any partial edits. Direct exec runs (such as native `review` or `--no-live-control`) show a hint only.
 
-### Compare isolated candidates
+### Parallel worktrees and competing solutions
 
-The host pins a shared base and starts a fresh `run` or a `fork` of the same baseline session per candidate. In **候选工作区**, compare branch, status, commits and file totals. **查看改动** opens that run's diff. The editor opens the candidate checkout while it exists. Archived patches remain available after cleanup.
+For disjoint file scopes with no new shared interfaces, Antigravity launches all isolated Git worktrees in a single wave from the same pinned commit. If workers need new shared types or function signatures to typecheck independently, first freeze the contract in a short round (about 3 minutes). Include only types and empty stubs, with no business or aggregation logic. Commit and merge that checkpoint, then launch all implementation worktrees together from the resulting commit.
+
+Each worker starts a fresh `run` or a `fork` of the same baseline session. Optionally pass `--worker-label "<职责名>"` to show a short Chinese role alongside the `cp/<tag>/<worker>` branch in the timeline. Omit it on isolated `resume` to keep the saved label. Archived patches remain available after cleanup.
+
+For competing implementations with overlapping scopes, explicitly approve the scope and comparison criteria before dispatch.
 
 Antigravity independently checks every candidate. Approve the winning commit and merge only after comparing the results. Both checkouts must be clean. The host verifies the winner and pins the target branch's reviewed HEAD with `worktree merge --expected-head`. Other candidates are preserved unless you authorize cleanup.
 
