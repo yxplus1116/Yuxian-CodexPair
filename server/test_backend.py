@@ -726,6 +726,30 @@ sys.exit(int(os.environ.get("CLI_EXIT", 0)))
             self.assertEqual(record["session_id"], "aabb-1234")
             self.assertEqual(record["token_usage"], {"source": "stdout", "billable_tokens": 466376})
 
+    def test_formal_timeline_titles(self):
+        session = "11111111-1111-4111-8111-111111111111"
+        for mode, phase, kind, action, title, next_phase in (
+            ("consult", None, "consult", "邀请 Codex 共议方案", "Codex 反馈共议意见", "planning"),
+            ("run", None, "dispatch", "向 Codex 下达施工任务", "Codex 完成第 1 轮施工", "reviewing"),
+            ("fork", None, "dispatch", "向 Codex 下达施工任务", "Codex 完成第 1 轮施工", "reviewing"),
+            ("resume", "codex_coding", "dispatch", "向 Codex 补充指令", "Codex 完成第 1 轮施工", "reviewing"),
+            ("resume", "codex_fixing", "review_fix", "请 Codex 按审查意见返工", "Codex 完成返工修复", "reviewing"),
+            ("resume", "consulting", "consult", "邀请 Codex 共议方案", "Codex 反馈共议意见", "reviewing"),
+            ("review", None, "cross_review", "邀请 Codex 反向审查", "Codex 反馈审查意见", "reviewing"),
+        ):
+            with self.subTest(mode=mode, phase=phase):
+                args = [mode, "--task-id", phase or mode, "--prompt", "test"]
+                if mode in ("fork", "resume"):
+                    args.extend(["--session", session])
+                if phase:
+                    args.extend(["--phase", phase])
+                record, _, _ = self.dispatch(*args)
+                start, done = store.load_tasks(self.key)[0]["events"]
+                self.assertEqual((start["kind"], start["title"]), (kind, f"第 1 轮 · {action}"))
+                self.assertEqual((done["kind"], done["title"]), ("codex_done", title))
+                self.assertEqual(record["next_phase"], next_phase)
+                self.assertEqual(done["duration_sec"], record["duration_sec"])
+
     def test_structured_handoffs(self):
         """Both exec and resume publish the actual handoff phase to all readers"""
         for index, (status, phase) in enumerate((
@@ -753,6 +777,8 @@ sys.exit(int(os.environ.get("CLI_EXIT", 0)))
                     self.assertEqual((item["phase"], item["active_actor"]), (phase, "antigravity"))
                 done = task["events"][-1]
                 if phase in ("clarifying", "blocked"):
+                    suffix = "请求确认" if phase == "clarifying" else "受阻，等待处理"
+                    self.assertEqual(done["title"], f"Codex 第 {record['round_num']} 轮{suffix}")
                     self.assertNotIn("完成", done["title"])
                     self.assertEqual(done["title"], store.read_live_status(self.key)["last_action"])
                 for item in (record, done):
@@ -795,7 +821,7 @@ sys.exit(int(os.environ.get("CLI_EXIT", 0)))
         self.assertEqual((record["next_phase"], task["phase"], task["active_actor"]),
                          ("reviewing", "reviewing", "antigravity"))
         self.assertEqual(task["summary"], "Codex 请求提前审查关键骨架，等待 Antigravity 核查")
-        self.assertIn("第 1 轮请求骨架审查", task["events"][-1]["title"])
+        self.assertEqual(task["events"][-1]["title"], "Codex 提交第 1 轮骨架，申请审查")
         self.assertEqual(store.read_live_status(self.key)["last_action"], task["events"][-1]["title"])
         for phase, expected in (("codex_coding", 0), ("codex_fixing", 1)):
             resumed, _, _ = self.dispatch("resume", "--task-id", record["task_id"], "--phase", phase,
@@ -814,7 +840,11 @@ sys.exit(int(os.environ.get("CLI_EXIT", 0)))
                     phase, title, _ = codex_bridge._handoff("codex_coding", mode, 2, code, 1, "request_review",
                                                             interrupted=interrupted)
                     self.assertEqual(phase, expected)
-                    self.assertEqual("请求骨架审查" in title, expected == "reviewing")
+                    self.assertEqual(title == "Codex 提交第 2 轮骨架，申请审查", expected == "reviewing")
+                    if interrupted:
+                        self.assertEqual(title, "Codex 第 2 轮已中止")
+                    elif code:
+                        self.assertEqual(title, "Codex 第 2 轮异常退出（exit 7）")
 
     def test_deviation_fields_and_legacy_answers(self):
         """Bound evidence independently and never infer a decision for historical deviations"""
@@ -1880,8 +1910,7 @@ class LiveSocketIntegrationTests(FakeAppServer):
         self.assertEqual((record["next_phase"], record["next_actor"]), ("blocked", "antigravity"))
         task, = store.load_tasks(self.key)
         event = task["events"][-1]
-        duration = store.format_duration(record["duration_sec"])
-        self.assertEqual(event["title"], f"Codex 第 1 轮已中止（{duration}）")
+        self.assertEqual(event["title"], "Codex 第 1 轮已中止")
         self.assertEqual((task["phase"], task["active_actor"]), ("blocked", "antigravity"))
         final = store.read_live_status(self.key)
         self.assertFalse(final["running"])
@@ -2255,7 +2284,7 @@ class TaskTimingTests(Sandbox):
         task = self.bridge("resume", "--last", "--phase", "codex_coding", code=expected)
         self.assertEqual(task["task_id"], first["task_id"])
         dispatch, done = task["events"][-2:]
-        self.assertEqual((dispatch["kind"], dispatch["title"]), ("dispatch", "第 2 轮：向 Codex 续派任务 (resume)"))
+        self.assertEqual((dispatch["kind"], dispatch["title"]), ("dispatch", "第 2 轮 · 向 Codex 补充指令"))
         self.assertEqual((done["mode"], done["phase"]), ("resume", "codex_coding"))
         self.assertNotIn("--phase", json.loads((self.root / "args.json").read_text()))
         store.upsert_task_event(cwd=self.cwd, task_id=task["task_id"], phase="done")
@@ -3056,6 +3085,46 @@ class WorktreeTests(GitSandbox):
 class WorktreeRegistryTests(GitSandbox):
     """Worker metadata and explicit file views remain independent of the parent task"""
 
+    def test_worker_label_validation(self):
+        for error, values in (
+            ("worker_label must contain 1 to 32 characters", ("", " \t\n", "\x00\x1f\x7f", "甲" * 33)),
+            ("Invalid worker_label", ("a\ud800", "\udfff", 1, False, [])),
+        ):
+            for value in values:
+                with self.subTest(value=value), self.assertRaisesRegex(ValueError, f"^{error}$"):
+                    store.upsert_task_event(cwd=self.cwd, worker_update=dict(worker_id="one", worker_label=value))
+        self.assertEqual(store.load_tasks(self.key), [])
+        self.assertIsNone(store.normalize_worker_label(None))
+        self.assertEqual(store.normalize_worker_label("  " + "甲" * 32 + " "), "甲" * 32)
+
+    def test_worker_label_updates_and_read_only_backfill(self):
+        args = dict(cwd=self.cwd, task_id="race")
+        for wid in ("one", "two"):
+            task = store.upsert_task_event(**args, worker_update=dict(worker_id=wid, worker_label=None),
+                                           event=dict(kind="dispatch"))
+            self.assertNotIn("worker_label", task["workers"][-1])
+            self.assertNotIn("worker_label", task["events"][-1])
+        update = dict(worker_id="one", worker_label="\x00后端\x1f\t 协议\x7f\n")
+        original = update.copy()
+        task = store.upsert_task_event(**args, worker_update=update, event=dict(kind="codex_done"))
+        self.assertEqual(update, original)
+        self.assertEqual(task["events"][-1]["worker_label"], "后端 协议")
+        for change in ({}, {"worker_label": None}):
+            task = store.upsert_task_event(**args, worker_update=dict(worker_id="one", **change),
+                                           event=dict(kind="dispatch"))
+            self.assertEqual(task["workers"][0]["worker_label"], "后端 协议")
+            self.assertEqual(task["events"][-1]["worker_label"], "后端 协议")
+        task = store.upsert_task_event(**args, worker_update=dict(worker_id="one", worker_label="新方案"),
+                                       event=dict(kind="codex_done", worker_label="原方案"))
+        archive = self.archive / "tasks.json"
+        before = archive.read_bytes()
+        view = store.repair_and_enrich_task(task)
+        self.assertEqual([e.get("worker_label") for e in view["events"]],
+                         ["新方案", None, "后端 协议", "后端 协议", "后端 协议", "原方案"])
+        self.assertNotIn("worker_label", view["events"][1])
+        self.assertEqual([task], json.loads(before))
+        self.assertEqual(archive.read_bytes(), before)
+
     def test_workers_and_legacy_cards_are_read_only(self):
         """No idle worker Git lookups, even for workers with archived change lists"""
         parent = dict(path="a.txt", status="M", added=1, deleted=1, is_binary=False)
@@ -3154,6 +3223,11 @@ name = os.environ.get("LANE", "one")
 prompt = sys.stdin.read()
 args = sys.argv[1:]
 request = {"argv": args, "cwd": os.getcwd(), "prompt": prompt}
+if os.environ.get("CAPTURE_LIVE"):
+    archive = Path(os.environ["CAPTURE_LIVE"])
+    request["live"] = json.loads((archive / "live.json").read_text())
+    snapshot = archive / "live_runs" / (request["live"]["run_id"] + ".json")
+    request["snapshot"] = json.loads(snapshot.read_text())
 (root / (name + ".request")).write_text(json.dumps(request))
 print(json.dumps(dict(type="thread.started", thread_id=os.environ["THREAD"])), flush=True)
 if os.environ.get("EDIT"):
@@ -3256,13 +3330,85 @@ if "-o" in args:
             self.assertEqual(worker["status"], expected)
             self.assertEqual(done["structured_status"], expected)
             self.assertEqual(summary["structured_status"], expected)
-            self.assertEqual("请求骨架审查" in done["title"], expected == "request_review")
+            self.assertEqual("申请审查" in done["title"], expected == "request_review")
             self.assertTrue(worker["dirty"])
             self.assertEqual(worker["changed_files"], ["a.txt"])
             for key in ("worker_id", "session_id", "worktree_path", "worktree_branch", "base_commit",
                         "commits_ahead", "dirty", "diff_stat", "file_changes", "changed_files", "status"):
                 self.assertEqual(summary[key], worker[key])
                 self.assertEqual(done[key], worker[key])
+
+    def test_invalid_worker_labels_leave_no_task_or_checkout(self):
+        branches = self.git("branch", "--list")
+        checkouts = self.git("worktree", "list", "--porcelain")
+        for mode in ("run", "resume", "fork"):
+            args = [mode, "--prompt", "brief"]
+            if mode != "run":
+                args.extend(["--session", self.source])
+            with self.subTest(mode=mode):
+                proc = self.cli(*args, "--worker-label", "候选", ok=False)
+                self.assertIn("--worker-label requires --isolated-worker", proc.stderr)
+        for value in ("", " \t\n", "\x01\x7f", "甲" * 33, "\ud800"):
+            with self.subTest(value=value), redirect_stderr(StringIO()) as err:
+                code = codex_bridge.main(["run", "--cwd", str(self.cwd), "--prompt", "brief",
+                                          "--isolated-worker", "one", "--worker-label", value])
+                self.assertEqual(code, 1)
+                self.assertIn("worker_label", err.getvalue())
+        self.assertEqual(store.load_tasks(self.key), [])
+        self.assertFalse((store.get_data_root() / "worktrees").exists())
+        self.assertEqual(self.git("branch", "--list"), branches)
+        self.assertEqual(self.git("worktree", "list", "--porcelain"), checkouts)
+
+    def test_worker_label_lifecycle(self):
+        """Observe both live files from the child before the bridge retires its snapshot."""
+        for lane, initial, label in (("one", ("run",), "后端 协议"),
+                                     ("two", ("fork", "--session", self.source), "候选 方案")):
+            for command, flags, expected in (
+                (initial, ("--worker-label", " " + label.replace(" ", "\t\x1f") + " "), label),
+                (("resume", "--last"), (), label),
+                (("resume", "--last"), ("--worker-label", "复核"), "复核"),
+            ):
+                with self.subTest(lane=lane, command=command, flags=flags):
+                    summary = self.root / "summary.json"
+                    proc = self.cli(*command, "--no-live-control", "--task-id", "race", "--prompt", "test",
+                                    "--isolated-worker", lane, *flags, "--json-summary", summary,
+                                    LANE=lane, CAPTURE_LIVE=str(self.archive))
+                    self.assertIn(f"worker_id        : {lane}\nworker_label     : {expected}\n", proc.stdout)
+                    record = json.loads(summary.read_text())
+                    request = json.loads((self.root / f"{lane}.request").read_text())
+                    self.assertNotIn("--worker-label", request["argv"])
+                    self.assertTrue(request["live"]["running"])
+                    self.assertEqual(request["snapshot"], request["live"])
+                    self.assertEqual(store.read_live_runs(self.key), [])
+                    task, = store.load_tasks(self.key)
+                    worker = next(w for w in task["workers"] if w["worker_id"] == lane)
+                    start, done = task["events"][-2:]
+                    self.assertEqual((start["kind"], done["kind"]), ("dispatch" if command == initial
+                                                                       else "review_fix", "codex_done"))
+                    card = store.summarize_task_card(task)
+                    projected = next(w for w in card["workers"] if w["worker_id"] == lane)
+                    self.assertEqual((projected["base_commit"], projected["base_ref"]), (self.head, "HEAD"))
+                    self.assertNotIn("file_changes", projected)
+                    for item in (record, request["live"], store.read_live_status(self.key), worker,
+                                 start, done, projected):
+                        self.assertEqual((item["worker_id"], item["worker_label"], item["run_id"]),
+                                         (lane, expected, record["run_id"]))
+                    rows = json.loads(self.cli("worktree", "list", "--json").stdout)
+                    self.assertEqual(next(r["worker_label"] for r in rows if r["worker_id"] == lane), expected)
+            history = store.repair_and_enrich_task(task)["events"]
+            self.assertEqual([e["worker_label"] for e in history if e["worker_id"] == lane],
+                             [label] * 4 + ["复核"] * 2)
+
+    def test_unlabeled_worker_omits_optional_fields(self):
+        record, request = self.run_lane("one", "run", "--prompt", "test", CAPTURE_LIVE=str(self.archive))
+        task, = store.load_tasks(self.key)
+        for item in (record, request["live"], request["snapshot"], store.read_live_status(self.key),
+                     task["workers"][0], store.summarize_task_card(task)["workers"][0], *task["events"]):
+            self.assertNotIn("worker_label", item)
+        row, = json.loads(self.cli("worktree", "list", "--json").stdout)
+        self.assertIsNone(row["worker_label"])
+        self.assertIn("one  completed", self.cli("worktree", "list").stdout)
+        self.assertNotIn("worker_label", json.loads(self.cli("worktree", "diff", "--worker", "one", "--json").stdout))
 
     def test_resume_and_invalid_combinations(self):
         """Resolve an exact worker UUID, never the global last session or parent task"""
@@ -3310,7 +3456,8 @@ if "-o" in args:
 
     def test_worktree_cli_roundtrip(self):
         """Refresh committed changes, guard expected HEAD and update a single lane after success"""
-        record, _ = self.run_lane("one", "run", "--prompt", "implement", "--base-ref", self.head, EDIT="1")
+        record, _ = self.run_lane("one", "run", "--prompt", "implement", "--base-ref", self.head,
+                                  "--worker-label", "合并候选", EDIT="1")
         path = Path(record["worktree_path"])
         self.git("-C", path, "commit", "-qam", "approved")
 
@@ -3320,6 +3467,7 @@ if "-o" in args:
                                        ok=ok).stdout)
 
         row, = action("list")
+        self.assertIn("one (合并候选)  completed", self.cli("worktree", "list").stdout)
         self.assertEqual((row["dirty"], row["commits_ahead"], row["exists"]), (False, 1, True))
         diff = action("diff")
         self.assertEqual(diff["changed_files"], ["a.txt"])
@@ -3333,12 +3481,16 @@ if "-o" in args:
         after_merge = store.load_tasks(self.key)[0]["workers"][0]
         self.assertEqual((after_merge["status"], after_merge["dirty"], after_merge["commits_ahead"]),
                          ("merged", False, 1))
-        self.assertTrue(action("cleanup", "--delete-branch")["removed"])
+        cleanup = action("cleanup", "--delete-branch")
+        self.assertTrue(cleanup["removed"])
         self.assertFalse(path.exists())
         after_cleanup = store.load_tasks(self.key)[0]["workers"][0]
         self.assertEqual((after_cleanup["status"], after_cleanup["dirty"], after_cleanup["commits_ahead"]),
                          ("removed", False, 1))
-        self.assertFalse(action("list")[0]["exists"])
+        removed, = action("list")
+        self.assertFalse(removed["exists"])
+        for item in (row, diff, pre_merge, merged, after_merge, cleanup, after_cleanup, removed):
+            self.assertEqual(item["worker_label"], "合并候选")
 
     def test_live_fork_and_pre_dispatch_fallback(self):
         """Live control receives the child UUID and checkout, with no second fork on retry"""

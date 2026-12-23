@@ -600,25 +600,27 @@ def _handoff(
     *, interrupted: bool = False,
 ) -> tuple[str, str, str]:
     """Return the next phase, timeline title and host action, giving process failures precedence"""
-    duration = pair_store.format_duration(duration_sec)
     if interrupted:
-        return ("blocked", f"Codex 第 {round_num} 轮已中止（{duration}）", "Codex 本轮已中止，等待 Antigravity 跟进")
+        return ("blocked", f"Codex 第 {round_num} 轮已中止", "Codex 本轮已中止，等待 Antigravity 跟进")
     if exit_code:
-        return ("blocked", f"Codex 第 {round_num} 轮异常退出（exit {exit_code}，{duration}）",
+        return ("blocked", f"Codex 第 {round_num} 轮异常退出（exit {exit_code}）",
                 f"Codex 执行失败（exit {exit_code}），等待 Antigravity 诊断")
     if mode in ("exec", "resume", "fork"):
         if status == "request_review":
-            return ("reviewing", f"Codex 第 {round_num} 轮请求骨架审查（{duration}）",
+            return ("reviewing", f"Codex 提交第 {round_num} 轮骨架，申请审查",
                     "Codex 请求提前审查关键骨架，等待 Antigravity 核查")
         if status in HANDOFF_STATUSES:
-            return ("clarifying", f"Codex 第 {round_num} 轮请求确认（{duration}）",
+            return ("clarifying", f"Codex 第 {round_num} 轮请求确认",
                     "Codex 请求澄清或协助，等待 Antigravity 回复")
         if status == "blocked":
-            return ("blocked", f"Codex 第 {round_num} 轮受阻（{duration}）",
+            return ("blocked", f"Codex 第 {round_num} 轮受阻，等待处理",
                     "Codex 报告任务受阻，等待 Antigravity 诊断")
 
-    label = {"consulting": "架构咨询", "cross_reviewing": "反向审查"}.get(phase, "编码")
-    title = f"Codex 完成第 {round_num} 轮{label}（{duration}）"
+    title = {
+        "consulting": "Codex 反馈共议意见",
+        "cross_reviewing": "Codex 反馈审查意见",
+        "codex_fixing": "Codex 完成返工修复",
+    }.get(phase, f"Codex 完成第 {round_num} 轮施工")
     if mode == "consult":
         return "planning", title, "Codex 已完成架构咨询，交由 Antigravity 完善方案"
     if mode == "review":
@@ -754,10 +756,10 @@ def _run_codex_process(
 
     # Resume chooses the conversation. Only the dispatch phase marks a review fix.
     kind, action = {
-        "codex_fixing": ("review_fix", "派发返工修复指令"),
-        "consulting": ("consult", "发起架构咨询"),
-        "cross_reviewing": ("cross_review", "发起反向审查"),
-    }.get(phase, ("dispatch", "续派任务" if mode == "resume" else "派发施工单"))
+        "codex_fixing": ("review_fix", "请 Codex 按审查意见返工"),
+        "consulting": ("consult", "邀请 Codex 共议方案"),
+        "cross_reviewing": ("cross_review", "邀请 Codex 反向审查"),
+    }.get(phase, ("dispatch", "向 Codex 补充指令" if mode == "resume" else "向 Codex 下达施工任务"))
     run_fields = {
         "run_id": run_id, "mode": mode, "phase": phase, "sandbox": sandbox,
         "prompt_file": str(prompt_file), "log_file": str(log_file),
@@ -767,6 +769,8 @@ def _run_codex_process(
                           worktree_branch=worker["branch"], base_commit=worker["base_commit"],
                           base_ref=worker["base_ref"], archive_cwd=str(archive_cwd),
                           execution_cwd=str(execution_cwd))
+        if worker.get("worker_label"):
+            run_fields["worker_label"] = worker["worker_label"]
     if mode == "fork":
         # A fork creates a new session. Its source must never become the worker's resume target
         run_fields["source_session_id"] = cmd[-1]
@@ -794,7 +798,7 @@ def _run_codex_process(
             "actor": "antigravity",
             "kind": kind,
             **run_fields,
-            "title": f"第 {{round_num}} 轮：向 Codex {action} ({mode})",
+            "title": f"第 {{round_num}} 轮 · {action}",
             "detail": prompt[:1500] + ("\n... (展开查看完整派工单)" if len(prompt) > 1500 else ""),
             "session_id": fallback_session_id,
         },
@@ -964,7 +968,9 @@ def _print_result(record: dict[str, Any], git_after: dict[str, Any]) -> None:
     for key in ("task_id", "workspace_key", "mode", "cwd", "sandbox"):
         print(f"{key:17}: {record[key]}")
     if record.get("worker_id"):
-        for key in ("worker_id", "worktree_path", "base_commit", "commits_ahead", "dirty"):
+        for key in ("worker_id", "worker_label", "worktree_path", "base_commit", "commits_ahead", "dirty"):
+            if key == "worker_label" and not record.get(key):
+                continue
             print(f"{key:17}: {record[key]}")
     print(f"model / effort   : {record['model'] or '?'} / {record['effort'] or '?'}")
     print(f"duration_sec     : {record['duration_sec']}")
@@ -1054,19 +1060,30 @@ def _dispatch(args: argparse.Namespace) -> int:
     cmd = [codex_bin, "exec"]
     resuming = args.command == "resume" or (args.command == "consult" and (args.last or bool(args.session)))
     wkey = pair_store.workspace_key_for_cwd(archive_cwd)[0]
+    worker_id = getattr(args, "isolated_worker", None)
+    raw_label = getattr(args, "worker_label", None)
+    if raw_label is not None and worker_id is None:
+        raise ValueError("--worker-label requires --isolated-worker")
+    worker_label = pair_store.normalize_worker_label(raw_label)
     if resuming or forking:
         task, target_session = _dispatch_target(args, wkey)
     task_id = args.task_id or task.get("task_id")
-    worker_id = getattr(args, "isolated_worker", None)
     worker = None
     execution_cwd = archive_cwd
     if worker_id is not None:
         if not task_id and not target_session:
             tasks = pair_store.load_tasks(wkey)
             if tasks and tasks[0].get("phase") != "done":
-                task_id = tasks[0]["task_id"]
+                task = tasks[0]
+                task_id = task["task_id"]
+        if worker_label is None and task_id:
+            saved_task = task or next((t for t in pair_store.load_tasks(wkey) if t["task_id"] == task_id), {})
+            worker_label = next((w.get("worker_label") for w in saved_task.get("workers") or []
+                                 if w.get("worker_id") == worker_id), None)
         task_id = task_id or pair_store.new_task_id()
         worker = worktree_mgr.create_worktree(archive_cwd, wkey, task_id, worker_id, base_ref=args.base_ref)
+        if worker_label:
+            worker["worker_label"] = worker_label
         execution_cwd = Path(worker["worktree_path"])
     if args.command in ("run", "resume", "fork") or (args.command == "consult" and not resuming):
         cmd.extend(["-C", str(execution_cwd)])
@@ -1181,6 +1198,8 @@ def _worktree_action(args: argparse.Namespace) -> list[dict[str, Any]] | dict[st
             worker_update["commits_ahead"] = row["commits_ahead"]
         pair_store.upsert_task_event(cwd=repo, task_id=row["task_id"], worker_update=worker_update)
         result["status"] = status
+    if row.get("worker_label"):
+        result["worker_label"] = row["worker_label"]
     return {"worker_id": args.worker, "task_id": row["task_id"], **result}
 
 
@@ -1198,7 +1217,8 @@ def cmd_worktree(args: argparse.Namespace) -> int:
         print(json.dumps(result, ensure_ascii=False))
     elif isinstance(result, list):
         for row in result:
-            print(f"{row['task_id']}  {row['worker_id']}  {row['status']}  {row['branch']}  "
+            label = f" ({row['worker_label']})" if row.get("worker_label") else ""
+            print(f"{row['task_id']}  {row['worker_id']}{label}  {row['status']}  {row['branch']}  "
                   f"exists={row['exists']} running={row['running']} dirty={row['dirty']} "
                   f"ahead={row['commits_ahead']}  {row['worktree_path']}")
     elif args.action == "diff":
@@ -1326,6 +1346,7 @@ def build_parser() -> argparse.ArgumentParser:
         checkout = p.add_mutually_exclusive_group()
         checkout.add_argument("--worktree", action="store_true", help="Use Codex's native worktree")
         checkout.add_argument("--isolated-worker", metavar="WORKER_ID", help="Use a Codex Pair candidate worktree")
+        p.add_argument("--worker-label", metavar="LABEL", help="Optional display label for the isolated worker")
         p.add_argument("--base-ref", default="HEAD", help="Base commit or ref for the isolated worker")
 
     p_run = sub.add_parser("run", help="Start a new non-interactive Codex implementation session")

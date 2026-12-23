@@ -239,15 +239,18 @@ Obtain **explicit user approval** for competing overlapping implementations, sco
 Keep one parent `cwd` and task with `collab_mode: "standard"`. Pin `base_ref` to a shared commit SHA and record the
 baseline brief and consultation session UUID. Uncommitted parent edits do not travel with the base.
 Use Template 10 with a distinct brief and fresh worker ID per candidate. Choose one command per lane.
+Optionally add `--worker-label "$worker_label"` for the primary worker label in parallel batch nodes.
+Use a concise Chinese role or candidate title, preferably up to 16 Chinese characters (maximum 32 characters).
+Omit the flag on isolated `resume` to inherit the saved label, or pass a new label to replace it.
 
 ```bash
 python3 "$bridge" run --cwd "$repo" --task-id "$task" --collab-mode standard \
-  --isolated-worker "$worker" --base-ref "$base_ref" --schema run --prompt-file "$brief"
+  --isolated-worker "$worker" --worker-label "$worker_label" --base-ref "$base_ref" --schema run --prompt-file "$brief"
 ```
 Alternatively, fork each strategy from the same verified baseline session.
 ```bash
 python3 "$bridge" fork --session "$consult_session" --cwd "$repo" --task-id "$task" --collab-mode standard \
-  --isolated-worker "$worker" --base-ref "$base_ref" --schema run --prompt-file "$brief"
+  --isolated-worker "$worker" --worker-label "$worker_label" --base-ref "$base_ref" --schema run --prompt-file "$brief"
 ```
 
 Never combine `--isolated-worker` with `--worktree`. Save each child `session_id`, `worker_id`, `run_id` and `worktree_path`.

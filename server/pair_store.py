@@ -49,6 +49,7 @@ PLAYBOOK_STATUSES = ("pending", "enabled")
 PLAYBOOK_MAX_ITEMS = 30
 PLAYBOOK_MAX_BYTES = 16 * 1024
 PLAYBOOK_RULE_MAX_CHARS = 500
+WORKER_LABEL_MAX_CHARS = 32
 CODEX_RUNNING_PHASES = ("consulting", "codex_coding", "cross_reviewing", "codex_fixing")
 OPEN_PHASES = (
     "planning", "consulting", "awaiting_approval", "codex_coding",
@@ -787,12 +788,28 @@ def new_task_id() -> str:
     return f"{datetime.now().strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
 
 
+def normalize_worker_label(value: object) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or re.search(r"[\ud800-\udfff]", value):
+        raise ValueError("Invalid worker_label")
+    label = " ".join(re.sub(r"[\x00-\x1f\x7f]", " ", value).split())
+    if not label or len(label) > WORKER_LABEL_MAX_CHARS:
+        raise ValueError(f"worker_label must contain 1 to {WORKER_LABEL_MAX_CHARS} characters")
+    return label
+
+
 def _update_worker(task: dict[str, Any], update: dict[str, Any], event: dict[str, Any] | None,
                    directory: Path) -> None:
     """Merge one lane under the task lock and let the last finishing run hand off the task"""
     wid = update.get("worker_id")
     if not _valid_archive_key(wid) or len(wid) > 40:
         raise ValueError("Invalid worker_id")
+    update = dict(update)
+    if "worker_label" in update:
+        label = normalize_worker_label(update.pop("worker_label"))
+        if label is not None:
+            update["worker_label"] = label
     workers = task.setdefault("workers", [])
     worker = next((w for w in workers if w["worker_id"] == wid), None)
     if worker is None:
@@ -942,6 +959,10 @@ def upsert_task_event(
             ev = dict(event)
             if worker_update is not None:
                 ev.setdefault("worker_id", worker_update["worker_id"])
+                saved_worker = next((w for w in target.get("workers") or []
+                                     if w.get("worker_id") == ev["worker_id"]), {})
+                if saved_worker.get("worker_label"):
+                    ev.setdefault("worker_label", saved_worker["worker_label"])
             if increment_round:
                 ev["round_num"] = target["round_num"]
                 if isinstance(ev.get("title"), str):
@@ -1128,12 +1149,17 @@ def repair_and_enrich_task(
     """Build a repaired read view without rewriting old tasks or their nested events."""
     events = [dict(event) for event in task.get("events") or []]
     view = dict(task, events=events, workers=[dict(w) for w in task.get("workers") or []])
+    labels = {w["worker_id"]: w["worker_label"] for w in view["workers"]
+              if w.get("worker_id") and w.get("worker_label")}
     view["collab_mode"] = task.get("collab_mode") or "standard"
     depth = task.get("collab_depth")
     view["collab_depth"] = depth if depth in COLLAB_DEPTHS else None
     view.update(effort_settings(task.get("effort_override")))
     sessions: dict[str, list[dict[str, Any]]] = {}
     for run in events:
+        wid = run.get("worker_id")
+        if wid in labels:
+            run.setdefault("worker_label", labels[wid])
         if run.get("kind") != "codex_done":
             continue
         if run.get("title"):
@@ -1219,8 +1245,9 @@ def _task_card(task: dict[str, Any]) -> dict[str, Any]:
         "file_changes": task["file_changes"][:25],
         "summary": task.get("summary") or "",
         "worker_count": len(task["workers"]),
-        "workers": [{k: w[k] for k in ("worker_id", "run_id", "session_id", "status", "branch",
-                                       "worktree_branch", "worktree_path", "commits_ahead", "dirty") if k in w}
+        "workers": [{k: w[k] for k in ("worker_id", "worker_label", "run_id", "session_id", "status", "branch",
+                                       "worktree_branch", "worktree_path", "base_commit", "base_ref",
+                                       "commits_ahead", "dirty") if k in w}
                     for w in task["workers"]],
         "event_count": len(events),
         "codex_run_count": len(codex_runs),
