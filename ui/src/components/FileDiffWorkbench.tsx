@@ -16,7 +16,8 @@ import type { FileDiff, TaskRecord } from "../types";
 import { DiffView } from "./DiffView";
 import { DraftBar } from "./ReviewNotes";
 import { CopyButton, Feedback, Notice, copyText } from "./Feedback";
-import { Delta, FileListView, GitStatus, fileKind, fileTotals, type ChangedFile } from "./FileListView";
+import { Delta, FileListView, GitStatus, fileKind, fileTotals, primarySource, projectFile,
+  type ChangedFile } from "./FileListView";
 
 const sources = { archive: "归档快照", working_tree: "工作区实时", commit: "提交", untracked: "新增文件" };
 type DiffMode = "unified" | "split";
@@ -40,6 +41,44 @@ function FileFilterSelect({ value, counts, onChange }: {
     <SelectContent aria-label="文件状态" className="w-36">
       {filters.map(([key, name]) => <SelectItem key={key} value={key} label={name}>
         {name}<Badge variant="secondary" className="ml-auto px-1.5 py-0 tabular-nums">{counts[key]}</Badge>
+      </SelectItem>)}
+    </SelectContent>
+  </Select>;
+}
+
+interface SourceOption { key: string; label: string; count: number }
+
+function sourceOptions(task: TaskRecord, files: ChangedFile[]): SourceOption[] {
+  const groups = new Map<string, SourceOption>();
+  for (const file of files) {
+    for (const { key, label } of file.sources ?? []) {
+      const group = groups.get(key) ?? { key, label, count: 0 };
+      group.count++;
+      groups.set(key, group);
+    }
+  }
+  if (!groups.size || (groups.size === 1 && groups.has("main"))) return [];
+  const keys = new Set(["main", ...(task.workers ?? []).map(worker => `worker:${worker.worker_id}`)]);
+  for (const event of task.events) if (event.worker_id) keys.add(`worker:${event.worker_id}`);
+  for (const key of groups.keys()) keys.add(key);
+  return [{ key: "all", label: "全部来源", count: files.length },
+    ...Array.from(keys).flatMap(key => groups.get(key) ?? [])];
+}
+
+function SourceFilterSelect({ options, value, onChange }: {
+  options: SourceOption[]; value: string; onChange: (key: string) => void;
+}): JSX.Element {
+  const label = options.find(option => option.key === value)?.label;
+  return <Select<string> value={value} onValueChange={next => {
+    if (next && next !== value) onChange(next);
+  }}>
+    <SelectTrigger size="sm" className="source-filter text-xs" aria-label={`按来源筛选，${label}`} title={label}>
+      <SelectValue className="truncate">{label}</SelectValue>
+    </SelectTrigger>
+    <SelectContent aria-label="文件来源" className="w-56 max-w-[var(--available-width)]">
+      {options.map(option => <SelectItem key={option.key} value={option.key} label={option.label}>
+        <span className="truncate" title={option.label}>{option.label}</span>
+        <Badge variant="secondary" className="ml-auto px-1.5 py-0 tabular-nums">{option.count}</Badge>
       </SelectItem>)}
     </SelectContent>
   </Select>;
@@ -183,20 +222,37 @@ export function FileDiffWorkbench({
     if (missing.length) setDrafts(rows => rows.map(row => missing.includes(row) ? { ...row, stale: true } : row));
   }, [drafts, task, files, baseRun, jump, setDrafts]);
 
+  const options = baseRun ? [] : sourceOptions(task, files);
+  const hasWorkerSources = options.length > 0;
+  const [source, setSource] = useState("all");
+  const sourceFilter = options.some(option => option.key === source) ? source : "all";
+  useEffect(() => {
+    if (source !== sourceFilter) setSource(sourceFilter);
+  }, [source, sourceFilter]);
+  const scopedFiles = sourceFilter === "all" ? files : files.flatMap(file => {
+    const match = file.sources?.find(item => item.key === sourceFilter);
+    return match ? projectFile(file, match) : [];
+  });
   const needle = query.trim().toLowerCase();
   const counts: Record<Filter, number> = { all: 0, added: 0, modified: 0, deleted: 0 };
   const matches: ChangedFile[] = [];
-  for (const file of files) {
+  for (const file of scopedFiles) {
     if (!file.path.toLowerCase().includes(needle)) continue;
     const kind = fileKind(file.status);
     counts.all++;
     counts[kind]++;
     if (filter === "all" || filter === kind) matches.push(file);
   }
-  const path = jump?.file_path ?? matches.find(file => file.path === selected)?.path ?? matches[0]?.path;
-  const runId = jump ? jump.run_id || undefined : baseRun;
+  const selectedFile = matches.find(file => file.path === selected) ?? matches[0];
+  const path = jump?.file_path ?? selectedFile?.path;
+  const activeSource = !baseRun && !jump && selectedFile?.sources?.length
+    ? primarySource(selectedFile.sources) : undefined;
+  const runId = jump ? jump.run_id || undefined : baseRun ?? activeSource?.runId;
+  const effectiveOpenBasePath = activeSource
+    ? activeSource.workerId ? activeSource.openBasePath ?? "" : task.cwd
+    : runId === baseRun && openBasePath ? openBasePath : editorBase(task, runId);
   const otherScope = jump && (runId !== baseRun || !matches.some(file => file.path === path));
-  const totals = fileTotals(files);
+  const totals = fileTotals(scopedFiles);
   return <div className="workbench">
     <DraftBar task={task} onJump={({ id, file_path, run_id }) => {
       setFilter("all"); setQuery(""); setSelected(file_path); setJump({ id, file_path, run_id });
@@ -205,7 +261,7 @@ export function FileDiffWorkbench({
       ? <div className="diff-stat"><pre tabIndex={0} aria-label="Git 变更统计">{diffStat}</pre></div>
       : <div className="empty"><FolderOpen strokeWidth={1.75} />当前任务暂无改动文件</div>) : <>
       <div className="diff-toolbar">
-        <div className="row diff-total"><FileCode2 strokeWidth={1.75} />共 {files.length} 个文件
+        <div className="row diff-total"><FileCode2 strokeWidth={1.75} />共 {scopedFiles.length} 个文件
           <Delta {...totals} />
         </div>
         <div className="row diff-filters">
@@ -217,6 +273,8 @@ export function FileDiffWorkbench({
             {query && <Button variant="ghost" size="icon-sm" className="absolute right-0" aria-label="清除文件搜索"
               onClick={() => { setQuery(""); search.current?.focus(); }}><X className="size-3.5" /></Button>}
           </div>
+          {hasWorkerSources && <SourceFilterSelect options={options} value={sourceFilter}
+            onChange={value => { setJump(undefined); setSource(value); }} />}
           <FileFilterSelect value={filter} counts={counts} onChange={value => { setJump(undefined); setFilter(value); }} />
         </div>
         <ToggleGroup<DiffMode> value={[mode]} onValueChange={next => { if (next[0]) setMode(next[0]); }}
@@ -236,9 +294,9 @@ export function FileDiffWorkbench({
         <Button variant="link" size="xs" onClick={() => setJump(undefined)}>返回原对比</Button>
       </div>}
       {!matches.length && !jump ? <div className="empty">没有匹配的文件
-        <Button variant="link" size="xs" onClick={() => { setFilter("all"); setQuery(""); }}>重置筛选</Button>
+        <Button variant="link" size="xs" onClick={() => { setSource("all"); setFilter("all"); setQuery(""); }}>重置筛选</Button>
       </div> : <div className="diff-layout" data-dual="true">
-        <FileListView files={matches} selected={path} onSelect={name => {
+        <FileListView files={matches} showSources={hasWorkerSources} selected={path} onSelect={name => {
           // 运行时再次点击同一文件也要读取磁盘上的最新内容
           if (live && name === path) setReload(value => value + 1);
           setJump(undefined);
@@ -246,7 +304,7 @@ export function FileDiffWorkbench({
         }} />
         {path && <div className="viewer" key={JSON.stringify([task.workspace_key, task.task_id, runId ?? "", path])}>
           <Viewer task={task} path={path} runId={runId} split={split} revision={revision} live={live}
-            openBasePath={runId === baseRun && openBasePath ? openBasePath : editorBase(task, runId)}
+            openBasePath={effectiveOpenBasePath}
             reload={reload} jump={jump} />
         </div>}
       </div>}
