@@ -207,7 +207,6 @@ function WorkerTrigger({ row, index }: { row: WorkerRowData; index: number }): J
   const status = workerStatus(row);
   const branch = (worker.worktree_branch || worker.branch)?.trim() || undefined;
   const shortBranch = branch ? shortBranchName(branch) : undefined;
-  const tokenDetails = row.tokenUsage && usageTitle(row.tokenUsage);
   const roundLabel = workerRoundLabel(row);
   const summary = !isRunning && workerSummary(row.latestTurn?.done ?? row.latestDone);
   return <CollapsibleTrigger type="button" className={cn(
@@ -245,9 +244,6 @@ function WorkerTrigger({ row, index }: { row: WorkerRowData; index: number }): J
             <Clock3 className="size-3.5" strokeWidth={1.75} aria-hidden="true" />{fmtDuration(row.durationSec)}
           </span>
         )}
-        {row.tokens != null && <span className="inline-flex items-center gap-1" title={tokenDetails || undefined}>
-          <Coins className="size-3.5" strokeWidth={1.75} aria-hidden="true" />{fmtTokens(row.tokens)} tok
-        </span>}
         {(row.fileCount > 0 || row.added != null) && <span className="inline-flex items-center gap-1">
           <FileCode2 className="size-3.5" strokeWidth={1.75} aria-hidden="true" />{row.fileCount} 文件
           <Delta added={row.added} deleted={row.deleted} />
@@ -268,16 +264,21 @@ function TurnDetail({ event, role }: { event?: TimelineEvent; role: "dispatch" |
   if (!event?.detail.trim()) return null;
   const dispatch = role === "dispatch";
   const Logo = dispatch ? AntigravityLogo : CodexLogo;
-  return <div className="mt-2.5 first:mt-0">
-    <div className="flex flex-wrap items-center justify-between gap-1 text-xs text-muted-foreground">
-      <span className="inline-flex items-center gap-1.5" data-tone={dispatch ? "blue" : "green"}>
-        <span className="inline-grid size-4 shrink-0 place-items-center rounded-full bg-[var(--tint)] text-[var(--accent-text)] [&_svg]:size-2.5" aria-hidden="true">
+  return <div className="mt-3.5 first:mt-0">
+    <div data-tone={dispatch ? "blue" : "green"}
+      className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-md border-l-[3px] border-l-[var(--tone-accent)] bg-[color-mix(in_srgb,var(--tone-accent)_8%,var(--surface))] px-2.5 py-1.5">
+      <span className="inline-flex min-w-0 items-center gap-2">
+        <span className="inline-grid size-6 shrink-0 place-items-center rounded-md bg-[var(--tint)] text-[var(--accent-text)] [&_svg]:size-[15px]" aria-hidden="true">
           <Logo />
         </span>
-        <strong className="font-semibold text-[var(--accent-text)]">{dispatch ? "Antigravity" : "Codex"}</strong>
-        <span className="text-muted-foreground">· {dispatch ? "派工单" : "汇报"}</span>
+        <strong className="text-[13.5px] font-semibold text-[var(--accent-text)]">{dispatch ? "Antigravity" : "Codex"}</strong>
+        <Badge tone={dispatch ? "blue" : "green"} shape="chip" className="font-medium">
+          {dispatch ? "派工单" : "汇报"}
+        </Badge>
       </span>
-      <time dateTime={event.timestamp} title={event.timestamp}>{fmtShortTime(event.timestamp)}</time>
+      <time dateTime={event.timestamp} title={event.timestamp} className="text-xs tabular-nums text-muted-foreground">
+        {fmtShortTime(event.timestamp)}
+      </time>
     </div>
     <EventDetail text={event.detail} />
   </div>;
@@ -301,6 +302,7 @@ function WorkerRow({ row, index, task, revision }: WorkerContext & { row: Worker
   const model = liveRun?.model || latestTurn?.done?.model || latestTurn?.dispatch?.model;
   const effort = liveRun?.effort || latestTurn?.done?.effort || latestTurn?.dispatch?.effort;
   const modelLabel = [model, effort].filter(Boolean).join(" · ");
+  const tokenDetails = row.tokenUsage && usageTitle(row.tokenUsage);
   const sessionId = liveRun?.session_id || latestTurn?.done?.session_id || latestTurn?.dispatch?.session_id || worker.session_id;
   const canInspect = Boolean(row.inspectRunId && (row.files.length > 0 || worker.diff_stat.trim()));
 
@@ -317,6 +319,20 @@ function WorkerRow({ row, index, task, revision }: WorkerContext & { row: Worker
             <GitCommitHorizontal className="size-3.5" strokeWidth={1.75} aria-hidden="true" />{worker.commits_ahead} 提交
           </span>
         )}
+        {row.tokens != null && (tokenDetails ? (
+          <Tooltip>
+            <TooltipTrigger render={
+              <span tabIndex={0} className={cn("inline-flex cursor-help items-center gap-1 rounded-sm tabular-nums", focusRing)} />
+            }>
+              <Coins className="size-3.5" strokeWidth={1.75} aria-hidden="true" />{fmtTokens(row.tokens)} tok
+            </TooltipTrigger>
+            <TooltipContent className="whitespace-pre-line tabular-nums">{tokenDetails}</TooltipContent>
+          </Tooltip>
+        ) : (
+          <span className="inline-flex items-center gap-1 tabular-nums">
+            <Coins className="size-3.5" strokeWidth={1.75} aria-hidden="true" />{fmtTokens(row.tokens)} tok
+          </span>
+        ))}
         {sessionId && <SessionButton id={sessionId} />}
         {canInspect && <Button variant={showDiff ? "secondary" : "outline"} size="xs" aria-expanded={showDiff}
           className="ml-auto" onClick={() => setShowDiff(v => !v)}>
