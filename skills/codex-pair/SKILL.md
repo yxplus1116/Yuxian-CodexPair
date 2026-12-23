@@ -238,6 +238,10 @@ interruption. Wait for the actual result, inspect partial edits and respect the 
 Obtain **explicit user approval** for competing overlapping implementations, scope and comparison criteria before dispatch.
 Keep one parent `cwd` and task with `collab_mode: "standard"`. Pin `base_ref` to a shared commit SHA and record the
 baseline brief and consultation session UUID. Uncommitted parent edits do not travel with the base.
+
+- For approved lanes with disjoint file scopes and no new shared types or function signatures, launch **all isolated worktrees simultaneously in a single wave** from the same pinned `base_ref`.
+- If lanes need new shared types or function signatures to typecheck independently, first run a **types-and-stubs-only contract round** (about 3 minutes). Include only type definitions and empty stubs, with no business or aggregation logic. Commit and merge that checkpoint, pin `base_ref` to the resulting SHA, then launch **all implementation worktrees simultaneously in a single wave**.
+
 Use Template 10 with a distinct brief and fresh worker ID per candidate. Choose one command per lane.
 Optionally add `--worker-label "$worker_label"` for the primary worker label in parallel batch nodes.
 Use a concise Chinese role or candidate title, preferably up to 16 Chinese characters (maximum 32 characters).

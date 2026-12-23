@@ -730,9 +730,9 @@ sys.exit(int(os.environ.get("CLI_EXIT", 0)))
         session = "11111111-1111-4111-8111-111111111111"
         for mode, phase, kind, action, title, next_phase in (
             ("consult", None, "consult", "邀请 Codex 共议方案", "Codex 反馈共议意见", "planning"),
-            ("run", None, "dispatch", "向 Codex 下达施工任务", "Codex 完成第 1 轮施工", "reviewing"),
-            ("fork", None, "dispatch", "向 Codex 下达施工任务", "Codex 完成第 1 轮施工", "reviewing"),
-            ("resume", "codex_coding", "dispatch", "向 Codex 补充指令", "Codex 完成第 1 轮施工", "reviewing"),
+            ("run", None, "dispatch", "向 Codex 下达开发任务", "Codex 完成第 1 轮开发", "reviewing"),
+            ("fork", None, "dispatch", "向 Codex 下达开发任务", "Codex 完成第 1 轮开发", "reviewing"),
+            ("resume", "codex_coding", "dispatch", "向 Codex 补充指令", "Codex 完成第 1 轮开发", "reviewing"),
             ("resume", "codex_fixing", "review_fix", "请 Codex 按审查意见返工", "Codex 完成返工修复", "reviewing"),
             ("resume", "consulting", "consult", "邀请 Codex 共议方案", "Codex 反馈共议意见", "reviewing"),
             ("review", None, "cross_review", "邀请 Codex 反向审查", "Codex 反馈审查意见", "reviewing"),
@@ -3148,12 +3148,90 @@ class WorktreeRegistryTests(GitSandbox):
         card, = state["history"]
         self.assertEqual(card["worker_count"], 2)
         self.assertNotIn("file_changes", card["workers"][0])
-        for view in (task, state["active_task"], card):
+        self.assertEqual(card["changed_files"], ["a.txt", "other.txt"])
+        self.assertEqual(card["file_changes"], [parent, dict(parent, path="other.txt")])
+        for view in (task, state["active_task"]):
             self.assertEqual(view["changed_files"], ["a.txt"])
             self.assertEqual(view["file_changes"], [parent])
+        for view in (task, state["active_task"], card):
             self.assertEqual((view["codex_session_id"], view["git_branch"]), ("parent", "main"))
             self.assertEqual(view["workers"][0]["session_id"], "child")
         self.assertEqual(store.load_tasks(self.key), [task])
+
+    def test_live_worker_snapshots_are_read_only(self):
+        row = wt.create_worktree(self.cwd, self.key, "task", "one")
+        path = Path(row["worktree_path"])
+        (path / "a.txt").write_text("live edit\n")
+        parent = dict(path="parent.txt", status="M", added=1, deleted=0, is_binary=False)
+        saved = dict(row, run_id="old", status="completed", changed_files=["old.txt"],
+                     file_changes=[dict(parent, path="old.txt")])
+        store.upsert_task_event(cwd=self.cwd, task_id="task", changed_files=["parent.txt"], file_changes=[parent])
+        store.upsert_task_event(cwd=self.cwd, task_id="task", worker_update=saved)
+        archive = self.archive / "tasks.json"
+        before = archive.read_bytes()
+        baseline = store.build_dashboard_state(self.key)
+        run = dict(worker_id="one", task_id="task", running=True, mode="resume", run_id="new")
+        store.write_live_status(self.key, run)
+        with patch.object(wt, "diff_worktree", wraps=wt.diff_worktree) as diff:
+            state = store.build_dashboard_state(self.key)
+            diff.assert_called_once_with(path, row["base_commit"])
+        active = state["active_task"]
+        worker, = active["workers"]
+        self.assertEqual((worker["status"], worker["run_id"]), ("running", "new"))
+        self.assertEqual(worker["changed_files"], ["a.txt"])
+        self.assertEqual(worker["file_changes"], [dict(parent, path="a.txt", deleted=3)])
+        self.assertTrue(worker["dirty"])
+        self.assertIn("a.txt", worker["diff_stat"])
+        self.assertEqual((worker["commits_ahead"], worker["head"]), (0, self.head))
+        self.assertEqual(active["changed_files"], ["parent.txt"])
+        self.assertEqual(active["file_changes"], [parent])
+        for key in ("changed_files", "file_changes", "workers"):
+            self.assertEqual(state["history"][0][key], baseline["history"][0][key])
+        for error in (RuntimeError, OSError):
+            with self.subTest(error=error), patch.object(wt, "diff_worktree", side_effect=error):
+                fallback = store.build_dashboard_state(self.key)
+                self.assertEqual(fallback["active_task"]["workers"], baseline["active_task"]["workers"])
+        self.assertEqual(archive.read_bytes(), before)
+
+    def test_transient_workers_prefer_active_runs_and_filter_tasks(self):
+        store.upsert_task_event(cwd=self.cwd, task_id="task")
+        run = dict(worker_id="new", running=True, run_id="current", worktree_path=str(self.cwd),
+                   base_commit=self.head, worker_label="后端")
+        live = dict(run, run_id="stale", active_runs=[
+            run, dict(run, worker_id="other", task_id="other"), dict(run, worker_id="done", running=False),
+            dict(run, worker_id="missing"), dict(run, worker_id="incomplete", base_commit=None)])
+        snap = dict(changed_files=[], file_changes=[], diff_stat="", dirty=False, commits_ahead=0, head=self.head)
+        with patch.object(store, "read_live_status", return_value=live), \
+                patch.object(wt, "diff_worktree", side_effect=[snap, OSError()]) as diff:
+            state = store.build_dashboard_state(self.key)
+            self.assertEqual(diff.call_count, 2)
+        worker, = state["active_task"]["workers"]
+        self.assertEqual((worker["worker_id"], worker["run_id"], worker["worker_label"]), ("new", "current", "后端"))
+        self.assertEqual(state["history"][0]["workers"], [])
+
+    def test_card_uses_latest_worker_snapshots_and_parent_stats(self):
+        parent = dict(path="a", status="M", added=1, deleted=0, is_binary=False)
+        shared = dict(parent, path="shared")
+        task = dict(changed_files=["a"], file_changes=[parent], workers=[
+            dict(worker_id="one", status="merged", changed_files=["shared"],
+                 file_changes=[dict(parent, added=9), shared, dict(parent, path="one")]),
+            dict(worker_id="two", status="blocked", file_changes=[dict(shared, added=2)]),
+            dict(worker_id="three", status="removed")], events=[
+            dict(kind="codex_done", worker_id=wid, file_changes=[dict(parent, path=name)])
+            for wid, name in (("one", "ignored"), ("three", "old"), ("three", "three"), ("four", "four"))])
+        before = json.dumps(task)
+        card = store.summarize_task_card(task)
+        self.assertEqual(json.dumps(task), before)
+        self.assertEqual(card["changed_files"], ["a", "shared", "one", "three", "four"])
+        self.assertEqual(card["file_changes"], [parent, dict(shared, added=2), dict(parent, path="one"),
+                                                dict(parent, path="three"), dict(parent, path="four")])
+        for worker in card["workers"]:
+            self.assertNotIn("file_changes", worker)
+        task["workers"].append(dict(worker_id="bulk", file_changes=[dict(parent, path=str(i)) for i in range(30)]))
+        card = store.summarize_task_card(task)
+        expected = ["a", "shared", "one", "three"] + [str(i) for i in range(21)]
+        self.assertEqual(card["changed_files"], expected)
+        self.assertEqual([c["path"] for c in card["file_changes"]], expected)
 
     def test_other_live_runs_keep_coding(self):
         """Only another active run on this task can delay the final handoff"""
