@@ -191,7 +191,7 @@ def control_run(
             continue
         candidates[key] = (path, run)
     if not candidates:
-        raise ValueError("No controllable run with a verified live socket. Start run or resume with --live-control")
+        raise ValueError("No controllable run with a verified live socket (turn may have finished or used --no-live-control)")
     if len(candidates) != 1:
         raise ValueError("Multiple controllable runs. Specify run_id with --run-id")
     key, (path, run) = candidates.popitem()

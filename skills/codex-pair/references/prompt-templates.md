@@ -6,7 +6,8 @@ Start a fresh `run --schema run` for a new request or post-merge iteration. For 
 
 Keep the model and effort defaults in `~/.codex/config.toml` for `run`, `resume`, `fork`, `consult` and `review`. Pass `--model` or `--effort` (`-e`) only for explicit user overrides.
 Antigravity announces the depth and records it via `open_codex_pair` field `collab_depth` or `--collab-depth` (`fast`, `pair`, `deep`, `critical`). Omit depth on resume to preserve it. Every Track B plan still needs approval.
-For isolated continuations, retain the parent `--cwd`, `--task-id`, `--isolated-worker` and pinned `--base-ref` on every coding or fix resume. Use the child's session UUID.
+For isolated continuations, retain the parent `--cwd`, `--task-id`, `--isolated-worker "$worker"` and pinned `--base-ref` on every coding or fix resume. Use the child's session UUID.
+Isolated `resume` inherits the saved label automatically. Pass `--worker-label "<职责或方案简称>"` only to set or replace it.
 
 ## Active Handoff Guardrail
 
@@ -399,7 +400,10 @@ Apply the Active Handoff Guardrail. Identify any remaining gap in the JSON resul
 ## Template 10 — Isolated Candidate / Fork Race
 
 After explicit approval, use the [managed worktree commands](../SKILL.md#4-prepare-and-dispatch) with `--schema run` and a distinct `--isolated-worker "$worker"` for each `run` or `fork`.
+Optionally add `--worker-label "<职责或方案简称>"` alongside the worker ID. Prefer up to 16 Chinese characters (maximum 32 characters). Isolated `resume` inherits the label automatically.
 Give every candidate the same pinned base, constraints and checks. When forking, use the same baseline `--session`.
+Launch all approved, disjoint lanes without new shared types or signatures simultaneously in one wave from the same pinned `base_ref`.
+If independent typechecking needs new shared types or signatures, first commit and merge a brief (~3-minute) checkpoint containing only type definitions and empty stubs (no business or aggregation logic), then launch all implementation lanes together from that pinned checkpoint.
 Keep the Active Handoff Guardrail and add the UI guardrail for visual changes.
 
 ```markdown

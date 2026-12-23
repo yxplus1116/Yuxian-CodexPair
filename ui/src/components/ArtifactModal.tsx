@@ -1,15 +1,19 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { createPortal } from "react-dom";
+import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { ChevronDown, Clock3, FileCode2, FileJson2, FileText, MessageSquareText, Terminal, X } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { Dialog, DialogClose, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { getArtifact } from "../mcp";
 import type { Artifact, TaskRecord, TimelineEvent } from "../types";
-import { useOverlay, type Overlay } from "../useOverlay";
-import { fmtDuration, fmtShortTime, formatDurationInText } from "../utils/format";
+import { fmtDuration, fmtShortTime } from "../utils/format";
 import { CopyButton, Notice } from "./Feedback";
 import { FileDiffWorkbench } from "./FileDiffWorkbench";
 import { Delta, eventFiles, fileTotals, type ChangedFile } from "./FileListView";
 import { MarkdownView } from "./MarkdownView";
 import { TerminalLogView } from "./TerminalLogView";
+import { buildDispatchKindMap, deriveEventTitle } from "./timelineTitles";
 
 /** 同一组定义驱动时间轴按钮和弹窗标签，缺失的材料不提供入口 */
 const tabs = [
@@ -62,7 +66,7 @@ function ResultJson({ text }: { text: string }): JSX.Element {
   if (!formatted.trim()) return <div className="empty">结构化结果为空</div>;
   return <>
     <div className="artifact-tools">
-      <CopyButton className="action" label=" JSON" text={formatted}>复制 JSON</CopyButton>
+      <CopyButton label=" JSON" text={formatted}>复制 JSON</CopyButton>
     </div>
     <pre className="result-json" tabIndex={0} aria-label="结构化结果"><code>{formatted}</code></pre>
   </>;
@@ -100,7 +104,7 @@ function ArtifactText({ event, kind }: { event: TimelineEvent; kind: TextTab }):
       <ResultJson text={text ?? JSON.stringify(event.structured_result, null, 2)} />}
     {kind !== "result" && text != null && (kind === "log" ? <TerminalLogView text={text} onReload={reload} /> : <>
       <div className="artifact-tools">
-        <CopyButton className="action" label={kind === "prompt" ? "派工单" : "汇报"} text={text}>复制全文</CopyButton>
+        <CopyButton label={kind === "prompt" ? "派工单" : "汇报"} text={text}>复制全文</CopyButton>
       </div>
       <MarkdownView text={text} />
     </>)}
@@ -110,110 +114,66 @@ function ArtifactText({ event, kind }: { event: TimelineEvent; kind: TextTab }):
 /** 仅有原始统计的旧记录也能打开查看，不凭统计行猜测相对路径 */
 function ArtifactFiles({ task, event, files, revision }: Omit<EventProps, "actor"> & { files: ChangedFile[] }): JSX.Element {
   return <>
-    {event.diff_stat.trim() && <details className="diff-stat" open={!files.length}>
-      <summary className="row">Git 变更统计<ChevronDown strokeWidth={1.75} /></summary>
-      <pre tabIndex={0} aria-label="Git 变更统计">{event.diff_stat.trimEnd()}</pre>
-    </details>}
+    {event.diff_stat.trim() && <Collapsible className="diff-stat" defaultOpen={!files.length}>
+      <CollapsibleTrigger render={<Button variant="ghost" size="sm" />}
+        className="group/collapse w-full justify-start rounded-none px-3 focus-visible:ring-inset">
+        Git 变更统计<ChevronDown className="size-3.5 group-aria-expanded/collapse:rotate-180" />
+      </CollapsibleTrigger>
+      <CollapsibleContent>
+        <pre tabIndex={0} aria-label="Git 变更统计">{event.diff_stat.trimEnd()}</pre>
+      </CollapsibleContent>
+    </Collapsible>}
     {!!files.length && <FileDiffWorkbench task={task} files={files} runId={event.run_id} revision={revision} />}
   </>;
 }
 
-/** 退场时保留选中材料和内部滚动位置，直到对话框自身动画结束 */
-interface ModalProps extends EventProps, Pick<Overlay<Tab>, "state" | "close" | "onAnimationEnd"> {
+interface ModalProps extends EventProps {
   files: ChangedFile[];
   available: Tab[];
   initial: Tab;
+  finalFocus: RefObject<HTMLButtonElement>;
 }
 
-/** 独立挂载到 body，避免时间轴裁切。卸载后恢复进入弹窗前的焦点和滚动设置 */
 function ArtifactModal({
-  task, event, actor, files, revision, available, initial, state, close, onAnimationEnd,
+  task, event, actor, files, revision, available, initial, finalFocus,
 }: ModalProps): JSX.Element {
-  const [current, setCurrent] = useState(initial);
-  const id = useId();
-  const panel = useRef<HTMLDivElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
-  const active = available.find(tab => tab.id === current.id) ?? available[0];
-
-  useLayoutEffect(() => {
-    const previous = document.activeElement;
-    const overflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    closeButton.current?.focus({ preventScroll: true });
-    return () => {
-      document.body.style.overflow = overflow;
-      if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true });
-    };
-  }, []);
-
-  /** 展开的组合框先处理 Escape，其余情况由弹窗先于历史回放处理，Tab 只在弹窗内循环 */
-  useEffect(() => {
-    function navigate(e: globalThis.KeyboardEvent): void {
-      if (e.isComposing || !panel.current) return;
-      if (e.key === "Escape") {
-        if (e.target instanceof Element && e.target.closest('[role="combobox"][aria-expanded="true"]')) return;
-        e.preventDefault();
-        close();
-      } else if (e.key === "Tab") {
-        const items = Array.from(panel.current.querySelectorAll<HTMLElement>(
-          'button:enabled, input:enabled, textarea:enabled, summary, [tabindex="0"]',
-        )).filter(item => item.tabIndex >= 0 && item.getClientRects().length);
-        const index = items.findIndex(item => item === document.activeElement);
-        if (index === -1 || index === (e.shiftKey ? 0 : items.length - 1)) {
-          e.preventDefault();
-          items[e.shiftKey ? items.length - 1 : 0]?.focus();
-        }
-      }
-    }
-    window.addEventListener("keydown", navigate, true);
-    return () => window.removeEventListener("keydown", navigate, true);
-  }, [close]);
-
-  /** 方向键在当前事件实际具备的材料之间循环 */
-  function switchTab(e: KeyboardEvent<HTMLDivElement>): void {
-    let index = available.indexOf(active);
-    if (e.key === "ArrowRight") index = (index + 1) % available.length;
-    else if (e.key === "ArrowLeft") index = (index + available.length - 1) % available.length;
-    else if (e.key === "Home") index = 0;
-    else if (e.key === "End") index = available.length - 1;
-    else return;
-    e.preventDefault();
-    setCurrent(available[index]);
-    e.currentTarget.querySelectorAll("button")[index].focus();
-  }
-
-  return createPortal(<div className="modal-shade" data-state={state} onClick={e => { if (e.target === e.currentTarget) close(); }}>
-    <div className="artifact-modal" data-state={state} onAnimationEnd={onAnimationEnd}
-      role="dialog" aria-modal="true" aria-labelledby={id + "-title"} ref={panel}>
-      <header className="modal-title">
-        <h2 id={id + "-title"}>{formatDurationInText(event.title)}</h2>
-        <button ref={closeButton} className="icon" aria-label="关闭查看器" title="关闭查看器" onClick={close}>
-          <X strokeWidth={1.75} />
-        </button>
-        <div className="modal-meta wrap">
-          {actor}<time dateTime={event.timestamp}>{fmtShortTime(event.timestamp)}</time>
-          {event.duration_sec != null && <span className="row"><Clock3 strokeWidth={1.75} />{fmtDuration(event.duration_sec)}</span>}
-        </div>
-      </header>
-      <div className="artifact-tabs" role="tablist" aria-label="本轮材料" onKeyDown={switchTab}>
-        {available.map(tab => <button key={tab.id} id={id + tab.id} role="tab" aria-selected={active === tab}
-          tabIndex={active === tab ? 0 : -1} aria-controls={id + "-body"} onClick={() => setCurrent(tab)}>
-          <tab.icon strokeWidth={1.75} />{tab.label}{tab.id === "files" && <span className="tab-suffix">Diff</span>}
-        </button>)}
+  const dispatchKinds = useMemo(() => buildDispatchKindMap(task.events), [task.events]);
+  return <DialogContent initialFocus={closeButton} finalFocus={finalFocus} showCloseButton={false}
+    className="max-w-[min(1180px,calc(100vw-24px))] h-[min(86dvh,860px)] w-full p-0 gap-0 overflow-hidden">
+    <DialogHeader className="relative shrink-0 pb-2 pl-4 pr-12 pt-3">
+      <DialogTitle className="line-clamp-2">{deriveEventTitle(event, dispatchKinds)}</DialogTitle>
+      <DialogClose ref={closeButton} aria-label="关闭查看器" title="关闭查看器"
+        render={<Button variant="ghost" size="icon-sm" className="absolute right-2 top-2" />}>
+        <X strokeWidth={1.75} />
+      </DialogClose>
+      <div className="modal-meta wrap">
+        {actor}<time dateTime={event.timestamp}>{fmtShortTime(event.timestamp)}</time>
+        {event.duration_sec != null && <span className="row"><Clock3 strokeWidth={1.75} />{fmtDuration(event.duration_sec)}</span>}
       </div>
-      <div key={active.id} className="modal-body" role="tabpanel" id={id + "-body"} aria-labelledby={id + active.id}
-        tabIndex={0}>
-        {active.id === "files" ? <ArtifactFiles task={task} event={event} files={files} revision={revision} />
-          : <ArtifactText event={event} kind={active.id} />}
-      </div>
-    </div>
-  </div>, document.body);
+    </DialogHeader>
+    <Tabs defaultValue={initial.id} className="flex min-h-0 flex-1 flex-col">
+      <TabsList variant="underline" activateOnFocus aria-label="本轮材料"
+        className="shrink-0 overflow-x-auto px-2 max-[620px]:gap-0 max-[620px]:px-1">
+        {available.map(tab => <TabsTrigger key={tab.id} value={tab.id}
+          className="shrink-0 focus-visible:ring-inset max-[620px]:grow max-[620px]:px-2">
+          <tab.icon className="max-[620px]:hidden" strokeWidth={1.75} />{tab.label}
+          {tab.id === "files" && <span className="max-[620px]:hidden">Diff</span>}
+        </TabsTrigger>)}
+      </TabsList>
+      {available.map(tab => <TabsContent key={tab.id} value={tab.id} className="modal-body min-h-0 flex-1 focus-visible:ring-inset">
+        {tab.id === "files" ? <ArtifactFiles task={task} event={event} files={files} revision={revision} />
+          : <ArtifactText event={event} kind={tab.id} />}
+      </TabsContent>)}
+    </Tabs>
+  </DialogContent>;
 }
 
 /** 每轮只展示一个文件入口，材料在用户选择时才打开并读取 */
 export function EventActions(props: EventProps): JSX.Element | null {
   const { event } = props;
-  const { value: selected, show, state, close, onAnimationEnd } = useOverlay<Tab>("dialog-out");
+  const [selected, setSelected] = useState<Tab>();
+  const origin = useRef<HTMLButtonElement | null>(null);
   const files = eventFiles(event);
   const totals = fileTotals(files, event.diff_stat);
   const present = {
@@ -225,18 +185,21 @@ export function EventActions(props: EventProps): JSX.Element | null {
   };
   const available = tabs.filter(tab => present[tab.id]);
   if (!available.length) return null;
-  return <div className="event-actions">
-    {available.map(tab => <button key={tab.id} aria-haspopup="dialog" onClick={e => {
-      e.currentTarget.focus({ preventScroll: true });
-      show(tab);
-    }}>
-      <tab.icon strokeWidth={1.75} />{tab.label}
-      {tab.id === "files" && <>
-        {totals.count != null && <span className="count">{totals.count}</span>}
-        <Delta {...totals} />
-      </>}
-    </button>)}
-    {selected && <ArtifactModal {...props} initial={selected} available={available} files={files}
-      state={state} close={close} onAnimationEnd={onAnimationEnd} />}
-  </div>;
+  // 退场完成后再释放材料，保留当前页签、滚动位置和原入口。
+  return <Dialog onOpenChangeComplete={open => { if (!open) setSelected(undefined); }}>
+    <div className="mt-2.5 flex flex-wrap gap-2">
+      {available.map(tab => <DialogTrigger key={tab.id} render={<Button variant="outline" size="sm" className="max-w-full" />}
+        onClick={e => {
+          origin.current = e.currentTarget;
+          setSelected(tab);
+        }}>
+        <tab.icon strokeWidth={1.75} />{tab.label}
+        {tab.id === "files" && <>
+          {totals.count != null && <Badge variant="secondary" className="px-1.5 py-0">{totals.count}</Badge>}
+          <Delta {...totals} />
+        </>}
+      </DialogTrigger>)}
+    </div>
+    {selected && <ArtifactModal {...props} initial={selected} available={available} files={files} finalFocus={origin} />}
+  </Dialog>;
 }

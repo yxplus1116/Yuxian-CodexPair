@@ -207,7 +207,7 @@ python3 "$bridge" review --collab-mode review --uncommitted --cwd "$repo" \
   --task-id "$task" --title "$title" --prompt-file "$brief"
 ```
 
-- The default transport is native `codex exec --json` (JSONL). Bridge `--no-json` requests plain text from exec and leaves schemas intact.
+- `run`, `consult`, `fork` (with a prompt) and `resume` (with a resolved session UUID) enable live control by default via an on-demand `codex app-server` and per-run Unix socket, falling back to `codex exec --json` (JSONL) only before dispatch or when `--no-live-control`, `--no-json`, `--worktree` or an unresolved `resume` session is used. Native `review` uses `codex exec review --json`. Bridge `--no-json` requests plain text from exec and leaves schemas intact.
 - `run`, `resume` and `fork` have no schema by default. Pass `--schema run` every time for the
   [run contract](references/schemas/run-output.schema.json). These commands and `consult` accept `--image`.
   Schema options are mutually exclusive. `--output-schema <PATH>` selects a custom contract and `--no-schema`
@@ -220,8 +220,10 @@ python3 "$bridge" review --collab-mode review --uncommitted --cwd "$repo" \
 
 ### Live control
 
-When mid-turn guidance or interruption is desired, add `--live-control` to `run` or `resume --session "$session"`
-with an explicit UUID. A per-run `codex app-server` and short Unix socket exist only during the turn, with zero idle overhead.
+Live control is enabled by default on `run`, `consult`, `fork` (with a prompt) and `resume` (whenever a concrete session UUID
+is passed via `--session "$session"` or recorded for the workspace; explicit `--live-control` still requires a resolved UUID,
+while `--no-live-control` opts out directly to `codex exec`). A per-run `codex app-server` and short Unix socket exist only
+during the turn, with zero idle overhead.
 Fallback to exec is allowed only before dispatch. Never replay a possibly dispatched prompt after a transport failure.
 In another shell choose only the requested action. Use the parent workspace and verify the active `run_id` before sending.
 - `python3 "$bridge" steer --cwd "$repo" --run-id "$run_id" --message "Keep the existing API" --json`
@@ -236,16 +238,23 @@ interruption. Wait for the actual result, inspect partial edits and respect the 
 Obtain **explicit user approval** for competing overlapping implementations, scope and comparison criteria before dispatch.
 Keep one parent `cwd` and task with `collab_mode: "standard"`. Pin `base_ref` to a shared commit SHA and record the
 baseline brief and consultation session UUID. Uncommitted parent edits do not travel with the base.
+
+- For approved lanes with disjoint file scopes and no new shared types or function signatures, launch **all isolated worktrees simultaneously in a single wave** from the same pinned `base_ref`.
+- If lanes need new shared types or function signatures to typecheck independently, first run a **types-and-stubs-only contract round** (about 3 minutes). Include only type definitions and empty stubs, with no business or aggregation logic. Commit and merge that checkpoint, pin `base_ref` to the resulting SHA, then launch **all implementation worktrees simultaneously in a single wave**.
+
 Use Template 10 with a distinct brief and fresh worker ID per candidate. Choose one command per lane.
+Optionally add `--worker-label "$worker_label"` for the primary worker label in parallel batch nodes.
+Use a concise Chinese role or candidate title, preferably up to 16 Chinese characters (maximum 32 characters).
+Omit the flag on isolated `resume` to inherit the saved label, or pass a new label to replace it.
 
 ```bash
 python3 "$bridge" run --cwd "$repo" --task-id "$task" --collab-mode standard \
-  --isolated-worker "$worker" --base-ref "$base_ref" --schema run --prompt-file "$brief"
+  --isolated-worker "$worker" --worker-label "$worker_label" --base-ref "$base_ref" --schema run --prompt-file "$brief"
 ```
 Alternatively, fork each strategy from the same verified baseline session.
 ```bash
 python3 "$bridge" fork --session "$consult_session" --cwd "$repo" --task-id "$task" --collab-mode standard \
-  --isolated-worker "$worker" --base-ref "$base_ref" --schema run --prompt-file "$brief"
+  --isolated-worker "$worker" --worker-label "$worker_label" --base-ref "$base_ref" --schema run --prompt-file "$brief"
 ```
 
 Never combine `--isolated-worker` with `--worktree`. Save each child `session_id`, `worker_id`, `run_id` and `worktree_path`.

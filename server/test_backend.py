@@ -82,12 +82,17 @@ class Sandbox(unittest.TestCase):
         """Dispatch the actual bridge through an isolated CLI that never contacts Codex."""
         fake = self.root / "codex"
         fake.write_text(
-            f"#!{sys.executable}\nimport sys, json\nfrom pathlib import Path\nsys.stdin.read()\n"
+            f"#!{sys.executable}\nimport sys, json\nfrom pathlib import Path\n"
+            "if sys.argv[1:2] == ['app-server']: sys.exit(1)\n"
+            "sys.stdin.read()\n"
             "Path(__file__).with_name('args.json').write_text(json.dumps(sys.argv))\n"
             f"print({banner!r})\n{code}\nprint({body!r})\n"
         )
         fake.chmod(0o700)
-        subprocess.run([sys.executable, BRIDGE, *args, "--cwd", self.cwd, "--prompt", "test"],
+        cli = list(args)
+        if cli and cli[0] in ("run", "resume", "fork", "consult") and "--live-control" not in cli and "--no-live-control" not in cli:
+            cli.insert(1, "--no-live-control")
+        subprocess.run([sys.executable, BRIDGE, *cli, "--cwd", self.cwd, "--prompt", "test"],
                        env=dict(os.environ, CODEX_BIN=str(fake)), capture_output=True, check=True)
         return store.load_tasks(self.key)[0]
 
@@ -544,7 +549,10 @@ sys.exit(int(os.environ.get("CLI_EXIT", 0)))
             env["CLI_ANSWER"] = answer
         with tempfile.TemporaryDirectory(dir=self.root) as directory:
             summary = Path(directory) / "summary.json"
-            proc = subprocess.run([sys.executable, BRIDGE, *args, "--cwd", self.cwd, "--json-summary", summary],
+            cli = list(args)
+            if cli and cli[0] in ("run", "resume", "fork", "consult") and "--live-control" not in cli and "--no-live-control" not in cli:
+                cli.insert(1, "--no-live-control")
+            proc = subprocess.run([sys.executable, BRIDGE, *cli, "--cwd", self.cwd, "--json-summary", summary],
                                   env=env, capture_output=True, input=stdin, text=True, timeout=25)
             self.assertEqual(proc.returncode, exit_code, proc.stderr)
             record = json.loads(summary.read_text())
@@ -677,7 +685,7 @@ sys.exit(int(os.environ.get("CLI_EXIT", 0)))
               patch.object(codex_bridge, "CODEX_CONFIG_PATH", self.root / "no-config"),
               patch.object(store, "write_live_status", wraps=store.write_live_status) as publish,
               patch.object(sys, "stdout")):
-            self.assertEqual(codex_bridge.main(["consult", "--cwd", str(self.cwd), "--prompt", "Assess"]), 0)
+            self.assertEqual(codex_bridge.main(["consult", "--no-live-control", "--cwd", str(self.cwd), "--prompt", "Assess"]), 0)
         live = [entry.args[1] for entry in publish.call_args_list if entry.args[1].get("running")]
         self.assertEqual(live[1]["session_id"], "live-session")
         self.assertEqual([item["last_action"] for item in live[-2:]], ["正在运行自动化测试", "Read tests"])
@@ -718,6 +726,30 @@ sys.exit(int(os.environ.get("CLI_EXIT", 0)))
             self.assertEqual(record["session_id"], "aabb-1234")
             self.assertEqual(record["token_usage"], {"source": "stdout", "billable_tokens": 466376})
 
+    def test_formal_timeline_titles(self):
+        session = "11111111-1111-4111-8111-111111111111"
+        for mode, phase, kind, action, title, next_phase in (
+            ("consult", None, "consult", "邀请 Codex 共议方案", "Codex 反馈共议意见", "planning"),
+            ("run", None, "dispatch", "向 Codex 下达开发任务", "Codex 完成第 1 轮开发", "reviewing"),
+            ("fork", None, "dispatch", "向 Codex 下达开发任务", "Codex 完成第 1 轮开发", "reviewing"),
+            ("resume", "codex_coding", "dispatch", "向 Codex 补充指令", "Codex 完成第 1 轮开发", "reviewing"),
+            ("resume", "codex_fixing", "review_fix", "请 Codex 按审查意见返工", "Codex 完成返工修复", "reviewing"),
+            ("resume", "consulting", "consult", "邀请 Codex 共议方案", "Codex 反馈共议意见", "reviewing"),
+            ("review", None, "cross_review", "邀请 Codex 反向审查", "Codex 反馈审查意见", "reviewing"),
+        ):
+            with self.subTest(mode=mode, phase=phase):
+                args = [mode, "--task-id", phase or mode, "--prompt", "test"]
+                if mode in ("fork", "resume"):
+                    args.extend(["--session", session])
+                if phase:
+                    args.extend(["--phase", phase])
+                record, _, _ = self.dispatch(*args)
+                start, done = store.load_tasks(self.key)[0]["events"]
+                self.assertEqual((start["kind"], start["title"]), (kind, f"第 1 轮 · {action}"))
+                self.assertEqual((done["kind"], done["title"]), ("codex_done", title))
+                self.assertEqual(record["next_phase"], next_phase)
+                self.assertEqual(done["duration_sec"], record["duration_sec"])
+
     def test_structured_handoffs(self):
         """Both exec and resume publish the actual handoff phase to all readers"""
         for index, (status, phase) in enumerate((
@@ -745,6 +777,8 @@ sys.exit(int(os.environ.get("CLI_EXIT", 0)))
                     self.assertEqual((item["phase"], item["active_actor"]), (phase, "antigravity"))
                 done = task["events"][-1]
                 if phase in ("clarifying", "blocked"):
+                    suffix = "请求确认" if phase == "clarifying" else "受阻，等待处理"
+                    self.assertEqual(done["title"], f"Codex 第 {record['round_num']} 轮{suffix}")
                     self.assertNotIn("完成", done["title"])
                     self.assertEqual(done["title"], store.read_live_status(self.key)["last_action"])
                 for item in (record, done):
@@ -787,7 +821,7 @@ sys.exit(int(os.environ.get("CLI_EXIT", 0)))
         self.assertEqual((record["next_phase"], task["phase"], task["active_actor"]),
                          ("reviewing", "reviewing", "antigravity"))
         self.assertEqual(task["summary"], "Codex 请求提前审查关键骨架，等待 Antigravity 核查")
-        self.assertIn("第 1 轮请求骨架审查", task["events"][-1]["title"])
+        self.assertEqual(task["events"][-1]["title"], "Codex 提交第 1 轮骨架，申请审查")
         self.assertEqual(store.read_live_status(self.key)["last_action"], task["events"][-1]["title"])
         for phase, expected in (("codex_coding", 0), ("codex_fixing", 1)):
             resumed, _, _ = self.dispatch("resume", "--task-id", record["task_id"], "--phase", phase,
@@ -806,7 +840,11 @@ sys.exit(int(os.environ.get("CLI_EXIT", 0)))
                     phase, title, _ = codex_bridge._handoff("codex_coding", mode, 2, code, 1, "request_review",
                                                             interrupted=interrupted)
                     self.assertEqual(phase, expected)
-                    self.assertEqual("请求骨架审查" in title, expected == "reviewing")
+                    self.assertEqual(title == "Codex 提交第 2 轮骨架，申请审查", expected == "reviewing")
+                    if interrupted:
+                        self.assertEqual(title, "Codex 第 2 轮已中止")
+                    elif code:
+                        self.assertEqual(title, "Codex 第 2 轮异常退出（exit 7）")
 
     def test_deviation_fields_and_legacy_answers(self):
         """Bound evidence independently and never infer a decision for historical deviations"""
@@ -1574,10 +1612,10 @@ class LiveBridgeTests(FakeAppServer):
     """Exercise bridge dispatch and archive handling independently of pathname binding"""
 
     def dispatch(self, mode, *args):
-        """Drive the production CLI parser with a short-lived fake child"""
+        """Drive the production CLI parser with a short-lived fake child (live control on by default)"""
         self.stderr = StringIO()
         with self.isolated_listener(), redirect_stdout(StringIO()), redirect_stderr(self.stderr):
-            return codex_bridge.main([mode, "--cwd", str(self.cwd), "--prompt", "brief", "--live-control",
+            return codex_bridge.main([mode, "--cwd", str(self.cwd), "--prompt", "brief",
                                       "--json-summary", str(self.summary), *args])
 
     def test_builtin_run_schema_forwarded(self):
@@ -1649,12 +1687,25 @@ class LiveBridgeTests(FakeAppServer):
         self.assert_reaped()
 
     def test_no_implicit_last_for_live_resume(self):
-        """No turn or fallback is allowed without a resolved session UUID"""
+        """Explicit --live-control fails closed without a UUID, while default resume falls back to exec"""
         for args in [[], ["--session", "bad-id"]]:
-            self.assertEqual(self.dispatch("resume", *args), 1)
+            self.assertEqual(self.dispatch("resume", "--live-control", *args), 1)
             self.assertIn("session UUID", self.stderr.getvalue())
         self.assertFalse(self.trace.exists())
         self.assertFalse(store.load_tasks(self.key))
+        self.assertEqual(self.dispatch("resume"), 0)
+        self.assertEqual([p["argv"][0] for p in self.packets() if "argv" in p], ["exec"])
+
+    def test_default_consult_and_opt_out_flag(self):
+        """Consult enables live control by default and --no-live-control dispatches directly via exec"""
+        self.assertEqual(self.dispatch("consult"), 0)
+        thread, turn = [p for p in self.packets() if p.get("method") in ("thread/start", "turn/start")][-2:]
+        self.assertEqual(thread["params"]["sandbox"], "read-only")
+        expected = json.loads((codex_bridge.SCHEMAS_DIR / "consult-output.schema.json").read_text())
+        self.assertEqual(turn["params"]["outputSchema"], expected)
+        self.assertEqual(self.dispatch("run", "--no-live-control"), 0)
+        self.assertEqual([p["argv"][0] for p in self.packets() if "argv" in p], ["app-server", "exec"])
+        self.assert_reaped()
 
     def test_fallback_before_dispatch_only(self):
         """A rejected handshake reaps the child before exec, while EOF after turn/start never replays"""
@@ -1824,7 +1875,7 @@ class LiveSocketIntegrationTests(FakeAppServer):
     def launch(self, *args):
         """Wait only for a controllable snapshot, surfacing early exit and fallback diagnostics"""
         proc = subprocess.Popen([sys.executable, BRIDGE, *args, "--cwd", self.cwd, "--prompt", "brief",
-                                 "--live-control", "--json-summary", self.summary],
+                                 "--json-summary", self.summary],
                                 env=dict(os.environ, FAKE_MODE="interactive"),
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
@@ -1859,8 +1910,7 @@ class LiveSocketIntegrationTests(FakeAppServer):
         self.assertEqual((record["next_phase"], record["next_actor"]), ("blocked", "antigravity"))
         task, = store.load_tasks(self.key)
         event = task["events"][-1]
-        duration = store.format_duration(record["duration_sec"])
-        self.assertEqual(event["title"], f"Codex 第 1 轮已中止（{duration}）")
+        self.assertEqual(event["title"], "Codex 第 1 轮已中止")
         self.assertEqual((task["phase"], task["active_actor"]), ("blocked", "antigravity"))
         final = store.read_live_status(self.key)
         self.assertFalse(final["running"])
@@ -2234,7 +2284,7 @@ class TaskTimingTests(Sandbox):
         task = self.bridge("resume", "--last", "--phase", "codex_coding", code=expected)
         self.assertEqual(task["task_id"], first["task_id"])
         dispatch, done = task["events"][-2:]
-        self.assertEqual((dispatch["kind"], dispatch["title"]), ("dispatch", "第 2 轮：向 Codex 续派任务 (resume)"))
+        self.assertEqual((dispatch["kind"], dispatch["title"]), ("dispatch", "第 2 轮 · 向 Codex 补充指令"))
         self.assertEqual((done["mode"], done["phase"]), ("resume", "codex_coding"))
         self.assertNotIn("--phase", json.loads((self.root / "args.json").read_text()))
         store.upsert_task_event(cwd=self.cwd, task_id=task["task_id"], phase="done")
@@ -2360,6 +2410,48 @@ class UsageTests(Sandbox):
         self.assertEqual(by_model["second"]["cache_hit_rate"], 0.25)
         self.assertTrue(by_model["Antigravity"]["tokens_available"])
         self.assertEqual(task["total_billable_tokens"], 255)
+        self.assertEqual(task["total_tokens"], 375)
+
+    def test_total_tokens_prefers_consumed_total_and_preserves_billable(self):
+        """Expose total consumed tokens (incl. cached inputs) while keeping billable_tokens intact."""
+        store.upsert_task_event(cwd=self.cwd, start_new_task=True, event={
+            "kind": "codex_done", "model": "gpt-5.4",
+            "token_usage": {
+                "source": "rollout+stdout",
+                "input_tokens": 20_000_000,
+                "cached_input_tokens": 18_000_000,
+                "uncached_input_tokens": 2_000_000,
+                "output_tokens": 500_000,
+                "total_tokens": 20_500_000,
+                "billable_tokens": 2_500_000,
+            },
+        })
+        store.upsert_task_event(cwd=self.cwd, start_new_task=True, event={
+            "kind": "codex_done", "model": "gpt-5.4-legacy-rollout",
+            "token_usage": {
+                "source": "rollout",
+                "input_tokens": 1_000_000,
+                "cached_input_tokens": 800_000,
+                "output_tokens": 200_000,
+                "billable_tokens": 400_000,
+            },
+        })
+        store.upsert_task_event(cwd=self.cwd, start_new_task=True, event={
+            "kind": "codex_done", "model": "gpt-5.4-stdout",
+            "token_usage": {"source": "stdout", "billable_tokens": 300_000},
+        })
+        state = store.build_dashboard_state()
+        by_model = {card["model_usage"][0]["model"]: card for card in state["history"]}
+        self.assertEqual(by_model["gpt-5.4"]["total_tokens"], 20_500_000)
+        self.assertEqual(by_model["gpt-5.4"]["total_billable_tokens"], 2_500_000)
+        self.assertEqual(by_model["gpt-5.4-legacy-rollout"]["total_tokens"], 1_200_000)
+        self.assertEqual(by_model["gpt-5.4-legacy-rollout"]["total_billable_tokens"], 400_000)
+        self.assertEqual(by_model["gpt-5.4-stdout"]["total_tokens"], 300_000)
+        self.assertEqual(by_model["gpt-5.4-stdout"]["total_billable_tokens"], 300_000)
+        self.assertEqual(state["stats"]["total_tokens"], 22_000_000)
+        self.assertEqual(state["stats"]["total_billable_tokens"], 3_200_000)
+        self.assertEqual(state["active_task"]["total_tokens"], 300_000)
+        self.assertEqual(store.consumed_tokens(None), 0)
 
 
 class EffortTests(Sandbox):
@@ -2806,6 +2898,7 @@ class WorktreeTests(GitSandbox):
         with patch.dict(os.environ, CODEX_PAIR_DATA_DIR=str(self.cwd / "cache")):
             with self.assertRaises(ValueError):
                 self.create()
+        self.assertEqual(self.git("branch", "--list", "cp/*"), "")
         self.assertEqual(self.git("branch", "--list", "codex-pair/*"), "")
 
     def test_reject_redirects_and_external_removal(self):
@@ -2934,9 +3027,103 @@ class WorktreeTests(GitSandbox):
         self.assertFalse(wt.list_worktrees(self.cwd, self.key)[0]["exists"])
         self.assertEqual(self.git("branch", "--list", row["branch"]), "")
 
+    def test_concise_worker_branch_naming(self):
+        """Auto-generated and custom task IDs map to concise, collision-free cp/ branches"""
+        self.assertEqual(wt.worker_branch("20261222-215742-d6f275", "shell-live"), "cp/d6f275/shell-live")
+        self.assertEqual(wt.worker_branch("race", "one"), "cp/race/one")
+        self.assertEqual(wt.worker_branch("m2-fix", "one"), "cp/m2-fix/one")
+        first = wt.worker_branch("trial / 测试", "one")
+        second = wt.worker_branch("trial / 另外", "one")
+        self.assertNotEqual(first, second)
+        for branch in (first, second):
+            self.assertRegex(branch, r"^cp/trial-[0-9a-f]{6}/one$")
+        self.assertRegex(wt.worker_branch("测试", "one"), r"^cp/t-[0-9a-f]{6}/one$")
+        long_a = wt.worker_branch("very-long-custom-task-alpha", "one")
+        long_b = wt.worker_branch("very-long-custom-task-beta", "one")
+        self.assertNotEqual(long_a, long_b)
+        self.assertRegex(long_a, r"^cp/very-lon-[0-9a-f]{6}/one$")
+
+    def test_legacy_codex_pair_branch_compatibility(self):
+        """Existing codex-pair/ worktrees remain reusable, listable, diffable, mergeable, and removable"""
+        task_id = "20261222-215742-d6f275"
+        legacy = wt._legacy_worker_branch(task_id, "one")
+        self.assertEqual(legacy, f"codex-pair/{task_id}/one")
+        path = wt._worker_root(self.key) / "one"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.git("worktree", "add", "-b", legacy, str(path), self.head)
+
+        reused = wt.create_worktree(self.cwd, self.key, task_id, "one", base_ref=self.head)
+        self.assertEqual(reused["branch"], legacy)
+        self.assertEqual(reused["worktree_path"], str(path))
+
+        self.commit_worker(path, "legacy-winner")
+        worker_rec = {
+            **reused, "worktree_branch": legacy, "status": "completed", "run_id": "r-legacy",
+        }
+        store.upsert_task_event(
+            cwd=self.cwd, task_id=task_id, worker_update=worker_rec,
+            event={**worker_rec, "kind": "codex_done"},
+        )
+        listed, = wt.list_worktrees(self.cwd, self.key, task_id=task_id)
+        self.assertEqual((listed["branch"], listed["exists"], listed["dirty"], listed["commits_ahead"]),
+                         (legacy, True, False, 1))
+        diff = store.extract_file_diff(self.key, "a.txt", task_id, "r-legacy")
+        self.assertIn("+legacy-winner", diff["raw_diff"])
+
+        merged = wt.merge_worktree(self.cwd, self.key, branch=legacy, worktree_path=str(path),
+                                   expected_target_head=self.head, ff_only=True)
+        self.assertTrue(merged["merged"])
+        self.assertEqual(self.file.read_text(), "legacy-winner\n")
+
+        removed = wt.remove_worktree(self.cwd, self.key, worktree_path=str(path), branch=legacy, delete_branch=True)
+        self.assertTrue(removed["removed"])
+        self.assertTrue(removed["branch_deleted"])
+        self.assertFalse(path.exists())
+        self.assertEqual(self.git("branch", "--list", legacy), "")
+
 
 class WorktreeRegistryTests(GitSandbox):
     """Worker metadata and explicit file views remain independent of the parent task"""
+
+    def test_worker_label_validation(self):
+        for error, values in (
+            ("worker_label must contain 1 to 32 characters", ("", " \t\n", "\x00\x1f\x7f", "甲" * 33)),
+            ("Invalid worker_label", ("a\ud800", "\udfff", 1, False, [])),
+        ):
+            for value in values:
+                with self.subTest(value=value), self.assertRaisesRegex(ValueError, f"^{error}$"):
+                    store.upsert_task_event(cwd=self.cwd, worker_update=dict(worker_id="one", worker_label=value))
+        self.assertEqual(store.load_tasks(self.key), [])
+        self.assertIsNone(store.normalize_worker_label(None))
+        self.assertEqual(store.normalize_worker_label("  " + "甲" * 32 + " "), "甲" * 32)
+
+    def test_worker_label_updates_and_read_only_backfill(self):
+        args = dict(cwd=self.cwd, task_id="race")
+        for wid in ("one", "two"):
+            task = store.upsert_task_event(**args, worker_update=dict(worker_id=wid, worker_label=None),
+                                           event=dict(kind="dispatch"))
+            self.assertNotIn("worker_label", task["workers"][-1])
+            self.assertNotIn("worker_label", task["events"][-1])
+        update = dict(worker_id="one", worker_label="\x00后端\x1f\t 协议\x7f\n")
+        original = update.copy()
+        task = store.upsert_task_event(**args, worker_update=update, event=dict(kind="codex_done"))
+        self.assertEqual(update, original)
+        self.assertEqual(task["events"][-1]["worker_label"], "后端 协议")
+        for change in ({}, {"worker_label": None}):
+            task = store.upsert_task_event(**args, worker_update=dict(worker_id="one", **change),
+                                           event=dict(kind="dispatch"))
+            self.assertEqual(task["workers"][0]["worker_label"], "后端 协议")
+            self.assertEqual(task["events"][-1]["worker_label"], "后端 协议")
+        task = store.upsert_task_event(**args, worker_update=dict(worker_id="one", worker_label="新方案"),
+                                       event=dict(kind="codex_done", worker_label="原方案"))
+        archive = self.archive / "tasks.json"
+        before = archive.read_bytes()
+        view = store.repair_and_enrich_task(task)
+        self.assertEqual([e.get("worker_label") for e in view["events"]],
+                         ["新方案", None, "后端 协议", "后端 协议", "后端 协议", "原方案"])
+        self.assertNotIn("worker_label", view["events"][1])
+        self.assertEqual([task], json.loads(before))
+        self.assertEqual(archive.read_bytes(), before)
 
     def test_workers_and_legacy_cards_are_read_only(self):
         """No idle worker Git lookups, even for workers with archived change lists"""
@@ -2961,12 +3148,90 @@ class WorktreeRegistryTests(GitSandbox):
         card, = state["history"]
         self.assertEqual(card["worker_count"], 2)
         self.assertNotIn("file_changes", card["workers"][0])
-        for view in (task, state["active_task"], card):
+        self.assertEqual(card["changed_files"], ["a.txt", "other.txt"])
+        self.assertEqual(card["file_changes"], [parent, dict(parent, path="other.txt")])
+        for view in (task, state["active_task"]):
             self.assertEqual(view["changed_files"], ["a.txt"])
             self.assertEqual(view["file_changes"], [parent])
+        for view in (task, state["active_task"], card):
             self.assertEqual((view["codex_session_id"], view["git_branch"]), ("parent", "main"))
             self.assertEqual(view["workers"][0]["session_id"], "child")
         self.assertEqual(store.load_tasks(self.key), [task])
+
+    def test_live_worker_snapshots_are_read_only(self):
+        row = wt.create_worktree(self.cwd, self.key, "task", "one")
+        path = Path(row["worktree_path"])
+        (path / "a.txt").write_text("live edit\n")
+        parent = dict(path="parent.txt", status="M", added=1, deleted=0, is_binary=False)
+        saved = dict(row, run_id="old", status="completed", changed_files=["old.txt"],
+                     file_changes=[dict(parent, path="old.txt")])
+        store.upsert_task_event(cwd=self.cwd, task_id="task", changed_files=["parent.txt"], file_changes=[parent])
+        store.upsert_task_event(cwd=self.cwd, task_id="task", worker_update=saved)
+        archive = self.archive / "tasks.json"
+        before = archive.read_bytes()
+        baseline = store.build_dashboard_state(self.key)
+        run = dict(worker_id="one", task_id="task", running=True, mode="resume", run_id="new")
+        store.write_live_status(self.key, run)
+        with patch.object(wt, "diff_worktree", wraps=wt.diff_worktree) as diff:
+            state = store.build_dashboard_state(self.key)
+            diff.assert_called_once_with(path, row["base_commit"])
+        active = state["active_task"]
+        worker, = active["workers"]
+        self.assertEqual((worker["status"], worker["run_id"]), ("running", "new"))
+        self.assertEqual(worker["changed_files"], ["a.txt"])
+        self.assertEqual(worker["file_changes"], [dict(parent, path="a.txt", deleted=3)])
+        self.assertTrue(worker["dirty"])
+        self.assertIn("a.txt", worker["diff_stat"])
+        self.assertEqual((worker["commits_ahead"], worker["head"]), (0, self.head))
+        self.assertEqual(active["changed_files"], ["parent.txt"])
+        self.assertEqual(active["file_changes"], [parent])
+        for key in ("changed_files", "file_changes", "workers"):
+            self.assertEqual(state["history"][0][key], baseline["history"][0][key])
+        for error in (RuntimeError, OSError):
+            with self.subTest(error=error), patch.object(wt, "diff_worktree", side_effect=error):
+                fallback = store.build_dashboard_state(self.key)
+                self.assertEqual(fallback["active_task"]["workers"], baseline["active_task"]["workers"])
+        self.assertEqual(archive.read_bytes(), before)
+
+    def test_transient_workers_prefer_active_runs_and_filter_tasks(self):
+        store.upsert_task_event(cwd=self.cwd, task_id="task")
+        run = dict(worker_id="new", running=True, run_id="current", worktree_path=str(self.cwd),
+                   base_commit=self.head, worker_label="后端")
+        live = dict(run, run_id="stale", active_runs=[
+            run, dict(run, worker_id="other", task_id="other"), dict(run, worker_id="done", running=False),
+            dict(run, worker_id="missing"), dict(run, worker_id="incomplete", base_commit=None)])
+        snap = dict(changed_files=[], file_changes=[], diff_stat="", dirty=False, commits_ahead=0, head=self.head)
+        with patch.object(store, "read_live_status", return_value=live), \
+                patch.object(wt, "diff_worktree", side_effect=[snap, OSError()]) as diff:
+            state = store.build_dashboard_state(self.key)
+            self.assertEqual(diff.call_count, 2)
+        worker, = state["active_task"]["workers"]
+        self.assertEqual((worker["worker_id"], worker["run_id"], worker["worker_label"]), ("new", "current", "后端"))
+        self.assertEqual(state["history"][0]["workers"], [])
+
+    def test_card_uses_latest_worker_snapshots_and_parent_stats(self):
+        parent = dict(path="a", status="M", added=1, deleted=0, is_binary=False)
+        shared = dict(parent, path="shared")
+        task = dict(changed_files=["a"], file_changes=[parent], workers=[
+            dict(worker_id="one", status="merged", changed_files=["shared"],
+                 file_changes=[dict(parent, added=9), shared, dict(parent, path="one")]),
+            dict(worker_id="two", status="blocked", file_changes=[dict(shared, added=2)]),
+            dict(worker_id="three", status="removed")], events=[
+            dict(kind="codex_done", worker_id=wid, file_changes=[dict(parent, path=name)])
+            for wid, name in (("one", "ignored"), ("three", "old"), ("three", "three"), ("four", "four"))])
+        before = json.dumps(task)
+        card = store.summarize_task_card(task)
+        self.assertEqual(json.dumps(task), before)
+        self.assertEqual(card["changed_files"], ["a", "shared", "one", "three", "four"])
+        self.assertEqual(card["file_changes"], [parent, dict(shared, added=2), dict(parent, path="one"),
+                                                dict(parent, path="three"), dict(parent, path="four")])
+        for worker in card["workers"]:
+            self.assertNotIn("file_changes", worker)
+        task["workers"].append(dict(worker_id="bulk", file_changes=[dict(parent, path=str(i)) for i in range(30)]))
+        card = store.summarize_task_card(task)
+        expected = ["a", "shared", "one", "three"] + [str(i) for i in range(21)]
+        self.assertEqual(card["changed_files"], expected)
+        self.assertEqual([c["path"] for c in card["file_changes"]], expected)
 
     def test_other_live_runs_keep_coding(self):
         """Only another active run on this task can delay the final handoff"""
@@ -3030,10 +3295,17 @@ import json, os, sys, time
 from pathlib import Path
 
 root = Path(__file__).parent
+if sys.argv[1:2] == ["app-server"]:
+    sys.exit(1)
 name = os.environ.get("LANE", "one")
 prompt = sys.stdin.read()
 args = sys.argv[1:]
 request = {"argv": args, "cwd": os.getcwd(), "prompt": prompt}
+if os.environ.get("CAPTURE_LIVE"):
+    archive = Path(os.environ["CAPTURE_LIVE"])
+    request["live"] = json.loads((archive / "live.json").read_text())
+    snapshot = archive / "live_runs" / (request["live"]["run_id"] + ".json")
+    request["snapshot"] = json.loads(snapshot.read_text())
 (root / (name + ".request")).write_text(json.dumps(request))
 print(json.dumps(dict(type="thread.started", thread_id=os.environ["THREAD"])), flush=True)
 if os.environ.get("EDIT"):
@@ -3062,7 +3334,10 @@ if "-o" in args:
     def run_lane(self, lane, *args, **env):
         """Capture the child argv separately from the parent workspace's summary"""
         summary = self.root / f"{lane}.json"
-        self.cli(*args, "--task-id", "race", "--isolated-worker", lane, "--json-summary", summary,
+        cli = list(args)
+        if cli and cli[0] in ("run", "resume", "fork") and "--live-control" not in cli and "--no-live-control" not in cli:
+            cli.insert(1, "--no-live-control")
+        self.cli(*cli, "--task-id", "race", "--isolated-worker", lane, "--json-summary", summary,
                  LANE=lane, **env)
         return json.loads(summary.read_text()), json.loads((self.root / f"{lane}.request").read_text())
 
@@ -3133,13 +3408,85 @@ if "-o" in args:
             self.assertEqual(worker["status"], expected)
             self.assertEqual(done["structured_status"], expected)
             self.assertEqual(summary["structured_status"], expected)
-            self.assertEqual("请求骨架审查" in done["title"], expected == "request_review")
+            self.assertEqual("申请审查" in done["title"], expected == "request_review")
             self.assertTrue(worker["dirty"])
             self.assertEqual(worker["changed_files"], ["a.txt"])
             for key in ("worker_id", "session_id", "worktree_path", "worktree_branch", "base_commit",
                         "commits_ahead", "dirty", "diff_stat", "file_changes", "changed_files", "status"):
                 self.assertEqual(summary[key], worker[key])
                 self.assertEqual(done[key], worker[key])
+
+    def test_invalid_worker_labels_leave_no_task_or_checkout(self):
+        branches = self.git("branch", "--list")
+        checkouts = self.git("worktree", "list", "--porcelain")
+        for mode in ("run", "resume", "fork"):
+            args = [mode, "--prompt", "brief"]
+            if mode != "run":
+                args.extend(["--session", self.source])
+            with self.subTest(mode=mode):
+                proc = self.cli(*args, "--worker-label", "候选", ok=False)
+                self.assertIn("--worker-label requires --isolated-worker", proc.stderr)
+        for value in ("", " \t\n", "\x01\x7f", "甲" * 33, "\ud800"):
+            with self.subTest(value=value), redirect_stderr(StringIO()) as err:
+                code = codex_bridge.main(["run", "--cwd", str(self.cwd), "--prompt", "brief",
+                                          "--isolated-worker", "one", "--worker-label", value])
+                self.assertEqual(code, 1)
+                self.assertIn("worker_label", err.getvalue())
+        self.assertEqual(store.load_tasks(self.key), [])
+        self.assertFalse((store.get_data_root() / "worktrees").exists())
+        self.assertEqual(self.git("branch", "--list"), branches)
+        self.assertEqual(self.git("worktree", "list", "--porcelain"), checkouts)
+
+    def test_worker_label_lifecycle(self):
+        """Observe both live files from the child before the bridge retires its snapshot."""
+        for lane, initial, label in (("one", ("run",), "后端 协议"),
+                                     ("two", ("fork", "--session", self.source), "候选 方案")):
+            for command, flags, expected in (
+                (initial, ("--worker-label", " " + label.replace(" ", "\t\x1f") + " "), label),
+                (("resume", "--last"), (), label),
+                (("resume", "--last"), ("--worker-label", "复核"), "复核"),
+            ):
+                with self.subTest(lane=lane, command=command, flags=flags):
+                    summary = self.root / "summary.json"
+                    proc = self.cli(*command, "--no-live-control", "--task-id", "race", "--prompt", "test",
+                                    "--isolated-worker", lane, *flags, "--json-summary", summary,
+                                    LANE=lane, CAPTURE_LIVE=str(self.archive))
+                    self.assertIn(f"worker_id        : {lane}\nworker_label     : {expected}\n", proc.stdout)
+                    record = json.loads(summary.read_text())
+                    request = json.loads((self.root / f"{lane}.request").read_text())
+                    self.assertNotIn("--worker-label", request["argv"])
+                    self.assertTrue(request["live"]["running"])
+                    self.assertEqual(request["snapshot"], request["live"])
+                    self.assertEqual(store.read_live_runs(self.key), [])
+                    task, = store.load_tasks(self.key)
+                    worker = next(w for w in task["workers"] if w["worker_id"] == lane)
+                    start, done = task["events"][-2:]
+                    self.assertEqual((start["kind"], done["kind"]), ("dispatch" if command == initial
+                                                                       else "review_fix", "codex_done"))
+                    card = store.summarize_task_card(task)
+                    projected = next(w for w in card["workers"] if w["worker_id"] == lane)
+                    self.assertEqual((projected["base_commit"], projected["base_ref"]), (self.head, "HEAD"))
+                    self.assertNotIn("file_changes", projected)
+                    for item in (record, request["live"], store.read_live_status(self.key), worker,
+                                 start, done, projected):
+                        self.assertEqual((item["worker_id"], item["worker_label"], item["run_id"]),
+                                         (lane, expected, record["run_id"]))
+                    rows = json.loads(self.cli("worktree", "list", "--json").stdout)
+                    self.assertEqual(next(r["worker_label"] for r in rows if r["worker_id"] == lane), expected)
+            history = store.repair_and_enrich_task(task)["events"]
+            self.assertEqual([e["worker_label"] for e in history if e["worker_id"] == lane],
+                             [label] * 4 + ["复核"] * 2)
+
+    def test_unlabeled_worker_omits_optional_fields(self):
+        record, request = self.run_lane("one", "run", "--prompt", "test", CAPTURE_LIVE=str(self.archive))
+        task, = store.load_tasks(self.key)
+        for item in (record, request["live"], request["snapshot"], store.read_live_status(self.key),
+                     task["workers"][0], store.summarize_task_card(task)["workers"][0], *task["events"]):
+            self.assertNotIn("worker_label", item)
+        row, = json.loads(self.cli("worktree", "list", "--json").stdout)
+        self.assertIsNone(row["worker_label"])
+        self.assertIn("one  completed", self.cli("worktree", "list").stdout)
+        self.assertNotIn("worker_label", json.loads(self.cli("worktree", "diff", "--worker", "one", "--json").stdout))
 
     def test_resume_and_invalid_combinations(self):
         """Resolve an exact worker UUID, never the global last session or parent task"""
@@ -3187,7 +3534,8 @@ if "-o" in args:
 
     def test_worktree_cli_roundtrip(self):
         """Refresh committed changes, guard expected HEAD and update a single lane after success"""
-        record, _ = self.run_lane("one", "run", "--prompt", "implement", "--base-ref", self.head, EDIT="1")
+        record, _ = self.run_lane("one", "run", "--prompt", "implement", "--base-ref", self.head,
+                                  "--worker-label", "合并候选", EDIT="1")
         path = Path(record["worktree_path"])
         self.git("-C", path, "commit", "-qam", "approved")
 
@@ -3197,26 +3545,36 @@ if "-o" in args:
                                        ok=ok).stdout)
 
         row, = action("list")
+        self.assertIn("one (合并候选)  completed", self.cli("worktree", "list").stdout)
         self.assertEqual((row["dirty"], row["commits_ahead"], row["exists"]), (False, 1, True))
         diff = action("diff")
         self.assertEqual(diff["changed_files"], ["a.txt"])
         self.assertIn("a.txt", diff["diff_stat"])
         self.assertIn("error", action("merge", "--expected-head", "stale", ok=False))
-        self.assertEqual(store.load_tasks(self.key)[0]["workers"][0]["status"], "completed")
+        pre_merge = store.load_tasks(self.key)[0]["workers"][0]
+        self.assertEqual((pre_merge["status"], pre_merge["dirty"], pre_merge["commits_ahead"]), ("completed", True, 0))
         merged = action("merge", "--expected-head", self.head, "--ff-only")
         self.assertEqual(merged["merged_head"], row["head"])
         self.assertEqual(self.file.read_text(), "one\n")
-        self.assertEqual(store.load_tasks(self.key)[0]["workers"][0]["status"], "merged")
-        self.assertTrue(action("cleanup", "--delete-branch")["removed"])
+        after_merge = store.load_tasks(self.key)[0]["workers"][0]
+        self.assertEqual((after_merge["status"], after_merge["dirty"], after_merge["commits_ahead"]),
+                         ("merged", False, 1))
+        cleanup = action("cleanup", "--delete-branch")
+        self.assertTrue(cleanup["removed"])
         self.assertFalse(path.exists())
-        self.assertEqual(store.load_tasks(self.key)[0]["workers"][0]["status"], "removed")
-        self.assertFalse(action("list")[0]["exists"])
+        after_cleanup = store.load_tasks(self.key)[0]["workers"][0]
+        self.assertEqual((after_cleanup["status"], after_cleanup["dirty"], after_cleanup["commits_ahead"]),
+                         ("removed", False, 1))
+        removed, = action("list")
+        self.assertFalse(removed["exists"])
+        for item in (row, diff, pre_merge, merged, after_merge, cleanup, after_cleanup, removed):
+            self.assertEqual(item["worker_label"], "合并候选")
 
     def test_live_fork_and_pre_dispatch_fallback(self):
         """Live control receives the child UUID and checkout, with no second fork on retry"""
         summary = self.root / "summary.json"
         args = ["fork", "--cwd", str(self.cwd), "--task-id", "race", "--isolated-worker", "one",
-                "--session", self.source, "--live-control", "--prompt", "next", "--json-summary", str(summary)]
+                "--session", self.source, "--prompt", "next", "--json-summary", str(summary)]
         with patch.object(live_bus.LiveTurn, "run", side_effect=live_bus.PreDispatchTransportError("offline")) as run, \
                 redirect_stdout(StringIO()), redirect_stderr(StringIO()):
             self.assertEqual(codex_bridge.main(args), 0)
@@ -3233,7 +3591,7 @@ if "-o" in args:
     def test_snapshot_failure_does_not_claim_clean_worker(self):
         """Checked Git failures leave a blocked record instead of a phantom running worker"""
         summary = self.root / "summary.json"
-        args = ["run", "--cwd", str(self.cwd), "--isolated-worker", "one", "--prompt", "edit",
+        args = ["run", "--no-live-control", "--cwd", str(self.cwd), "--isolated-worker", "one", "--prompt", "edit",
                 "--json-summary", str(summary)]
         with patch.object(wt, "diff_worktree", side_effect=RuntimeError("unavailable")), \
                 redirect_stdout(StringIO()), redirect_stderr(StringIO()):
@@ -3253,7 +3611,7 @@ class WorktreeLiveTests(FakeAppServer, GitSandbox):
         """Both the app-server child and each thread and turn must use the external checkout"""
         for mode, method in (("run", "thread/start"), ("resume", "thread/resume")):
             args = [mode, "--cwd", str(self.cwd), "--task-id", "race", "--isolated-worker", "live",
-                    "--prompt", "implement", "--live-control", "--json-summary", str(self.summary)]
+                    "--prompt", "implement", "--json-summary", str(self.summary)]
             with self.isolated_listener(), redirect_stdout(StringIO()):
                 self.assertEqual(codex_bridge.main(args), 0)
             record = json.loads(self.summary.read_text())

@@ -56,16 +56,43 @@ def _managed_path(repo: Path, key: str, path: Path) -> Path:
     return path
 
 
-def worker_branch(task_id: str, worker_id: str) -> str:
-    """Keep safe task IDs readable and distinguish IDs that sanitize to the same slug"""
+_AUTO_TASK_ID_RE = re.compile(r"^\d{8}-\d{6}-([0-9a-fA-F]{6,})$")
+_SHORT_TASK_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,12}$")
+
+
+def _validate_branch_parts(task_id: str, worker_id: str) -> None:
+    """Validate task and worker identifiers before formatting any managed branch name"""
     if not pair_store._valid_archive_key(worker_id) or len(worker_id) > 40:
         raise ValueError("Invalid worker_id")
     if not isinstance(task_id, str) or not task_id.strip():
         raise ValueError("Invalid task_id")
+
+
+def _legacy_worker_branch(task_id: str, worker_id: str) -> str:
+    """Retain the historical codex-pair/{slug}/{worker_id} naming for existing checkouts"""
+    _validate_branch_parts(task_id, worker_id)
     slug = re.sub(r"[^A-Za-z0-9_-]+", "-", task_id).strip("-")[:80]
     if slug != task_id:
         slug = f"{slug or 'task'}-{hashlib.sha256(task_id.encode()).hexdigest()[:10]}"
     return f"codex-pair/{slug}/{worker_id}"
+
+
+def worker_branch(task_id: str, worker_id: str) -> str:
+    """Generate concise, collision-safe managed branches under cp/"""
+    _validate_branch_parts(task_id, worker_id)
+    if match := _AUTO_TASK_ID_RE.fullmatch(task_id):
+        tag = match.group(1)
+    elif _SHORT_TASK_ID_RE.fullmatch(task_id):
+        tag = task_id
+    else:
+        clean = re.sub(r"[^A-Za-z0-9_-]+", "-", task_id).strip("-")[:8].rstrip("-")
+        tag = f"{clean or 't'}-{hashlib.sha256(task_id.encode()).hexdigest()[:6]}"
+    return f"cp/{tag}/{worker_id}"
+
+
+def _allowed_worker_branches(task_id: str, worker_id: str) -> tuple[str, ...]:
+    """Accept both new concise cp/ branches and legacy codex-pair/ branches for one lane"""
+    return (worker_branch(task_id, worker_id), _legacy_worker_branch(task_id, worker_id))
 
 
 def _check_branch(repo: Path, branch: str) -> None:
@@ -120,6 +147,7 @@ def create_worktree(repo_cwd: Path, workspace_key: str, task_id: str, worker_id:
                     base_ref: str = "HEAD") -> dict[str, Any]:
     """Create a branch at the requested commit or reuse its exact checkout without resetting it"""
     branch = worker_branch(task_id, worker_id)
+    legacy = _legacy_worker_branch(task_id, worker_id)
     path = _managed_path(repo_cwd, workspace_key, _worker_root(workspace_key) / worker_id)
     _check_branch(repo_cwd, branch)
     if not base_ref or base_ref.startswith("-"):
@@ -127,7 +155,11 @@ def create_worktree(repo_cwd: Path, workspace_key: str, task_id: str, worker_id:
     base = _run_git(repo_cwd, "rev-parse", "--verify", f"{base_ref}^{{commit}}").strip()
     with _idle_worker(workspace_key, path, branch):
         if path.exists():
-            _verify_checkout(repo_cwd, path, branch, _registered(repo_cwd))
+            registered = _registered(repo_cwd)
+            if registered.get(path) == legacy:
+                branch = legacy
+                _check_branch(repo_cwd, branch)
+            _verify_checkout(repo_cwd, path, branch, registered)
         else:
             path.parent.mkdir(parents=True, exist_ok=True)
             _run_git(repo_cwd, "worktree", "add", "-b", branch, str(path), base)
@@ -212,13 +244,17 @@ def list_worktrees(repo_cwd: Path, workspace_key: str, *, task_id: str | None = 
             continue
         for worker in task.get("workers") or []:
             wid = worker["worker_id"]
-            branch = worker_branch(tid, wid)
+            allowed = _allowed_worker_branches(tid, wid)
+            saved = worker.get("branch") or worker.get("worktree_branch") or allowed[0]
             path = _managed_path(repo_cwd, workspace_key, Path(worker["worktree_path"]))
-            if (path.name != wid or worker.get("branch", branch) != branch
-                    or worker.get("worktree_branch", branch) != branch):
+            if (path.name != wid or saved not in allowed
+                    or worker.get("branch", saved) != saved
+                    or worker.get("worktree_branch", saved) != saved):
                 raise ValueError("Worker registration mismatch")
+            branch = saved
             exists = path.is_dir() and registered.get(path) == branch
             row = {"worker_id": wid, "task_id": tid, "status": worker.get("status"),
+                   "worker_label": worker.get("worker_label"),
                    "branch": branch, "worktree_path": str(path), "base_commit": worker["base_commit"],
                    "running": _running(runs, path, branch), "exists": exists,
                    "dirty": None, "commits_ahead": None, "head": None}
@@ -278,7 +314,8 @@ def remove_worktree(repo_cwd: Path, workspace_key: str, *, worktree_path: str, b
     """Remove only the registered worker, requiring explicit force for pending changes"""
     path = _managed_path(repo_cwd, workspace_key, Path(worktree_path))
     expected = branch or _registered(repo_cwd).get(path, "")
-    if not expected.startswith("codex-pair/") or expected.split("/")[-1] != path.name:
+    if (not expected.startswith(("cp/", "codex-pair/"))
+            or expected.count("/") < 2 or expected.split("/")[-1] != path.name):
         raise ValueError("Invalid managed worker branch")
     _check_branch(repo_cwd, expected)
     with _idle_worker(workspace_key, path, expected):
@@ -302,8 +339,12 @@ def worker_file_diff(repo: Path, key: str, task: dict[str, Any], run: dict[str, 
         if not worker:
             raise ValueError("Unregistered worker")
         path = _managed_path(repo, key, Path(worker["worktree_path"]))
-        branch = worker_branch(task["task_id"], worker["worker_id"])
-        if path.name != worker["worker_id"] or run.get("worktree_branch", branch) != branch:
+        allowed = _allowed_worker_branches(task["task_id"], worker["worker_id"])
+        branch = worker.get("branch") or worker.get("worktree_branch") or allowed[0]
+        if (path.name != worker["worker_id"] or branch not in allowed
+                or worker.get("branch", branch) != branch
+                or worker.get("worktree_branch", branch) != branch
+                or run.get("worktree_branch", branch) != branch):
             raise ValueError("Worker registration mismatch")
         _verify_checkout(repo, path, branch, _registered(repo))
         git_diff.checked_path(path, name)

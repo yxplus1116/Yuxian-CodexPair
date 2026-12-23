@@ -1,15 +1,21 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { createPortal } from "react-dom";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import {
   AlertCircle, CheckCircle2, CirclePause, Loader2, Timer, type LucideIcon,
 } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { cn, focusRing } from "@/lib/utils";
 import { AntigravityLogo, CodexLogo } from "./BrandLogos";
-import type { DashboardState, LiveStatus, Phase, TaskKey, TimelineEvent } from "../types";
-import { useHoverPanel } from "../useOverlay";
-import { fmtDuration, phases, readableSummary, type Tone } from "../utils/format";
+import type { DashboardState, LiveStatus, Phase, TaskKey, TaskRecord, TimelineEvent } from "../types";
+import { fmtDuration, phases, readableSummary, structuredStatusMeta, type Tone } from "../utils/format";
 import { CodexSpecs } from "./ModelUsagePanel";
 import { TaskHeading } from "./TaskHeading";
 import { ControlBar, LiveRunControls } from "./ControlBar";
+import { buildTimelineEntries, type WorkerBatchEntry, type WorkerRowData } from "./timelineEntries";
+import { LiveElapsed, WorkerAvatar } from "./WorkerLanes";
 
 /** 交接方向与状态共用任务阶段，审批中不传输信号 */
 const signals: Record<Phase, { icon: LucideIcon; label: string }> = {
@@ -62,7 +68,27 @@ function Conduit({ phase, live, wall, coding, replay }: {
   const { direction, tone } = phases[phase];
   const { label, icon: Icon } = signals[phase];
   const hubLoading = Boolean(live.running) || Icon === Loader2;
-  return <div className="conduit" data-tone={tone} data-done={phase === "done"}>
+    const hub = (
+      <Button variant="outline"
+        className={cn(
+          "hub h-auto flex-wrap whitespace-normal rounded-full border-[var(--line)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold leading-[17px] text-[var(--accent-text)]",
+          "shadow-[0_2px_7px_var(--tint),0_1px_2px_var(--border)] hover:border-[var(--tone-accent)] hover:bg-[var(--surface)] hover:text-[var(--accent-text)]",
+          "max-[1120px]:flex-col max-[1120px]:gap-0.5 max-[1120px]:px-2.5 max-[1120px]:py-1.5",
+          "max-[679px]:max-w-[min(76%,224px)] max-[679px]:flex-row max-[679px]:gap-x-1.5 max-[679px]:gap-y-0.5 max-[679px]:px-2.5 max-[679px]:py-1",
+          phase === "done" && wall != null && wall >= 3600 && "max-[679px]:flex-col max-[679px]:py-1",
+        )}
+        data-hours={phase === "done" && wall != null && wall >= 3600}
+        disabled={!replay} onClick={replay}>
+        <span>
+          {hubLoading ? <Loader2 className="spin" strokeWidth={2} aria-hidden="true" /> : <Icon strokeWidth={1.75} />}
+          {label}
+        </span>
+        {live.running ? <Elapsed key={live.run_id} live={live} /> : phase === "done" && wall != null
+          ? <span className="elapsed"><Timer strokeWidth={1.75} />总耗时 {fmtDuration(wall)}</span>
+          : coding != null && <span className="elapsed"><Timer strokeWidth={1.75} />{fmtDuration(coding)}</span>}
+      </Button>
+    );
+    return <div className="conduit" data-tone={tone} data-done={phase === "done"}>
     <svg className="channels" viewBox="0 0 280 110" preserveAspectRatio="none" fill="none" aria-hidden="true">
       <defs>
         <linearGradient id={id} x1="0" x2="280" gradientUnits="userSpaceOnUse">
@@ -88,16 +114,12 @@ function Conduit({ phase, live, wall, coding, replay }: {
       <Channel path="M162 110 C162 91 258 103 258 55 S162 19 162 0"
         gradient={id + "v"} active={direction === "reverse"} reverse />
     </svg>
-    <button className="hub" data-hours={phase === "done" && wall != null && wall >= 3600}
-      title={replay ? "打开当前任务回放" : undefined} disabled={!replay} onClick={replay}>
-      <span>
-        {hubLoading ? <Loader2 className="spin" strokeWidth={2} aria-hidden="true" /> : <Icon strokeWidth={1.75} />}
-        {label}
-      </span>
-      {live.running ? <Elapsed key={live.run_id} live={live} /> : phase === "done" && wall != null
-        ? <span className="elapsed"><Timer strokeWidth={1.75} />总耗时 {fmtDuration(wall)}</span>
-        : coding != null && <span className="elapsed" title="Codex 累计运行"><Timer strokeWidth={1.75} />{fmtDuration(coding)}</span>}
-    </button>
+    {replay ? (
+      <Tooltip>
+        <TooltipTrigger render={hub} />
+        <TooltipContent>{coding != null && !live.running && phase !== "done" ? "打开当前任务回放 · Codex 累计运行" : "打开当前任务回放"}</TooltipContent>
+      </Tooltip>
+    ) : hub}
   </div>;
 }
 
@@ -139,7 +161,7 @@ function badgeTone(phase: Phase, active: boolean, codex: boolean): Tone {
 type StandbyCopy = [title: string, context: string];
 
 /** 编码和返工期间宿主只做验证准备，回传后再执行检查 */
-const verificationPrep: StandbyCopy = ["已下发施工单，准备独立验证", "核对调用关系与边界场景，待回传后执行复验"];
+const verificationPrep: StandbyCopy = ["已下发派工单，准备独立验证", "核对调用关系与边界场景，待回传后执行复验"];
 
 /** 终态缺少归档正文时只提示可查看的记录，不推测执行结果 */
 const standbyCopy: Record<Phase, { antigravity: StandbyCopy; codex: StandbyCopy }> = {
@@ -177,7 +199,7 @@ const standbyCopy: Record<Phase, { antigravity: StandbyCopy; codex: StandbyCopy 
   },
   idle: {
     antigravity: ["架构规划与独立审查已就绪", "在对话中输入 /codex-pair 描述需求，即可启动双代理协作"],
-    codex: ["本机 Codex 引擎已就绪", "等待接收任务施工单，执行期间将实时同步改动文件与进度"],
+    codex: ["本机 Codex 引擎已就绪", "等待接收任务派工单，执行期间将实时同步改动文件与进度"],
   },
   blocked: {
     antigravity: ["协作已暂停，等待处理", "请查看时间轴中的最近记录，确认恢复协作所需的条件"],
@@ -192,7 +214,7 @@ const standbyCopy: Record<Phase, { antigravity: StandbyCopy; codex: StandbyCopy 
 /** 蓝图校验与终端脉冲分别标识两侧职责，颜色继承卡片主题 */
 function StandbyGraphic({ codex }: { codex: boolean }): JSX.Element {
   return <svg className="standby-graphic" width="56" height="46" viewBox="0 0 64 52" aria-hidden="true"
-    fill="none" stroke="var(--accent)" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+    fill="none" stroke="var(--tone-accent)" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
     <path stroke="var(--border)" strokeWidth="1" d="M2 10h60M2 26h60M2 42h60M8 3v46M32 3v46M56 3v46" />
     {codex ? <>
       <path stroke="var(--beam-tail)" d="M11 36v8h39M44 8h11v12" />
@@ -209,15 +231,16 @@ function StandbyGraphic({ codex }: { codex: boolean }): JSX.Element {
       <path d="M25 3v6m0 34v6M2 26h6m34 0h6M11 12l4 4m20 20 4 4" />
       <path stroke="var(--beam-tail)" strokeWidth="2" d="m18 26 5 5 9-10" />
       <path stroke="var(--beam-tail)" d="m35 16 6-6h18m-11 5h8M35 36l6 6h13m-7-5h12" />
-      <circle cx="59" cy="42" r="1.5" fill="var(--accent)" />
+      <circle cx="59" cy="42" r="1.5" fill="var(--tone-accent)" />
     </>}
   </svg>;
 }
 
 /** 只有正文确实被裁剪时才挂载浮层交互，焦点留在卡片上也能翻阅长文 */
 function TruncatedActivity({ text, children }: { text: string; children: ReactNode }): JSX.Element {
-  const { id, trigger, panel, open, state, reveal, leave, cancelLeave, blur, onAnimationEnd } =
-    useHoverPanel<HTMLDivElement>([text]);
+  const id = useId();
+  const panel = useRef<HTMLDivElement>(null);
+  const [open, setOpen] = useState(false);
 
   /** 截断提示没有可操作子项，键盘翻页只滚动浮层 */
   function scrollText(event: KeyboardEvent<HTMLDivElement>): void {
@@ -235,18 +258,16 @@ function TruncatedActivity({ text, children }: { text: string; children: ReactNo
     event.preventDefault();
   }
 
-  return <>
-    <div ref={trigger} className="agent-activity" tabIndex={0} aria-describedby={open ? id : undefined}
-      onMouseEnter={reveal} onMouseLeave={leave} onFocus={reveal} onBlur={blur} onKeyDown={scrollText}>
+  return <HoverCard open={open} onOpenChange={setOpen}>
+    <HoverCardTrigger delay={0} closeDelay={150} aria-describedby={open ? id : undefined}
+      render={<div tabIndex={0} className={cn("agent-activity", focusRing)} onKeyDown={scrollText} />}>
       {children}
-    </div>
-    {state !== "closed" && createPortal(
-      <section ref={panel} id={id} className="activity-tooltip floating-menu" role="tooltip" data-state={state}
-        tabIndex={-1} aria-hidden={!open} onBlur={blur} onMouseEnter={cancelLeave} onMouseLeave={leave}
-        onAnimationEnd={onAnimationEnd}>
-        {text}
-      </section>, document.body)}
-  </>;
+    </HoverCardTrigger>
+    <HoverCardContent id={id} ref={panel} role="tooltip" tabIndex={-1} aria-hidden={!open}
+      className="max-h-[min(360px,60dvh,var(--available-height))] w-max max-w-[min(460px,var(--available-width))] whitespace-pre-line leading-relaxed">
+      {text}
+    </HoverCardContent>
+  </HoverCard>;
 }
 
 /** 同高的四行摘要也可能发生裁剪变化，正文更新时立即复测，宽度变化时由观察器复测 */
@@ -279,10 +300,11 @@ function Agent({ codex = false, active, phase, label, description, children }: A
       <span className="avatar"><Logo /></span>
       <h3>{codex ? "Codex" : "Antigravity"}</h3>
       {children}
-      <span className="badge" data-tone={badgeTone(phase, active, codex)}>
-        {active && <Loader2 className="spin" strokeWidth={2} aria-hidden="true" />}
+      <Badge tone={badgeTone(phase, active, codex)}
+        className="col-start-4 row-start-1 px-1.5 [@container_agent_(max-width:165px)]:[grid-area:2/2] [@container_agent_(max-width:165px)]:justify-self-start">
+        {active && <Loader2 className="spin size-3.5" strokeWidth={2} aria-hidden="true" />}
         {label}
-      </span>
+      </Badge>
     </div>
     {standby ? <div className="agent-activity" data-standby="true">
       <div className="standby-copy"><p title={title}>{title}</p><span>{context}</span></div>
@@ -301,8 +323,87 @@ function currentPhase(task: DashboardState["active_task"], live: LiveStatus): Ph
 /** 从实时快照定位到当前任务的历史回放 */
 export interface StageProps {
   state: DashboardState;
+  enrichedTask?: TaskRecord | null;
+  onJumpToBatch?: (batchId: string) => void;
   canSendMessage: boolean;
   onReplay: (task: TaskKey) => void;
+}
+
+function workerIssue({ worker, latestDone, isRunning }: WorkerRowData) {
+  if (isRunning || worker.status === "merged" || worker.status === "removed") return;
+  if (worker.status === "interrupted" || latestDone?.interrupted) return { label: "已中止", tone: "amber" };
+  if (worker.status === "failed" || (latestDone?.exit_code != null && latestDone.exit_code !== 0)) {
+    return { label: "运行失败", tone: "red" };
+  }
+  const status = [worker.structured_status, latestDone?.structured_status, worker.status].find(value =>
+    value && ["blocked", "need_clarification", "proposal_deviation", "need_external_help", "challenge", "clarifying"].includes(value));
+  if (status) return structuredStatusMeta(status === "clarifying" ? "need_clarification" : status);
+}
+
+function WorkerGroup({ batch, onJumpToBatch, children }: {
+  batch: WorkerBatchEntry;
+  onJumpToBatch: StageProps["onJumpToBatch"];
+  children: ReactNode;
+}): JSX.Element {
+  const total = batch.workers.length;
+  const running = batch.runningCount > 0;
+  const merged = batch.mergedCount === total;
+  const sortedWorkers = batch.workers.map((row, index) => {
+    const issue = workerIssue(row);
+    return { row, index, issue, priority: row.isRunning ? 0 : issue ? 1 : 2 };
+  }).sort((a, b) => a.priority - b.priority || a.index - b.index);
+  const visibleWorkers = sortedWorkers.slice(0, 4);
+  const jump = () => onJumpToBatch?.(batch.id);
+  const button = cn("flex w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 text-xs", focusRing,
+    "focus-visible:ring-inset focus-visible:ring-offset-0");
+
+  return <div className="agent worker-group" data-tone="green" data-active={batch.isRunning}>
+    <div className="agent-heading">
+      <span className="avatar"><CodexLogo /></span>
+      <h3>Codex 工人组</h3>
+      {children}
+      <Badge tone={!running && !merged && batch.blockedCount > 0 ? "amber" : "green"}
+        className="col-start-4 row-start-1 shrink-0 whitespace-nowrap px-1.5">
+        {running && <Loader2 className="spin size-3.5" strokeWidth={2} aria-hidden="true" />}
+        {running ? `${batch.runningCount} 运行中` : `${total} 名工人`}
+      </Badge>
+    </div>
+    <div className="flex min-w-0 flex-col gap-0.5 self-start">
+      {visibleWorkers.map(({ row, index, issue }) => {
+        const { worker, liveRun, isRunning } = row;
+        const name = row.workerLabel ?? row.workerId;
+        const status = isRunning ? liveRun?.last_action?.trim().split(/[\r\n]/, 1)[0] || "正在独立工作区执行任务…"
+          : issue?.label ?? (worker.status === "removed" ? "已清理" : worker.status === "merged" ? "已合并" : "已完成");
+        return <button key={row.key} type="button" title={`${name} · ${status}`}
+          className={cn(button, "h-8 justify-start text-left", isRunning
+            ? "bg-[color-mix(in_srgb,var(--blue)_5.5%,var(--surface))]" : "enabled:hover:bg-accent/50")}
+          onClick={jump} disabled={!onJumpToBatch}>
+          <WorkerAvatar seed={row.workerId} index={index} status={isRunning ? "running" : issue ? "issue" : "done"} size="sm" />
+          <span className={cn("shrink-0 truncate font-semibold text-foreground", isRunning ? "max-w-[42%]" : "max-w-[56%]")}>
+            {name}
+          </span>
+          {isRunning ? (
+            <Loader2 className="spin size-3.5 shrink-0 text-[var(--blue)]" strokeWidth={2} aria-hidden="true" />
+          ) : issue ? (
+            <AlertCircle className={cn("size-3.5 shrink-0", issue.tone === "red" ? "text-[var(--red)]" : "text-[var(--amber)]")}
+              strokeWidth={1.75} aria-hidden="true" />
+          ) : worker.status !== "removed" && (
+            <CheckCircle2 className="size-3.5 shrink-0 text-[var(--green)]" strokeWidth={1.75} aria-hidden="true" />
+          )}
+          <span className={cn("min-w-0 truncate", isRunning ? "flex-1 text-foreground/80" : worker.status === "removed" && "text-muted-foreground")}>
+            {status}
+          </span>
+          {isRunning ? <LiveElapsed key={liveRun?.run_id ?? row.workerId} startedEpoch={liveRun?.started_epoch}
+            elapsedSec={liveRun?.elapsed_sec} className="ml-auto shrink-0 text-xs" />
+            : row.durationSec != null && <span className="ml-auto shrink-0 text-xs tabular-nums text-muted-foreground">
+              {fmtDuration(row.durationSec)}
+            </span>}
+        </button>;
+      })}
+      {total > 4 && <button type="button" className={cn(button, "min-h-6 justify-center text-primary enabled:hover:bg-accent/50")}
+        onClick={jump} disabled={!onJumpToBatch}>+{total - 4} 名 Codex 工人 · 查看全部</button>}
+    </div>
+  </div>;
 }
 
 /** 协商和审查只采用最新回传之后的宿主回复，避免沿用上一轮意见 */
@@ -352,8 +453,11 @@ function codexActivity(phase: Phase, live: LiveStatus, last?: TimelineEvent): st
 }
 
 /** 任务头部、交接状态与当前活动共用实时快照 */
-export function CollaborationStage({ state, onReplay, canSendMessage }: StageProps): JSX.Element {
+export function CollaborationStage({ state, onReplay, canSendMessage, enrichedTask, onJumpToBatch }: StageProps): JSX.Element {
   const { active_task: task, live: latest, active_workspace_key: workspace } = state;
+  const entries = useMemo(() => buildTimelineEntries(enrichedTask ?? task, latest), [enrichedTask, task, latest]);
+  const batch = entries.slice().reverse().find((entry): entry is WorkerBatchEntry =>
+    entry.kind === "worker_batch" && entry.workers.length >= 2);
   const runs = latest.active_runs?.filter(run => run.running) ?? [];
   // 最近更新可能来自刚退出的进程。仅在 Codex 持有当前任务时接续同任务的运行
   const live = latest.running || (task && task.active_actor !== "codex") ? latest
@@ -364,6 +468,8 @@ export function CollaborationStage({ state, onReplay, canSendMessage }: StagePro
   const duration = codex.length ? codex.reduce((sum, row) => sum + (row.duration_sec ?? 0), 0) : undefined;
   const last = task?.events.slice().reverse().find(event => event.kind === "codex_done");
   const model = live.model || task?.codex_model || last?.model;
+  const resolvedModel = live.model || runs.find(run => (!task || run.task_id === task.task_id) && run.model)?.model
+    || task?.codex_model || last?.model;
   const effort = live.effort || live.effort_override || task?.effort_override || task?.codex_effort || last?.effort;
   const source = live.effort_source ?? (live.effort_override ? "override" : task?.effort_source);
   const override = source ? source === "override" : Boolean(task?.effort_override);
@@ -373,11 +479,13 @@ export function CollaborationStage({ state, onReplay, canSendMessage }: StagePro
   const outcome = codexActivity(phase, live, last);
   const [hostLabel, codexLabel] = agentStatuses(phase, live);
   return (
-    <section className="card stage" aria-label="协作任务">
+    <Card className="stage shrink-0" role="region" aria-label="协作任务">
       <TaskHeading compact task={task} phase={phase}
         workspace={state.workspaces.find(item => item.workspace_key === workspace)?.name}>
         {(runs.length > 1 || (!latest.running && runs.length > 0)) &&
-          <span className="badge" data-tone="green">工作区运行中 {runs.length}</span>}
+          <Badge tone="blue" className="gap-1.5">
+            <Loader2 className="spin size-3" strokeWidth={2} aria-hidden="true" />{runs.length} 名工人运行中
+          </Badge>}
       </TaskHeading>
       <div className="arena">
         <Agent active={planningActive} phase={phase} label={hostLabel} description={planning}>
@@ -385,13 +493,15 @@ export function CollaborationStage({ state, onReplay, canSendMessage }: StagePro
         </Agent>
         <Conduit phase={phase} live={live} wall={task?.wall_duration_sec} coding={task?.total_codex_sec ?? duration}
           replay={task ? () => onReplay(task) : undefined} />
-        <Agent codex active={Boolean(live.running)} phase={phase} label={codexLabel} description={outcome}>
+        {batch ? <WorkerGroup batch={batch} onJumpToBatch={onJumpToBatch}>
+          <CodexSpecs rows={rows} model={resolvedModel} effort={effort} override={override} />
+        </WorkerGroup> : <Agent codex active={Boolean(live.running)} phase={phase} label={codexLabel} description={outcome}>
           <CodexSpecs rows={rows} model={model} effort={effort} override={override} />
-        </Agent>
+        </Agent>}
       </div>
       {workspace && <LiveRunControls key={JSON.stringify([workspace, task?.task_id])}
-        workspace={workspace} taskId={task?.task_id} live={latest} />}
+        workspace={workspace} taskId={task?.task_id} live={latest} workers={(enrichedTask ?? task)?.workers} />}
       {canSendMessage && task && task.phase === phase && <ControlBar task={task} />}
-    </section>
+    </Card>
   );
 }

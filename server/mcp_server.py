@@ -244,7 +244,7 @@ TOOLS_SPEC: list[dict[str, Any]] = [
     {
         "name": "codex_pair_steer_run",
         "title": "Steer Active Codex Run",
-        "description": "App-only guidance for a running turn started with --live-control.",
+        "description": "App-only guidance for an active controllable Codex turn.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -260,7 +260,7 @@ TOOLS_SPEC: list[dict[str, Any]] = [
     {
         "name": "codex_pair_stop_run",
         "title": "Interrupt Active Codex Run",
-        "description": "App-only request to gracefully interrupt a turn started with --live-control.",
+        "description": "App-only request to gracefully interrupt an active controllable Codex turn.",
         "inputSchema": {
             "type": "object",
             "properties": {"workspace_key": {"type": "string"}, "run_id": {"type": "string"}},

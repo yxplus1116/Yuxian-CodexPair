@@ -49,6 +49,7 @@ PLAYBOOK_STATUSES = ("pending", "enabled")
 PLAYBOOK_MAX_ITEMS = 30
 PLAYBOOK_MAX_BYTES = 16 * 1024
 PLAYBOOK_RULE_MAX_CHARS = 500
+WORKER_LABEL_MAX_CHARS = 32
 CODEX_RUNNING_PHASES = ("consulting", "codex_coding", "cross_reviewing", "codex_fixing")
 OPEN_PHASES = (
     "planning", "consulting", "awaiting_approval", "codex_coding",
@@ -237,6 +238,19 @@ def _cache_hit_rate(usage: dict[str, Any]) -> float:
     """Compute a weighted rate from input counters, including the zero-input case."""
     inputs = usage.get("input_tokens", 0)
     return round(usage.get("cached_input_tokens", 0) / inputs, 4) if inputs > 0 else 0.0
+
+
+def consumed_tokens(usage: dict[str, Any] | None) -> int:
+    """Return total consumed tokens (including cached inputs), falling back to billable_tokens for stdout-only runs."""
+    if not usage:
+        return 0
+    total = int(usage.get("total_tokens") or 0)
+    if total > 0:
+        return total
+    inputs = int(usage.get("input_tokens") or 0)
+    if inputs > 0:
+        return inputs + int(usage.get("output_tokens") or 0)
+    return int(usage.get("billable_tokens") or 0)
 
 
 def run_token_usage(
@@ -774,12 +788,28 @@ def new_task_id() -> str:
     return f"{datetime.now().strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
 
 
+def normalize_worker_label(value: object) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or re.search(r"[\ud800-\udfff]", value):
+        raise ValueError("Invalid worker_label")
+    label = " ".join(re.sub(r"[\x00-\x1f\x7f]", " ", value).split())
+    if not label or len(label) > WORKER_LABEL_MAX_CHARS:
+        raise ValueError(f"worker_label must contain 1 to {WORKER_LABEL_MAX_CHARS} characters")
+    return label
+
+
 def _update_worker(task: dict[str, Any], update: dict[str, Any], event: dict[str, Any] | None,
                    directory: Path) -> None:
     """Merge one lane under the task lock and let the last finishing run hand off the task"""
     wid = update.get("worker_id")
     if not _valid_archive_key(wid) or len(wid) > 40:
         raise ValueError("Invalid worker_id")
+    update = dict(update)
+    if "worker_label" in update:
+        label = normalize_worker_label(update.pop("worker_label"))
+        if label is not None:
+            update["worker_label"] = label
     workers = task.setdefault("workers", [])
     worker = next((w for w in workers if w["worker_id"] == wid), None)
     if worker is None:
@@ -929,6 +959,10 @@ def upsert_task_event(
             ev = dict(event)
             if worker_update is not None:
                 ev.setdefault("worker_id", worker_update["worker_id"])
+                saved_worker = next((w for w in target.get("workers") or []
+                                     if w.get("worker_id") == ev["worker_id"]), {})
+                if saved_worker.get("worker_label"):
+                    ev.setdefault("worker_label", saved_worker["worker_label"])
             if increment_round:
                 ev["round_num"] = target["round_num"]
                 if isinstance(ev.get("title"), str):
@@ -1115,12 +1149,17 @@ def repair_and_enrich_task(
     """Build a repaired read view without rewriting old tasks or their nested events."""
     events = [dict(event) for event in task.get("events") or []]
     view = dict(task, events=events, workers=[dict(w) for w in task.get("workers") or []])
+    labels = {w["worker_id"]: w["worker_label"] for w in view["workers"]
+              if w.get("worker_id") and w.get("worker_label")}
     view["collab_mode"] = task.get("collab_mode") or "standard"
     depth = task.get("collab_depth")
     view["collab_depth"] = depth if depth in COLLAB_DEPTHS else None
     view.update(effort_settings(task.get("effort_override")))
     sessions: dict[str, list[dict[str, Any]]] = {}
     for run in events:
+        wid = run.get("worker_id")
+        if wid in labels:
+            run.setdefault("worker_label", labels[wid])
         if run.get("kind") != "codex_done":
             continue
         if run.get("title"):
@@ -1152,6 +1191,7 @@ def repair_and_enrich_task(
     view["file_changes"] = git_diff.legacy_changes(dict(view, events=parent_events), cwd)
     view["model_usage"] = compute_model_usage(view)
     view["total_billable_tokens"] = sum(row.get("billable_tokens", 0) for row in view["model_usage"])
+    view["total_tokens"] = sum(consumed_tokens(row) for row in view["model_usage"])
     view["wall_duration_sec"] = _wall_duration(view)
     view["total_codex_sec"] = round(sum(
         float(event.get("duration_sec") or 0) for event in events if event.get("kind") == "codex_done"
@@ -1170,6 +1210,35 @@ def _task_card(task: dict[str, Any]) -> dict[str, Any]:
     events = task.get("events") or []
     dispatch_count = sum(1 for e in events if e.get("kind") in ("codex_done", "dispatch"))
     codex_runs = [e for e in events if e.get("kind") == "codex_done"]
+    latest_done_by_wid = {e["worker_id"]: e for e in codex_runs if e.get("worker_id")}
+    sources = {}
+    for worker in task["workers"]:
+        wid = worker.get("worker_id")
+        if wid:
+            source = worker if worker.get("file_changes") or worker.get("changed_files") else latest_done_by_wid.get(wid)
+            sources.setdefault(wid, source)
+    for wid, event in latest_done_by_wid.items():
+        sources.setdefault(wid, event)
+
+    paths = []
+    changes_by_path = {}
+    parent_paths = set()
+    for source in (task, *sources.values()):
+        if not source:
+            continue
+        paths.extend(source.get("changed_files") or [])
+        for change in source.get("file_changes") or []:
+            if not isinstance(change, dict) or not change.get("path"):
+                continue
+            path = change["path"]
+            paths.append(path)
+            if path not in parent_paths:
+                changes_by_path[path] = change
+            if source is task:
+                parent_paths.add(path)
+    card_paths = list(dict.fromkeys(paths))
+    card_changes = list(changes_by_path.values())
+
     # Older bridges only used resume to mark a review fix and did not record phase.
     fix_rounds = sum(
         1 for e in codex_runs if e.get("mode") == "resume" and e.get("phase") in (None, "", "codex_fixing")
@@ -1199,13 +1268,15 @@ def _task_card(task: dict[str, Any]) -> dict[str, Any]:
         "effort_source": task["effort_source"],
         "model_usage": task["model_usage"],
         "total_billable_tokens": task["total_billable_tokens"],
+        "total_tokens": task["total_tokens"],
         "git_branch": task.get("git_branch"),
-        "changed_files": (task.get("changed_files") or [])[:25],
-        "file_changes": task["file_changes"][:25],
+        "changed_files": card_paths[:25],
+        "file_changes": card_changes[:25],
         "summary": task.get("summary") or "",
         "worker_count": len(task["workers"]),
-        "workers": [{k: w[k] for k in ("worker_id", "run_id", "session_id", "status", "branch",
-                                       "worktree_branch", "worktree_path", "commits_ahead", "dirty") if k in w}
+        "workers": [{k: w[k] for k in ("worker_id", "worker_label", "run_id", "session_id", "status", "branch",
+                                       "worktree_branch", "worktree_path", "base_commit", "base_ref",
+                                       "commits_ahead", "dirty") if k in w}
                     for w in task["workers"]],
         "event_count": len(events),
         "codex_run_count": len(codex_runs),
@@ -1214,6 +1285,44 @@ def _task_card(task: dict[str, Any]) -> dict[str, Any]:
         "wall_duration_sec": task["wall_duration_sec"],
         "total_codex_sec": task["total_codex_sec"],
     }
+
+
+def _overlay_live_workers(view: dict[str, Any], live: dict[str, Any]) -> None:
+    """Only live runs warrant Git reads. Archived worker status can outlast a process."""
+    runs = {}
+    for run in [*(live.get("active_runs") or []), live]:
+        if (run.get("running") and run.get("worker_id")
+                and (not run.get("task_id") or run["task_id"] == view.get("task_id"))):
+            runs.setdefault(run["worker_id"], run)
+    if not runs:
+        return
+
+    if __package__:
+        from . import worktree_mgr
+    else:
+        import worktree_mgr
+
+    workers = [dict(w) for w in view.get("workers") or []]
+    for wid, run in runs.items():
+        worker = next((w for w in workers if w.get("worker_id") == wid), None)
+        wt_path = (worker or {}).get("worktree_path") or run.get("worktree_path")
+        base_commit = (worker or {}).get("base_commit") or run.get("base_commit")
+        if not wt_path or not base_commit:
+            continue
+        try:
+            snap = worktree_mgr.diff_worktree(Path(wt_path), base_commit)
+        except (OSError, RuntimeError, ValueError, TypeError):
+            continue
+        if worker is None:
+            worker = {k: run[k] for k in ("worker_id", "worker_label", "run_id", "session_id",
+                                          "worktree_path", "worktree_branch", "base_commit", "base_ref") if k in run}
+            workers.append(worker)
+        worker.update({k: snap[k] for k in ("changed_files", "file_changes", "diff_stat", "dirty",
+                                            "commits_ahead", "head")})
+        worker["status"] = "running"
+        if run.get("run_id"):
+            worker["run_id"] = run["run_id"]
+    view["workers"] = workers
 
 
 def build_dashboard_state(filter_workspace_key: str | None = None) -> dict[str, Any]:
@@ -1292,6 +1401,7 @@ def build_dashboard_state(filter_workspace_key: str | None = None) -> dict[str, 
     active_task_view = None
     if active_view:
         active_task_view = dict(active_view)
+        _overlay_live_workers(active_task_view, live)
         if (active_wkey and live.get("running") and not live.get("worker_id")
                 and (not live.get("task_id") or live["task_id"] == active_view.get("task_id"))):
             try:
@@ -1333,6 +1443,7 @@ def build_dashboard_state(filter_workspace_key: str | None = None) -> dict[str, 
             "total_fix_rounds": total_fix_rounds,
             "avg_codex_sec": avg_sec,
             "total_billable_tokens": sum(c["total_billable_tokens"] for c in history_cards),
+            "total_tokens": sum(c["total_tokens"] for c in history_cards),
             "model_usage": _aggregate_usage([row for c in history_cards for row in c["model_usage"]]),
         },
     }

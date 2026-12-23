@@ -6,8 +6,26 @@
   --ink: var(--color-text-primary, #0f172a);
   --text: var(--color-text-secondary, #475569);
   --tertiary: var(--color-text-tertiary, #64748b);
-  --muted: var(--tertiary);
-  --border: var(--color-border-primary, rgba(15, 23, 42, .09));
+  --background: var(--color-background-primary, #f8fafc);
+  --foreground: var(--color-text-primary, #0f172a);
+  --card: var(--color-background-secondary, #ffffff);
+  --card-foreground: var(--foreground);
+  --popover: var(--color-background-secondary, #ffffff);
+  --popover-foreground: var(--foreground);
+  --primary: #2563eb;
+  --primary-foreground: #ffffff;
+  --secondary: var(--color-background-tertiary, #f1f5f9);
+  --secondary-foreground: var(--foreground);
+  --muted: var(--color-background-tertiary, #f1f5f9);
+  --muted-foreground: var(--tertiary);
+  --accent: color-mix(in srgb, var(--blue) 9%, var(--surface));
+  --accent-foreground: #1d4ed8;
+  --accent-border: color-mix(in srgb, var(--blue) 32%, var(--border));
+  --destructive: var(--red);
+  --destructive-foreground: #ffffff;
+  --border: var(--color-border-primary, rgba(15, 23, 42, .10));
+  --input: var(--color-border-primary, rgba(15, 23, 42, .16));
+  --ring: var(--color-ring-primary, #3b82f6);
   --rule: var(--color-border-secondary, rgba(15, 23, 42, .07));
   --sans: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif);
   --mono: var(--font-mono, ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace);
@@ -20,9 +38,8 @@
   --amber: #d97706;
   --red: #d43151;
   --shadow: 0 1px 2px rgba(15, 23, 42, .035), 0 4px 16px rgba(15, 23, 42, .025);
-  --ease-enter: cubic-bezier(.16, 1, .3, 1);
-  --ease-exit: cubic-bezier(.4, 0, 1, 1);
-  --card: 12px;
+  --radius: 8px;
+  --radius-card: 12px;
   --control: 8px;
   --gutter: clamp(10px, 1.7vw, 24px);
   --pad: clamp(12px, 1.4vw, 18px);
@@ -36,8 +53,26 @@
   --soft: var(--color-background-tertiary, #191f2e);
   --ink: var(--color-text-primary, #f1f5f9);
   --text: var(--color-text-secondary, #94a3b8);
-  --muted: color-mix(in srgb, var(--tertiary) 76%, var(--ink));
-  --border: var(--color-border-primary, rgba(148, 163, 184, .14));
+  --background: var(--color-background-primary, #0b0e14);
+  --foreground: var(--color-text-primary, #f1f5f9);
+  --card: var(--color-background-secondary, #121621);
+  --card-foreground: var(--foreground);
+  --popover: var(--color-background-secondary, #121621);
+  --popover-foreground: var(--foreground);
+  --primary: #60a5fa;
+  --primary-foreground: #0b0e14;
+  --secondary: var(--color-background-tertiary, #191f2e);
+  --secondary-foreground: var(--foreground);
+  --muted: var(--color-background-tertiary, #191f2e);
+  --muted-foreground: color-mix(in srgb, var(--tertiary) 76%, var(--ink));
+  --accent: color-mix(in srgb, var(--blue) 14%, var(--surface));
+  --accent-foreground: var(--foreground);
+  --accent-border: color-mix(in srgb, var(--blue) 36%, var(--border));
+  --destructive: var(--red);
+  --destructive-foreground: #0b0e14;
+  --border: var(--color-border-primary, rgba(148, 163, 184, .16));
+  --input: var(--color-border-primary, rgba(148, 163, 184, .22));
+  --ring: var(--color-ring-primary, #60a5fa);
   --rule: var(--color-border-secondary, rgba(148, 163, 184, .11));
   --blue: #60a5fa;
   --green: #34d399;
@@ -48,13 +83,13 @@
   --shadow: 0 2px 12px rgba(0, 0, 0, .12);
 }
 
-[data-tone="blue"] { --accent: var(--blue); }
-[data-tone="green"] { --accent: var(--green); }
-[data-tone="amber"] { --accent: var(--amber); }
-[data-tone="red"] { --accent: var(--red); }
-[data-tone="neutral"] { --accent: var(--muted); }
+[data-tone="blue"] { --tone-accent: var(--blue); }
+[data-tone="green"] { --tone-accent: var(--green); }
+[data-tone="amber"] { --tone-accent: var(--amber); }
+[data-tone="red"] { --tone-accent: var(--red); }
+[data-tone="neutral"] { --tone-accent: var(--muted-foreground); }
 [data-tone] {
-  --tint: color-mix(in srgb, var(--accent) 11%, transparent);
-  --line: color-mix(in srgb, var(--accent) 26%, var(--rule));
-  --accent-text: color-mix(in srgb, var(--accent) 84%, var(--ink));
+  --tint: color-mix(in srgb, var(--tone-accent) 11%, transparent);
+  --line: color-mix(in srgb, var(--tone-accent) 26%, var(--rule));
+  --accent-text: color-mix(in srgb, var(--tone-accent) 84%, var(--ink));
 }

@@ -93,6 +93,7 @@ export type ModelUsage = z.infer<typeof modelUsage>;
 const totals = {
   model_usage: z.array(modelUsage).default([]),
   total_billable_tokens: count.nullish(),
+  total_tokens: count.nullish(),
 };
 
 /** 推理来源独立于 CLI 实际报告的强度，旧记录可缺省 */
@@ -110,9 +111,11 @@ const changedFiles = z.array(z.string()).nullish().transform(files => files ?? [
 
 /** 候选工作区随运行归档，快照失败时提交数和改动状态均未知 */
 const workerFields = {
+  worker_label: z.string().nullish(),
   worktree_branch: z.string().nullish(),
   worktree_path: z.string().nullish(),
   base_commit: z.string().nullish(),
+  base_ref: z.string().nullish(),
   commits_ahead: count.nullish(),
   dirty: z.boolean().nullish(),
 };
@@ -124,7 +127,6 @@ export const workerSchema = z.object({
   task_id: z.string().optional(),
   workspace_key: z.string().optional(),
   branch: z.string().nullish(),
-  base_ref: z.string().nullish(),
   head: z.string().nullish(),
   status: optionalText,
   phase: phase.optional(),
@@ -305,6 +307,7 @@ const liveRun = z.object({
 const liveSchema = liveRun.extend({
   active_runs: z.array(liveRun).optional(),
 });
+export type LiveRun = z.infer<typeof liveRun>;
 export interface LiveStatus extends z.infer<typeof liveSchema> {}
 
 /** 工作区选择器显示全部项目，即使历史已按项目筛选 */
