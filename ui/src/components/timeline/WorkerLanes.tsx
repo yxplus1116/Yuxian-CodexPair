@@ -111,6 +111,8 @@ export interface WorkerBatchNodeProps {
   batch: WorkerBatchEntry;
   task: TaskRecord;
   revision: string | number;
+  resetKey?: string;
+  backfilling?: boolean;
   onOpenLog?: () => void;
 }
 
@@ -401,13 +403,16 @@ function BatchProgress({ batch }: { batch: WorkerBatchEntry }): JSX.Element {
   </>;
 }
 
-export function WorkerBatchNode({ batch, task, revision }: WorkerBatchNodeProps): JSX.Element {
-  const listRef = useListMotion();
+export function WorkerBatchNode({ batch, task, revision, resetKey, backfilling }: WorkerBatchNodeProps): JSX.Element {
+  const listRef = useListMotion({
+    mode: "worker", scopeId: `worker-batch:${task.workspace_key}:${task.task_id}:${batch.id}`,
+    resetKey, suppress: backfilling,
+  });
   return <Card role="region" aria-label={batch.title} className={cn(
     "overflow-hidden bg-card shadow-[var(--shadow)]",
     batch.isRunning ? "border-[color:color-mix(in_srgb,var(--blue)_42%,var(--border))]" : "border-border",
   )}>
-    <CardHeader className="gap-2.5 px-3.5 py-3">
+    <CardHeader className="gap-1.5 px-3.5 py-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           <h3 className="m-0 text-[14px] font-semibold leading-snug text-foreground">{batch.title}</h3>

@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { taskFiles } from "@/domain/files/changes";
+import { useListMotion } from "@/hooks/useListMotion";
 import { cn, focusRing, reducedMotion } from "@/lib/utils";
 import { EventActions } from "./ArtifactModal";
 import { CodexLogo } from "@/components/shell/BrandLogos";
@@ -152,6 +153,7 @@ interface TimelineProps extends Partial<SortProps> {
   live?: LiveStatus;
   revision: string | number;
   hideHeader?: boolean;
+  backfilling?: boolean;
   jump?: TimelineJump;
   onOpenLog?: () => void;
   onOpenFiles?: () => void;
@@ -159,7 +161,7 @@ interface TimelineProps extends Partial<SortProps> {
 
 /** 正文默认最新在前，总览始终使用归档顺序。 */
 export function TimelineList({
-  task, live, revision, hideHeader, jump,
+  task, live, revision, hideHeader, jump, backfilling,
   descending: controlled, onToggleDescending, onOpenFiles,
 }: TimelineProps): JSX.Element {
   const events = task?.events ?? [];
@@ -168,6 +170,10 @@ export function TimelineList({
   useLayoutEffect(() => { entriesRef.current = entries; }, [entries]);
   const [localDescending, setLocalDescending] = useState(true);
   const descending = controlled ?? localDescending;
+  const resetKey = JSON.stringify([task?.workspace_key, task?.task_id, descending]);
+  const listRef = useListMotion<HTMLOListElement>({
+    mode: "insert", targetSelector: ":scope > .event", resetKey, suppress: backfilling,
+  });
   const [highlight, setHighlight] = useState<string>();
   const timer = useRef<number>();
   const prefix = useId();
@@ -204,10 +210,10 @@ export function TimelineList({
         onToggleDescending={onToggleDescending ?? (() => setLocalDescending(value => !value))} />}
     </header>}
 
-    <ol className="timeline" reversed={descending}>
+    <ol ref={listRef} className="timeline" reversed={descending}>
       {ordered.map(entry => {
         if (entry.kind !== "event") {
-          return <li key={entry.id} id={prefix + entry.id} tabIndex={-1} data-highlight={highlight === entry.id}>
+          return <li key={entry.id} data-motion-key={entry.id} id={prefix + entry.id} tabIndex={-1} data-highlight={highlight === entry.id}>
             <div className="actor-node" data-tone={entry.kind === "live_run" || entry.isRunning ? "blue" : "green"}>
               <CodexLogo />
             </div>
@@ -215,14 +221,15 @@ export function TimelineList({
               {entry.kind === "live_run" ? (
                 <LiveRunNode run={entry.run} title={entry.title} task={task} fileCount={fileCount}
                   onOpenFiles={onOpenFiles} />
-              ) : task && <WorkerBatchNode batch={entry} task={task} revision={revision} />}
+              ) : task && <WorkerBatchNode batch={entry} task={task} revision={revision}
+                resetKey={resetKey} backfilling={backfilling} />}
             </div>
           </li>;
         }
         const { event, title } = entry;
         const { name, icon: Icon, tone } = timelineActor(event.actor, event.kind);
         const delivered = isDeliveryCompleted(event);
-        return <li key={entry.id} id={prefix + entry.id} tabIndex={-1} data-highlight={highlight === entry.id}>
+        return <li key={entry.id} data-motion-key={entry.id} id={prefix + entry.id} tabIndex={-1} data-highlight={highlight === entry.id}>
           <div className="actor-node" data-tone={tone}><Icon strokeWidth={1.75} /></div>
           <div className="event">
             <div className="group flex-wrap">

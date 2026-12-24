@@ -14,8 +14,8 @@ export const DialogBackdrop = forwardRef<HTMLDivElement, BaseDialog.Backdrop.Pro
   { className, ...props }, ref,
 ) {
   return <BaseDialog.Backdrop ref={ref} data-slot="dialog-backdrop" className={mergeClassName([
-    "fixed inset-0 z-50 bg-black/50 transition-opacity duration-150 motion-reduce:transition-none",
-    "data-[starting-style]:opacity-0 data-[ending-style]:opacity-0",
+    "fixed inset-0 z-50 bg-black/50 backdrop-blur-[2px] transition-opacity duration-200 ease-out motion-reduce:transition-none",
+    "data-[ending-style]:opacity-0",
   ], className)} {...props} />;
 });
 
@@ -28,8 +28,8 @@ type DialogContentProps = BaseDialog.Popup.Props & {
 const modalPopupClasses = [
   "fixed left-1/2 top-1/2 z-50 flex max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2",
   "flex-col gap-3 overflow-y-auto overscroll-contain rounded-lg border border-border bg-card p-4 text-[13px] text-card-foreground shadow-lg outline-none",
-  "transition-[opacity,transform] duration-150 ease-out motion-reduce:transition-none",
-  "data-[starting-style]:scale-95 data-[starting-style]:opacity-0 data-[ending-style]:scale-95 data-[ending-style]:opacity-0",
+  "transition-[opacity,transform] duration-200 ease-out motion-reduce:transition-none",
+  "data-[ending-style]:scale-95 data-[ending-style]:opacity-0",
 ];
 
 const sheetPopupClasses = [
