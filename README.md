@@ -60,7 +60,7 @@ Antigravity 解析 `--mode`。桥接脚本与 MCP 仅接收 `standard`、`counci
 
 #### 确认方案与跟进进度
 
-Track B 进入 **待确认方案**（`awaiting_approval`）后，**方案审批弹窗** 展示完整 Markdown 方案。你可以选择 **批准并开始实施**、**让 Codex 再挑刺一轮** 或 **带意见修改**。澄清问题可就地回复，契约变更须由你确认。
+Track B 进入 **待确认方案**（`awaiting_approval`）后，你可以在 **方案审批弹窗** 中阅读完整的 Markdown 方案。选择 **批准并开始实施** 或 **让 Codex 再挑刺一轮** 时，可以附上备注或回答方案里的问题。**带意见修改** 只发送反馈，不会开始实施。澄清问题可就地回复，契约变更须由你确认。
 
 实时任务转为 `done` 时，**交付庆祝报告弹窗** 自动打开，显示庆祝效果和 Antigravity 的六段式交付报告。关闭后，你可以在 **实时协作** 或 **历史回放** 中手动重新打开报告。
 
@@ -90,7 +90,7 @@ Track B 进入 **待确认方案**（`awaiting_approval`）后，**方案审批�
 
 *从第 2 轮首次开发受阻、第 3 轮返工修复到最终 **已交付**，可逐轮核对 Token 用量、终端日志、Diff 补丁、骨架审查与架构共议记录。*
 
-展开 **结构化结果** 可查看归档 JSON，默认归档目录为 `~/.cache/antigravity-codex-bridge/`。
+打开 **「Codex 汇报」** 标签页就能查看本轮输出。结构化 JSON 默认按缩进展示，有原文时可用 **「格式化 / 原文」** 切换对照。纯 Markdown 汇报直接显示正文。默认归档目录为 `~/.cache/antigravity-codex-bridge/`。
 
 ### 运行中途纠偏与优雅中止
 
@@ -178,7 +178,7 @@ All five dispatch commands (`run`, `resume`, `fork`, `consult`, `review`) use yo
 
 ### Work from the dashboard
 
-- **Plan Approval Modal.** When Track B reaches `awaiting_approval`, read the full Markdown plan and choose **Approve** (批准并开始实施), **Re-consult** (让 Codex 再挑刺一轮) or **Revise** (带意见修改). Answer questions in place. Contract changes require your approval.
+- **Plan Approval Modal.** When Track B reaches `awaiting_approval`, read the full Markdown plan. You can include notes or answers with **Approve** (批准并开始实施) or **Re-consult** (让 Codex 再挑刺一轮). **Revise** (带意见修改) sends feedback without starting implementation. You can answer clarifications in place. Contract changes require your approval.
 - **Completion Celebration Report Modal.** A live transition to `done` automatically opens Antigravity's six-section delivery report with a celebration visual. Reopen it manually in **Live** (实时协作) or **History** (历史回放).
 - **Follow parallel work.** The top-right card switches to **Codex 工人组**. Click a row with a bee avatar or **查看全部** to jump to **多路协同开发 · N 名 Codex 工人** on the task timeline. Each batch counts as one step in **流程总览**. Expand a worker and select **查看变更** to inspect its diff inline.
 - **Review Changed Files (改动文件).** The list updates in real time across the main workspace and all isolated workers, even before merge. Each path appears once. Use **来源筛选** to see all sources (**全部来源**), the main workspace (**主工作区**) or one worker. Select a worker and open a file to see that worker’s diff.
@@ -189,7 +189,7 @@ All five dispatch commands (`run`, `resume`, `fork`, `consult`, `review`) use yo
 
 Select a task in **历史回放** to see five key metrics. Expand a worker in a parallel batch to trace the rounds and retries. **第 2–3 轮 · 返工 1 次** means rounds 2–3 included one rework pass. Compare the blue **Antigravity · 派工单** brief with the green **Codex · 汇报** report for each turn. **已交付** marks delivery.
 
-Inspect logs, token usage when available, diffs and final reports. **结构化结果** shows archived JSON. The default archive is `~/.cache/antigravity-codex-bridge/`.
+Inspect logs, token usage when available, diffs and final reports. The unified **Codex 汇报** tab opens structured JSON in the formatted view. Use **格式化 / 原文** to switch between formatted JSON and the original output when both are available. Plain Markdown reports open directly. The default archive is `~/.cache/antigravity-codex-bridge/`.
 
 ### Steer a running turn
 

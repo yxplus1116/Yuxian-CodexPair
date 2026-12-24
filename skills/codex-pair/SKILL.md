@@ -146,8 +146,13 @@ breakdowns when available. Structured answers are archived as `<run_id>.result.j
 
 ### Interactive side-pane controls
 
+Write `event_detail` for both `plan` and `completed` as you would explain the work to a teammate. Say what's
+changing and why, what you've already checked and what still needs the user's confirmation. Use everyday
+language and concrete examples. Skip jargon and formal sign-off phrases.
+
 - **Plan Approval Modal** (`awaiting_approval`). Send the full Markdown plan in the `plan` event's `event_detail`.
-  Offer **Approve**, **Re-consult** and **Revise**. Only approval authorizes implementation.
+  Users can include optional notes or answers with **Approve** or **Re-consult**. Read them before proceeding.
+  **Revise** sends feedback without starting work. Only approval authorizes implementation.
 - **Completion Celebration Report Modal** (`done`). On a live transition to `done`, the side pane automatically
   opens the final report (Section 6) with a celebration visual. Users can reopen it manually in **Live** and **History**.
 
@@ -362,13 +367,13 @@ coding session. If essential evidence is unavailable, explain the gap and escala
 - **Close.** On verified acceptance, Antigravity must call `open_codex_pair` for the same `cwd` and `task_id` with
   `phase: "done"`, `active_actor: "idle"`, `event_kind: "completed"` and repository-relative `changed_files` for
   actual edits. Omitting `event_kind` makes `mcp_server.py` default the report to `"plan"`. Keep clickable
-  `file://` links in the user reply. Send the concise Executive Report as Markdown in `event_detail`
-  ([Template 11](references/prompt-templates.md#template-11--antigravity-executive-close-report-open_codex_pair-phase-done)).
-  Use these six headings in order.
+  `file://` links in the user reply. The side pane's **Completion Celebration Report Modal** shows your Markdown
+  `event_detail`. Lead with what the user can do now. Use short sentences, name any gaps and keep the six
+  headings from [Template 11](references/prompt-templates.md#template-11--antigravity-executive-close-report-open_codex_pair-phase-done) in order.
 
-  1. `## 交付结论` — outcome, branch, commit SHA and whether `main` changed.
-  2. `## 改动清单` — changes and key files grouped by module or worker.
-  3. `## 交叉审查与返工` — findings, fixes and rechecks, or none.
-  4. `## 独立验收证据` — exact commands, test counts, build/CSP and visual verification status. Identify skipped checks.
-  5. `## 风险、清理与下一步` — residual risks, worktree, branch and temporary file cleanup, and the user's next action.
-  6. `## 追溯与回滚` — relevant Codex `session_id` values and the commit range to revert.
+  1. `## 这次完成了什么` Give the outcome, branch, commit SHA (or uncommitted status) and whether `main` changed.
+  2. `## 改了哪些地方` Group key files by module or worker and explain why each change matters.
+  3. `## 审查时发现了什么` Describe what review caught, how you fixed it and what the recheck showed. Say if nothing came up.
+  4. `## 怎么验证的` List the exact commands and results, test counts, build, CSP and visual checks. Explain any skips.
+  5. `## 还要注意什么` Cover remaining risks, worktree, branch and temporary file cleanup, and any next step for the user.
+  6. `## 如何查记录和回滚` Give the relevant Codex `session_id` values and the commit range to revert or how to undo uncommitted edits.
