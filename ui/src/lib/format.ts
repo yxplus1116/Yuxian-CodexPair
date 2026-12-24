@@ -141,7 +141,7 @@ export function exactTokens(n?: number | null): string {
 }
 
 /** 终端只报告计费量时，不推测缓存和推理明细 */
-export function usageTitle(usage: TokenUsage): string {
+export function usageTitle(usage: TokenUsage, model?: string): string {
   const consumed = consumedTokens(usage);
   const fields = [
     ["总消耗", consumed],
@@ -152,7 +152,10 @@ export function usageTitle(usage: TokenUsage): string {
     ["推理", usage.reasoning_output_tokens],
     ["计费", usage.billable_tokens != null && usage.billable_tokens !== consumed ? usage.billable_tokens : undefined],
   ] as const;
-  return fields.flatMap(([label, value]) => value == null ? [] : [label + " " + exactTokens(value)]).join("\n");
+  const lines = fields.flatMap(([label, value]) => value == null ? [] : [label + " " + exactTokens(value)]);
+  const name = model?.trim();
+  if (name) lines.unshift(`模型 ${name}`);
+  return lines.join("\n");
 }
 
 /** 桥接器的 UTC 时间按查看者本地时区展示 */

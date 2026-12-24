@@ -111,6 +111,7 @@ export function CodexSpecs({ rows, model, effort, override, withLogo }: CodexSpe
 function UsageRow({ row }: { row: ModelUsage }): JSX.Element {
   const host = row.actor === "antigravity";
   const Logo = host ? AntigravityLogo : CodexLogo;
+  const modelLabel = [row.model, row.effort].filter(Boolean).join(" · ");
   const total = row.tokens_available ? consumedTokens(row) : undefined;
   const measured = total != null;
   const showBillable = row.billable_tokens != null && row.billable_tokens !== total;
@@ -133,7 +134,8 @@ function UsageRow({ row }: { row: ModelUsage }): JSX.Element {
           总消耗 Token <strong>{fmtTokens(total)}</strong>
         </TooltipTrigger>
         <TooltipContent className="whitespace-pre-line tabular-nums">
-          {row.input_tokens ? usageTitle(row) : exactTokens(total)}
+          {row.input_tokens ? usageTitle(row, modelLabel)
+            : row.model.trim() ? `模型 ${modelLabel.trim()}\n${exactTokens(total)}` : exactTokens(total)}
         </TooltipContent>
       </Tooltip>
     ) : <span className="unmetered" title={row.note}>{host ? "宿主未开放 Token 计量" : "暂无 Token 计量"}</span>}
