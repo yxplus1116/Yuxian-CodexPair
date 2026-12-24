@@ -6,14 +6,14 @@
 
 ## 简体中文
 
-**YuXian & Codex · Pair** 是一款专为 **Antigravity** 打造的**自研多智能体工程协作插件**，将 **Antigravity** 与本机 **Codex CLI** 编排为「**总控 Tech Lead + 多名隔离编码工人**」的研发协作模式，并在 Antigravity 侧边栏原生集成实时看板。
+**YuXian & Codex · Pair** 是一款专为 **Antigravity** 打造的**自研跨模型多智能体工程协作插件**，将 **Antigravity（Gemini / Claude 顶级模型）** 与本机 **Codex CLI（OpenAI 顶级模型）** 两大异构模型体系编排为「**总控 Tech Lead + 多名隔离编码工人**」的研发协作团队，并在 Antigravity 侧边栏原生集成实时看板。
 
-你只需在项目对话中输入 `/codex-pair` 把需求交给 **Antigravity**——由 **Antigravity 担任总控与唯一总汇报人**，全程替你管理、分派并验收本机 **Codex 工人**，所有改动全部验收合并后再统一向你汇报交付：
+**为什么不是单模型“多此一举”？** 单一模型既写方案又写代码、再自己验收，容易陷入同源思维盲区；让 **Gemini / Claude** 与 **OpenAI** 两大顶级模型**跨家族互相挑刺、分工编码、独立验收**，才能同时获得**异构交叉把关的质量**与**多路 Worktree 并发的速度**。你只需在项目对话中输入 `/codex-pair` 把需求交给 **Antigravity**——由 **Antigravity 担任总控与唯一总汇报人**，全程替你管理、分派并验收本机 **Codex 工人**，所有改动全部验收合并后再统一向你汇报交付：
 
-> **你提需求** → **Antigravity 调研规划** ⇄ **Codex CLI 架构挑刺** → **Antigravity 冻结契约并分派多名 Codex 工人（隔离 Worktree 并行施工）** → **工人回传 Diff 与报告** → **Antigravity 独立验收、打回返工与合并** → **Antigravity 统一向你汇报交付**
+> **你提需求** → **Antigravity（Gemini / Claude）调研规划** ⇄ **Codex CLI（OpenAI）架构挑刺** → **Antigravity 冻结契约并分派多名 Codex 工人（隔离 Worktree 并行施工）** → **工人回传 Diff 与报告** → **Antigravity 独立验收、打回返工与合并** → **Antigravity 统一向你汇报交付**
 
-- **Antigravity（总控 Tech Lead · 总汇报人）**：全面对接你的需求，负责代码调研、架构规划与共享契约冻结，统一拆活并管理/分派多名本机 Codex 工人；工人回传后逐路独立审查 Diff 与测试门禁、调度返工并安全合并分支，全部通过后单独向你汇总最终结果与验收证据。
-- **本机 Codex CLI（架构挑刺 + 多路隔离编码工人）**：受 Antigravity 统一派单调度，规划阶段独立做只读架构挑刺与风险评审，实施阶段在各自隔离的 Git Worktree 房间内并行编码、自测与反向代码审查，完工后回传交差。
+- **Antigravity · Gemini / Claude 顶级模型（总控 Tech Lead · 总汇报人）**：全面对接你的需求，发挥长上下文调研、顶层架构规划与严谨审查优势，负责代码调研、方案规划与共享契约冻结，统一拆活并管理/分派多名本机 Codex 工人；工人回传后逐路独立审查 Diff 与测试门禁、调度返工并安全合并分支，全部通过后单独向你汇总最终结果与验收证据。
+- **本机 Codex CLI · OpenAI 顶级模型（架构挑刺 + 多路隔离编码工人）**：受 Antigravity 统一派单调度，发挥 OpenAI 顶级编程模型在底层推演与硬核编码上的强项——规划阶段独立做只读架构挑刺与风险评审，实施阶段在各自隔离的 Git Worktree 房间内并行编码、自测与反向代码审查，完工后回传交差。
 - **YuXian & Codex 实时看板（原生侧边面板）**：点击 Antigravity 右侧栏 **+** 菜单或左侧导航栏即可展开，全流程透明可视——无需手动切多个终端，即可随时查看工人组进度、审查跨源 Diff、发送中途纠偏与回放历史记录。
 
 ![Antigravity 左侧工作台与右侧 YuXian & Codex 侧边面板实时联动](assets/screenshots/00-antigravity-sidepane-showcase.png)
@@ -117,14 +117,14 @@ Track B 进入 **待确认方案** 后，在 **实时协作** 中选择 **批准
 
 ## English
 
-**YuXian & Codex · Pair** is an **independently developed multi-agent engineering plugin built specifically for Antigravity**. It organizes **Antigravity** and your local **Codex CLI** into a **Tech Lead + Parallel Worker Pool** workflow with a native real-time dashboard inside Antigravity's side pane.
+**YuXian & Codex · Pair** is an **independently developed cross-model multi-agent engineering plugin built specifically for Antigravity**. It pairs two distinct frontier model families—**Antigravity (Gemini / Claude frontier models)** and your local **Codex CLI (OpenAI frontier coding models)**—into a **Tech Lead + Parallel Worker Pool** team with a native real-time dashboard inside Antigravity's side pane.
 
-Simply send `/codex-pair` with your goal to **Antigravity**—**Antigravity acts as your single Tech Lead and point of contact**, managing, dispatching and independently verifying your local **Codex workers** end to end, then reporting back to you once everything is verified and merged:
+**Why two model families instead of one self-checking agent?** When a single model plans, codes and reviews its own work, it easily misses its own blind spots. Pairing **Gemini / Claude** with **OpenAI** brings genuine cross-family architectural critique and independent verification together with parallel worktree throughput. Simply send `/codex-pair` with your goal to **Antigravity**—**Antigravity acts as your single Tech Lead and point of contact**, managing, dispatching and independently verifying your local **Codex workers** end to end, then reporting back to you once everything is verified and merged:
 
-> **Your Request** → **Antigravity Research & Planning** ⇄ **Codex CLI Critique** → **Antigravity Freezes Contracts & Dispatches Codex Workers (Isolated Worktrees)** → **Workers Hand Back Diffs & Reports** → **Antigravity Independently Verifies, Directs Rework & Merges** → **Antigravity Reports Final Delivery to You**
+> **Your Request** → **Antigravity (Gemini / Claude) Research & Planning** ⇄ **Codex CLI (OpenAI) Critique** → **Antigravity Freezes Contracts & Dispatches Codex Workers (Isolated Worktrees)** → **Workers Hand Back Diffs & Reports** → **Antigravity Independently Verifies, Directs Rework & Merges** → **Antigravity Reports Final Delivery to You**
 
-- **Antigravity (Tech Lead & Single Reporter):** Owns your request end to end—investigates the codebase, plans milestones, freezes shared contracts, splits work and dispatches local Codex workers; independently verifies every returned diff and test gate, orchestrates rework and merges branches before giving you one clean final delivery report.
-- **Local Codex CLI (Architecture Critic & Parallel Coding Workers):** Managed and dispatched by Antigravity—challenges designs in read-only consultation, implements approved scopes concurrently in isolated Git worktrees, runs self-checks and reverse code reviews, then hands back structured results to Antigravity.
+- **Antigravity · Gemini / Claude Frontier Models (Tech Lead & Single Reporter):** Owns your request end to end—leverages long-context investigation, architectural planning and rigorous review to map callers, freeze shared contracts and dispatch local Codex workers; independently verifies every returned diff and test gate, orchestrates rework and merges branches before giving you one clean final delivery report.
+- **Local Codex CLI · OpenAI Frontier Models (Architecture Critic & Parallel Coding Workers):** Managed and dispatched by Antigravity—leverages OpenAI's frontier coding models to challenge designs in read-only consultation, implement approved scopes concurrently in isolated Git worktrees, run self-checks and reverse code reviews, then hand back structured results to Antigravity.
 - **YuXian & Codex Dashboard (Native Side Pane):** Open from Antigravity's right **+** menu or left sidebar for full transparency—watch every worker's live status, review multi-source diffs, steer active turns and replay complete task histories alongside your chat.
 
 ![Antigravity chat workbench paired with the YuXian & Codex side-pane plugin](assets/screenshots/00-antigravity-sidepane-showcase.png)
