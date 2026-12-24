@@ -117,6 +117,34 @@ function hasMarkdown(text: string): boolean {
     || /^(?=[|: \t-]*\|)[|: \t-]+$/m.test(text);
 }
 
+const pageSize = 500;
+
+function ReportCode({ lines, label }: { lines: string[]; label: string }) {
+  const [page, setPage] = useState(0);
+  const viewport = useRef<HTMLDivElement>(null);
+  useEffect(() => { setPage(0); }, [lines]);
+  useEffect(() => {
+    if (viewport.current) viewport.current.scrollTop = 0;
+  }, [lines, page]);
+
+  const start = page * pageSize;
+  const pages = Math.ceil(lines.length / pageSize);
+  return <>
+    <div ref={viewport} className="result-json log-body" tabIndex={0} aria-label={label}>
+      {lines.slice(start, start + pageSize).map((line, i) => (
+        <div key={start + i} className="log-line" data-tone="neutral">
+          <span aria-hidden="true">{start + i + 1}</span><code>{line}</code>
+        </div>
+      ))}
+    </div>
+    {pages > 1 && <div className="group log-pages">
+      <Button variant="link" size="xs" disabled={!page} onClick={() => setPage(page - 1)}>上一页</Button>
+      <span>{page + 1} / {pages}</span>
+      <Button variant="link" size="xs" disabled={page === pages - 1} onClick={() => setPage(page + 1)}>下一页</Button>
+    </div>}
+  </>;
+}
+
 function ReportPanel({ event }: { event: TimelineEvent }): JSX.Element {
   const report = useArtifact(event, "report");
   const result = useArtifact(event, "result");
@@ -147,6 +175,9 @@ function ReportPanel({ event }: { event: TimelineEvent }): JSX.Element {
   const markdown = view === original && report.text != null && !report.truncated && !reportJson &&
     (!formatted || hasMarkdown(report.text));
 
+  const code = markdown ? undefined : view?.text;
+  const lines = useMemo(() => code?.replace(/\r?\n$/, "").split(/\r?\n/), [code]);
+
   return <div className="artifact [&>.empty]:flex [&>.empty]:flex-wrap [&>.empty]:items-center
     [&>.empty]:justify-center [&>.empty]:py-2">
     {report.loading && <Notice loading="正在读取汇报原文" />}
@@ -159,7 +190,7 @@ function ReportPanel({ event }: { event: TimelineEvent }): JSX.Element {
       </CollapsibleTrigger>
       <CollapsibleContent>
         <CopyButton label={extra.label} text={extra.text}>复制{extra.label}</CopyButton>
-        <pre className="max-h-48 overflow-auto p-3" tabIndex={0} aria-label={extra.label}>{extra.text}</pre>
+        <pre className="max-h-48 overflow-auto whitespace-pre-wrap p-3 [overflow-wrap:anywhere]" tabIndex={0} aria-label={extra.label}>{extra.text}</pre>
       </CollapsibleContent>
     </Collapsible>}
     {view && <>
@@ -169,13 +200,14 @@ function ReportPanel({ event }: { event: TimelineEvent }): JSX.Element {
           <ToggleGroupItem value="formatted">格式化</ToggleGroupItem>
           <ToggleGroupItem value="original">原文</ToggleGroupItem>
         </ToggleGroup>}
+        {lines && <Badge variant="secondary" className="tabular-nums">{lines.length} 行</Badge>}
         <CopyButton key={view.hint ?? view.label} label={view.label} text={view.text}>
           复制{markdown && !formatted ? "全文" : view.label}
         </CopyButton>
       </div>
       {view.hint && <p className="archive-hint">{view.hint}</p>}
-      {markdown ? <MarkdownView text={view.text} />
-        : <pre className="result-json" tabIndex={0} aria-label={view.label}><code>{view.text}</code></pre>}
+      {lines ? <ReportCode key={mode} lines={lines} label={view.label} />
+        : <MarkdownView text={view.text} />}
     </>}
   </div>;
 }
