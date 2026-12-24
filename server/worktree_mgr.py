@@ -101,6 +101,10 @@ def _check_branch(repo: Path, branch: str) -> None:
         raise ValueError("Invalid branch")
 
 
+def _branch_head(repo: Path, branch: str) -> str:
+    return _run_git(repo, "show-ref", "--verify", "--hash", f"refs/heads/{branch}").strip()
+
+
 def _registered(repo: Path) -> dict[Path, str]:
     """Read literal registered paths, keeping detached checkouts distinct from missing ones"""
     records = _run_git(repo, "worktree", "list", "--porcelain", "-z")
@@ -252,11 +256,13 @@ def list_worktrees(repo_cwd: Path, workspace_key: str, *, task_id: str | None = 
                     or worker.get("worktree_branch", saved) != saved):
                 raise ValueError("Worker registration mismatch")
             branch = saved
-            exists = path.is_dir() and registered.get(path) == branch
+            removed = bool(worker.get("worktree_removed") or worker.get("status") == "removed")
+            exists = not removed and path.is_dir() and registered.get(path) == branch
             row = {"worker_id": wid, "task_id": tid, "status": worker.get("status"),
                    "worker_label": worker.get("worker_label"),
                    "branch": branch, "worktree_path": str(path), "base_commit": worker["base_commit"],
-                   "running": _running(runs, path, branch), "exists": exists,
+                   "running": not removed and _running(runs, path, branch), "exists": exists,
+                   "worktree_removed": removed,
                    "dirty": None, "commits_ahead": None, "head": None}
             if exists:
                 _verify_checkout(repo_cwd, path, branch, registered)
@@ -267,7 +273,7 @@ def list_worktrees(repo_cwd: Path, workspace_key: str, *, task_id: str | None = 
 
 def merge_worktree(repo_cwd: Path, workspace_key: str, *, branch: str, worktree_path: str | None = None,
                    expected_target_head: str | None = None, ff_only: bool = False,
-                   commit_message: str | None = None) -> dict[str, Any]:
+                   commit_message: str | None = None, expected_worker_head: str | None = None) -> dict[str, Any]:
     """Merge a committed candidate only after checking the target and all worker state"""
     _check_branch(repo_cwd, branch)
     ref = f"refs/heads/{branch}"
@@ -278,14 +284,16 @@ def merge_worktree(repo_cwd: Path, workspace_key: str, *, branch: str, worktree_
     if actual is not None and path != actual:
         raise ValueError("Worktree path does not match the branch")
     with _idle_worker(workspace_key, path, branch):
-        _run_git(repo_cwd, "show-ref", "--verify", ref)
+        worker_head = _branch_head(repo_cwd, branch)
+        if expected_worker_head is not None and worker_head != expected_worker_head:
+            raise RuntimeError("Worker HEAD does not match expected HEAD")
         if _status(repo_cwd):
             raise RuntimeError("Target working tree is dirty")
         head = _run_git(repo_cwd, "rev-parse", "--verify", "HEAD").strip()
         if expected_target_head is not None and head != expected_target_head:
             raise RuntimeError("Target HEAD does not match expected HEAD")
         target = _run_git(repo_cwd, "symbolic-ref", "--short", "HEAD").strip()
-        if path.exists():
+        if expected_worker_head is not None or path.exists():
             _verify_checkout(repo_cwd, path, branch, registered)
             if _status(path):
                 raise RuntimeError("Worker is dirty; commit all changes before merging")
@@ -297,7 +305,7 @@ def merge_worktree(repo_cwd: Path, workspace_key: str, *, branch: str, worktree_
         if commit_message and not ff_only:
             flags.extend(["-m", commit_message])
         try:
-            _run_git(repo_cwd, "merge", *flags, ref)
+            _run_git(repo_cwd, "merge", *flags, expected_worker_head or ref)
         except RuntimeError as exc:
             try:
                 _run_git(repo_cwd, "merge", "--abort")
@@ -309,8 +317,18 @@ def merge_worktree(repo_cwd: Path, workspace_key: str, *, branch: str, worktree_
                 "merged_head": _run_git(repo_cwd, "rev-parse", "--verify", "HEAD").strip()}
 
 
+def cleanup_merged_worktree(repo_cwd: Path, workspace_key: str, *, worktree_path: str, branch: str,
+                            expected_worker_head: str | None = None) -> dict[str, Any]:
+    """Pin the worker commit, which can differ from the target's merge commit."""
+    if expected_worker_head is None:
+        expected_worker_head = _branch_head(repo_cwd, branch)
+    return remove_worktree(repo_cwd, workspace_key, worktree_path=worktree_path, branch=branch,
+                           delete_branch=True, force=False, expected_worker_head=expected_worker_head)
+
+
 def remove_worktree(repo_cwd: Path, workspace_key: str, *, worktree_path: str, branch: str | None = None,
-                    delete_branch: bool = False, force: bool = False) -> dict[str, Any]:
+                    delete_branch: bool = False, force: bool = False,
+                    expected_worker_head: str | None = None) -> dict[str, Any]:
     """Remove only the registered worker, requiring explicit force for pending changes"""
     path = _managed_path(repo_cwd, workspace_key, Path(worktree_path))
     expected = branch or _registered(repo_cwd).get(path, "")
@@ -322,11 +340,27 @@ def remove_worktree(repo_cwd: Path, workspace_key: str, *, worktree_path: str, b
         _verify_checkout(repo_cwd, path, expected, _registered(repo_cwd))
         if _status(path) and not force:
             raise RuntimeError("Worker is dirty; commit changes or use --force")
+        if expected_worker_head is not None:
+            if force:
+                raise ValueError("Merged worktree cleanup cannot be forced")
+            tip = _branch_head(repo_cwd, expected)
+            if tip != expected_worker_head:
+                raise RuntimeError("Worker HEAD changed after merge")
+            try:
+                _run_git(repo_cwd, "merge-base", "--is-ancestor", tip, "HEAD")
+            except RuntimeError as exc:
+                raise RuntimeError(f"Cannot verify worker HEAD is an ancestor of target HEAD: {exc}") from exc
         _run_git(repo_cwd, "worktree", "remove", *(["--force"] if force else []), str(path))
+        result = {"removed": True, "worktree_path": str(path), "branch": expected, "branch_deleted": False}
         if delete_branch and branch:
-            _run_git(repo_cwd, "branch", "-D" if force else "-d", branch)
-        return {"removed": True, "worktree_path": str(path), "branch": expected,
-                "branch_deleted": bool(delete_branch and branch)}
+            try:
+                if expected_worker_head is not None and _branch_head(repo_cwd, expected) != expected_worker_head:
+                    raise RuntimeError("Worker HEAD changed during removal")
+                _run_git(repo_cwd, "branch", "-D" if force else "-d", expected)
+                result["branch_deleted"] = True
+            except RuntimeError as exc:
+                result["cleanup_error"] = str(exc)
+        return result
 
 
 def worker_file_diff(repo: Path, key: str, task: dict[str, Any], run: dict[str, Any],
@@ -336,9 +370,13 @@ def worker_file_diff(repo: Path, key: str, task: dict[str, Any], run: dict[str, 
         worker = next((w for w in task.get("workers") or []
                        if (not run.get("worker_id") or run["worker_id"] == w.get("worker_id"))
                        and (not run.get("worktree_path") or run["worktree_path"] == w.get("worktree_path"))), None)
-        if not worker:
-            raise ValueError("Unregistered worker")
-        path = _managed_path(repo, key, Path(worker["worktree_path"]))
+        if (not worker or worker.get("worktree_removed") or worker.get("status") == "removed"
+                or (run.get("run_id") and worker.get("run_id") and run["run_id"] != worker["run_id"])):
+            raise ValueError("No live checkout for this run")
+        path = Path(worker["worktree_path"])
+        if not path.is_dir():
+            raise ValueError("Missing worker checkout")
+        _managed_path(repo, key, path)
         allowed = _allowed_worker_branches(task["task_id"], worker["worker_id"])
         branch = worker.get("branch") or worker.get("worktree_branch") or allowed[0]
         if (path.name != worker["worker_id"] or branch not in allowed

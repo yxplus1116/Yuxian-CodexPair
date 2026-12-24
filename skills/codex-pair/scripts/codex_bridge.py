@@ -1180,24 +1180,48 @@ def _worktree_action(args: argparse.Namespace) -> list[dict[str, Any]] | dict[st
         raise ValueError("Unknown worker or ambiguous selection. Specify --worker and --task-id.")
     row = matches[0]
     path, branch = row["worktree_path"], row["branch"]
+
+    def record(**fields: Any) -> str:
+        worker = pair_store.update_worker_in_place(repo, row["task_id"], {
+            "worker_id": args.worker, "dirty": False, **fields,
+        })
+        if worker is None:
+            raise RuntimeError("Worker is no longer in the task archive")
+        return worker["status"]
+
     if args.action == "diff":
         if not row["exists"]:
             raise ValueError("Worker diff unavailable")
         result = worktree_mgr.diff_worktree(Path(path), row["base_commit"])
+    elif row["worktree_removed"]:
+        raise ValueError("Worker checkout has already been removed")
     elif args.action == "merge":
+        if args.cleanup and not row["exists"]:
+            raise ValueError("Worker checkout unavailable for automatic cleanup")
         result = worktree_mgr.merge_worktree(repo, key, branch=branch, worktree_path=path,
                                              expected_target_head=args.expected_head, ff_only=args.ff_only,
-                                             commit_message=args.message)
+                                             commit_message=args.message,
+                                             expected_worker_head=row["head"] if args.cleanup else None)
+        result["status"] = "merged"
+        if args.cleanup:
+            result.update(removed=False, branch_deleted=False)
+        try:
+            ahead = {"commits_ahead": row["commits_ahead"]} if row["commits_ahead"] is not None else {}
+            record(status="merged", **ahead)
+            if args.cleanup:
+                result.update(worktree_mgr.cleanup_merged_worktree(
+                    repo, key, worktree_path=path, branch=branch, expected_worker_head=row["head"]))
+        except (OSError, RuntimeError, ValueError) as exc:
+            result["cleanup_error" if args.cleanup else "error"] = str(exc)
     else:
         result = worktree_mgr.remove_worktree(repo, key, worktree_path=path, branch=branch,
                                               delete_branch=args.delete_branch, force=args.force)
-    if args.action in ("merge", "cleanup"):
-        status = "merged" if args.action == "merge" else "removed"
-        worker_update: dict[str, Any] = {"worker_id": args.worker, "status": status, "dirty": False}
-        if args.action == "merge" and row.get("commits_ahead") is not None:
-            worker_update["commits_ahead"] = row["commits_ahead"]
-        pair_store.upsert_task_event(cwd=repo, task_id=row["task_id"], worker_update=worker_update)
-        result["status"] = status
+    if result.get("removed"):
+        try:
+            status = "merged" if result.get("merged") else "removed"
+            result["status"] = record(status=status, worktree_removed=True)
+        except (OSError, RuntimeError, ValueError) as exc:
+            result["error"] = str(exc)
     if row.get("worker_label"):
         result["worker_label"] = row["worker_label"]
     return {"worker_id": args.worker, "task_id": row["task_id"], **result}
@@ -1213,8 +1237,10 @@ def cmd_worktree(args: argparse.Namespace) -> int:
         else:
             print(f"Error: {exc}", file=sys.stderr)
         return 1
-    if args.json:
+    failed = isinstance(result, dict) and ("cleanup_error" in result or "error" in result)
+    if args.json or failed:
         print(json.dumps(result, ensure_ascii=False))
+        return int(failed)
     elif isinstance(result, list):
         for row in result:
             label = f" ({row['worker_label']})" if row.get("worker_label") else ""
@@ -1280,6 +1306,7 @@ def build_parser() -> argparse.ArgumentParser:
             action.add_argument("--expected-head", help="Require this exact target HEAD before merging")
             action.add_argument("--ff-only", action="store_true", help="Allow only a fast-forward")
             action.add_argument("--message", help="Merge commit message")
+            action.add_argument("--cleanup", action="store_true", help="Remove the merged checkout and branch")
         if name == "cleanup":
             action.add_argument("--delete-branch", action="store_true", help="Also delete the worker branch")
             action.add_argument("--force", action="store_true", help="Discard pending changes or unmerged branch")
