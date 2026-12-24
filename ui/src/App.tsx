@@ -1,15 +1,17 @@
 import { useContext, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { Feedback, FeedbackProvider, Notice } from "./components/Feedback";
-import { Header } from "./components/Header";
-import { LiveView } from "./components/LiveView";
-import { HistoryView } from "./components/HistoryView";
-import { PlaybookPanel } from "./components/PlaybookPanel";
-import { ControlSession } from "./components/ControlBar";
-import type { TaskKey, View } from "./types";
-import { useDashboard } from "./useDashboard";
-import { ReviewDrafts, useReviewDrafts } from "./ReviewDrafts";
+import { FeedbackProvider, Notice } from "@/components/shared/Feedback";
+import { Header } from "@/components/shell/Header";
+import { LiveView } from "@/components/live/LiveView";
+import { HistoryView } from "@/components/history/HistoryView";
+import { PlaybookPanel } from "@/components/playbook/PlaybookPanel";
+import { ControlSession } from "@/components/live/ControlBar";
+import { Feedback } from "@/contexts/FeedbackContext";
+import { ReviewDrafts } from "@/contexts/ReviewDraftsContext";
+import { useDashboard } from "@/hooks/useDashboard";
+import { useReviewDrafts } from "@/hooks/useReviewDrafts";
+import type { TaskKey, View } from "@/schemas/dashboard";
 
 /** 草稿与导航共用面板生命周期，工作区业务数据仍由 MCP 快照提供 */
 function DashboardShell(): JSX.Element {
