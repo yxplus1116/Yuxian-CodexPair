@@ -434,25 +434,25 @@ Use completed only for a verified candidate. Leave winner selection and integrat
 ## Template 11 — Antigravity Executive Close Report (`open_codex_pair` `phase: "done"`)
 
 After [independent acceptance](../SKILL.md#6-verify-independently-and-close), Antigravity calls `open_codex_pair` with the same `cwd` and `task_id`, `phase: "done"`, `active_actor: "idle"`, `event_kind: "completed"` and repository-relative `changed_files`.
-Use the following Markdown as `event_detail`. Keep all six sections and state any gaps explicitly.
+Use the following Markdown as `event_detail` in the side pane. Keep all six headings. Write as if you were handing the work to a teammate. Start with what changed for the user, give the evidence in plain language and say what you couldn't verify.
 
 ```markdown
-## 交付结论
-<交付结果>。分支 `<branch>`，提交 `<SHA 或未提交>`，`main` <是否变更>。
+## 这次完成了什么
+<用一两句话说清解决了什么问题，用户现在能做什么>。改动在 `<分支>`，<提交 SHA 或尚未提交>。`main` <是否有变化>。
 
-## 改动清单
-- <模块或工人> · `<相对路径>` — <关键改动>
+## 改了哪些地方
+- <按模块或工人分组，列出关键文件的相对路径，说清改了什么、为什么改>
 
-## 交叉审查与返工
-<发现的问题、修复与复验结果，或无>。
+## 审查时发现了什么
+<说清交叉审查发现的问题、影响、修复办法和复查结果。没有发现问题也直说>。
 
-## 独立验收证据
-- `<实际执行的完整命令>` — <结果，通过、失败和跳过的测试数>
-- 构建 <结果>，CSP <结果>，视觉验证 <结果或未验证原因>。
+## 怎么验证的
+- `<独立验收时实际执行的完整命令>` <逐条写出结果，测试列出通过、失败和跳过的数量>
+- <写明构建和 CSP 检查的结果，以及实际看过哪些界面和状态。没做的检查要说明原因>。
 
-## 风险、清理与下一步
-<剩余风险>。<工作树、分支、临时文件的清理或保留情况及原因>。<用户操作或无需额外操作>。
+## 还要注意什么
+<还有什么风险，可能影响谁>。<工作树、分支和临时文件清理了哪些，保留了哪些，为什么>。<需要用户确认或执行的下一步，或写“无需额外操作”>。
 
-## 追溯与回滚
-Codex `session_id` <按工人或角色列出>。回滚范围 `<变更前 SHA>..<交付 SHA>` <或无提交时的恢复方式>。
+## 如何查记录和回滚
+<按工人或角色列出 Codex `session_id`>。回滚范围是 `<变更前 SHA>..<交付 SHA>`。<如果还没提交，改为说明如何只撤销本次改动>。
 ```

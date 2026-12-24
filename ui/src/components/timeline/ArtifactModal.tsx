@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
-import { ChevronDown, Clock3, FileCode2, FileJson2, FileText, MessageSquareText, Terminal, X } from "lucide-react";
+import { ChevronDown, Clock3, FileCode2, FileText, MessageSquareText, Terminal, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Dialog, DialogClose, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { eventFiles, fileTotals, type ChangedFile } from "@/domain/files/changes";
 import { getArtifact } from "@/services/mcp";
 import type { Artifact, TaskRecord, TimelineEvent } from "@/schemas/dashboard";
@@ -21,11 +22,10 @@ const tabs = [
   { id: "files", label: "改动文件", icon: FileCode2 },
   { id: "prompt", label: "派工单原文", icon: FileText },
   { id: "report", label: "Codex 汇报", icon: MessageSquareText },
-  { id: "result", label: "结构化结果", icon: FileJson2 },
   { id: "log", label: "终端日志", icon: Terminal },
 ] as const;
 type Tab = typeof tabs[number];
-type TextTab = Exclude<Tab["id"], "files">;
+type TextKind = Exclude<Tab["id"], "files"> | "result";
 
 /** 绑定事件的任务和轮次，避免回放时获取当前工作区的其他记录 */
 interface EventProps {
@@ -43,7 +43,7 @@ interface TextSource {
 }
 
 /** 只读取当前事件、当前标签的材料，避免将结构化摘要误作完整文件 */
-function textSource(event: TimelineEvent, kind: TextTab): TextSource {
+function textSource(event: TimelineEvent, kind: TextKind): TextSource {
   switch (kind) {
     case "log": return { path: event.log_file };
     case "prompt": return { path: event.prompt_file, preview: event.prompt_preview, truncated: event.prompt_truncated };
@@ -54,61 +54,129 @@ function textSource(event: TimelineEvent, kind: TextTab): TextSource {
   }
 }
 
-/** 合法 JSON 统一缩进，截断或无法解析的归档按原文安全显示和复制 */
-function ResultJson({ text }: { text: string }): JSX.Element {
-  const formatted = useMemo((): string => {
-    try {
-      const value: unknown = JSON.parse(text);
-      return JSON.stringify(value, null, 2);
-    } catch {
-      return text;
-    }
-  }, [text]);
-  if (!formatted.trim()) return <div className="empty">结构化结果为空</div>;
-  return <>
-    <div className="artifact-tools">
-      <CopyButton label=" JSON" text={formatted}>复制 JSON</CopyButton>
-    </div>
-    <pre className="result-json" tabIndex={0} aria-label="结构化结果"><code>{formatted}</code></pre>
-  </>;
-}
-
 /** 复用详情自带的完整短文，只有日志、缺失预览及截断内容才读取归档 */
-function ArtifactText({ event, kind }: { event: TimelineEvent; kind: TextTab }): JSX.Element {
+function useArtifact(event: TimelineEvent, kind: TextKind) {
   const { path, preview, truncated } = textSource(event, kind);
-  const [loaded, setLoaded] = useState<Artifact>();
-  const [failed, setFailed] = useState(false);
+  const [response, setResponse] = useState<{ key: string; file?: Artifact }>();
   const [revision, setRevision] = useState(0);
-  const needsArchive = preview == null || truncated;
+  const key = path && (preview == null || truncated) ? JSON.stringify([event.event_id, kind, path, revision]) : undefined;
   useEffect(() => {
-    if (!needsArchive || !path) return;
+    if (!key || !path) return;
     let active = true;
     void getArtifact(path).then(file => {
-      if (active) setLoaded(file);
-    }).catch(() => { if (active) setFailed(true); });
+      if (active) setResponse({ key, file });
+    }).catch(() => { if (active) setResponse({ key }); });
     return () => { active = false; };
-  }, [needsArchive, path, revision]);
+  }, [key, path]);
 
-  const reload = (): void => {
-    setFailed(false);
-    setLoaded(undefined);
-    setRevision(n => n + 1);
+  const current = response?.key === key ? response : undefined;
+  return {
+    text: current?.file?.content ?? preview,
+    truncated: current?.file?.truncated ?? truncated,
+    loading: !!key && !current,
+    failed: !!current && !current.file,
+    reload: () => setRevision(n => n + 1),
   };
-  if (needsArchive && path && !loaded && !failed) return <Notice loading="正在读取归档" />;
-  const text = loaded?.content ?? preview;
-  const inline = kind === "result" && text == null && event.structured_result != null;
+}
+
+function ArtifactText({ event, kind }: { event: TimelineEvent; kind: "prompt" | "log" }): JSX.Element {
+  const { text, truncated, loading, failed, reload } = useArtifact(event, kind);
+  if (loading) return <Notice loading="正在读取归档" />;
   return <div className="artifact">
     {failed && <Notice error="归档读取失败，请检查文件是否仍然存在" retry={reload} />}
-    {inline ? <p className="archive-hint">当前显示事件中的结构化摘要</p>
-      : (loaded?.truncated ?? truncated) && <p className="archive-hint">文件较长，仅显示末尾内容</p>}
-    {kind === "result" && (text != null || inline) &&
-      <ResultJson text={text ?? JSON.stringify(event.structured_result, null, 2)} />}
-    {kind !== "result" && text != null && (kind === "log" ? <TerminalLogView text={text} onReload={reload} /> : <>
+    {truncated && <p className="archive-hint">文件较长，仅显示末尾内容</p>}
+    {text != null && (kind === "log" ? <TerminalLogView text={text} onReload={reload} /> : <>
       <div className="artifact-tools">
-        <CopyButton label={kind === "prompt" ? "派工单" : "汇报"} text={text}>复制全文</CopyButton>
+        <CopyButton label="派工单" text={text}>复制全文</CopyButton>
       </div>
       <MarkdownView text={text} />
     </>)}
+  </div>;
+}
+
+/** 截断内容不参与解析。JSON 标量保留原文，只有对象和数组提供格式化视图。 */
+function useArchiveJson({ text, truncated }: ReturnType<typeof useArtifact>) {
+  return useMemo(() => {
+    if (truncated || text == null) return;
+    try {
+      const value: unknown = JSON.parse(text);
+      const structured = value !== null && typeof value === "object";
+      return { formatted: structured ? JSON.stringify(value, null, 2) : undefined };
+    } catch {
+      return undefined;
+    }
+  }, [text, truncated]);
+}
+
+type ReportMode = "formatted" | "original";
+
+/** 有两种视图时，仅将带 Markdown 标记的汇报交给阅读器，普通文本保留空白。 */
+function hasMarkdown(text: string): boolean {
+  return /^(?:#{1,3}\s|>|[ \t]*(?:```|(?:[-*+]|\d+[.)])\s|---|___|\*\*\*))/m.test(text)
+    || /\*\*.+?\*\*|`[^`\n]+`/.test(text)
+    || /^(?=[|: \t-]*\|)[|: \t-]+$/m.test(text);
+}
+
+function ReportPanel({ event }: { event: TimelineEvent }): JSX.Element {
+  const report = useArtifact(event, "report");
+  const result = useArtifact(event, "result");
+  const reportJson = useArchiveJson(report);
+  const resultJson = useArchiveJson(result)?.formatted;
+  const [mode, setMode] = useState<ReportMode>("formatted");
+  const json = resultJson ?? reportJson?.formatted;
+  const formatted = json != null ? {
+    text: json, label: "格式化 JSON", hint: resultJson ? "来自结果归档" : "由汇报原文格式化",
+  } : event.structured_result != null ? {
+    text: JSON.stringify(event.structured_result, null, 2), label: "结构化摘要", hint: "当前显示事件中的结构化摘要",
+  } : undefined;
+
+  const rawResult = result.text != null ? {
+    text: result.text, label: result.truncated ? "结果归档末尾" : "结果归档原文",
+    hint: result.truncated ? "结果归档较长，仅显示末尾内容"
+      : resultJson ? "来自结果归档"
+      : result.text.trim() ? "结果归档无法解析为 JSON 对象或数组" : "结果归档为空",
+  } : undefined;
+  const resultOnly = !event.last_message_file && report.text == null;
+  const original = report.text != null ? {
+    text: report.text, label: report.truncated ? "汇报末尾" : formatted ? "汇报原文" : "汇报",
+    hint: report.truncated ? "汇报较长，仅显示末尾内容" : formatted ? "来自 Codex 汇报原文" : undefined,
+  } : resultOnly && resultJson != null && result.text !== resultJson ? rawResult : undefined;
+  const view = mode === "original" && original ? original : formatted ?? original ?? rawResult;
+  // 结果归档损坏或被截断时，仍可单独查看它，避免覆盖汇报原文或摘要。
+  const extra = !resultJson && (formatted || original) ? rawResult : undefined;
+  const markdown = view === original && report.text != null && !report.truncated && !reportJson &&
+    (!formatted || hasMarkdown(report.text));
+
+  return <div className="artifact [&>.empty]:flex [&>.empty]:flex-wrap [&>.empty]:items-center
+    [&>.empty]:justify-center [&>.empty]:py-2">
+    {report.loading && <Notice loading="正在读取汇报原文" />}
+    {result.loading && <Notice loading="正在读取结果归档" />}
+    {report.failed && <Notice error="汇报原文读取失败" retry={report.reload} />}
+    {result.failed && <Notice error="结果归档读取失败" retry={result.reload} />}
+    {extra && <Collapsible className="shrink-0 border-b border-border px-3 py-1">
+      <CollapsibleTrigger render={<Button variant="ghost" size="sm" />} className="group/collapse">
+        {extra.hint}<ChevronDown className="size-3.5 group-aria-expanded/collapse:rotate-180" />
+      </CollapsibleTrigger>
+      <CollapsibleContent>
+        <CopyButton label={extra.label} text={extra.text}>复制{extra.label}</CopyButton>
+        <pre className="max-h-48 overflow-auto p-3" tabIndex={0} aria-label={extra.label}>{extra.text}</pre>
+      </CollapsibleContent>
+    </Collapsible>}
+    {view && <>
+      <div className="artifact-tools flex-wrap items-center gap-2">
+        {formatted && original && <ToggleGroup<ReportMode> value={[mode]} aria-label="汇报视图" className="mr-auto"
+          onValueChange={next => { if (next[0]) setMode(next[0]); }}>
+          <ToggleGroupItem value="formatted">格式化</ToggleGroupItem>
+          <ToggleGroupItem value="original">原文</ToggleGroupItem>
+        </ToggleGroup>}
+        <CopyButton key={view.hint ?? view.label} label={view.label} text={view.text}>
+          复制{markdown && !formatted ? "全文" : view.label}
+        </CopyButton>
+      </div>
+      {view.hint && <p className="archive-hint">{view.hint}</p>}
+      {markdown ? <MarkdownView text={view.text} />
+        : <pre className="result-json" tabIndex={0} aria-label={view.label}><code>{view.text}</code></pre>}
+    </>}
   </div>;
 }
 
@@ -164,6 +232,7 @@ function ArtifactModal({
       </TabsList>
       {available.map(tab => <TabsContent key={tab.id} value={tab.id} className="modal-body min-h-0 flex-1 focus-visible:ring-inset">
         {tab.id === "files" ? <ArtifactFiles task={task} event={event} files={files} revision={revision} />
+          : tab.id === "report" ? <ReportPanel key={event.event_id} event={event} />
           : <ArtifactText event={event} kind={tab.id} />}
       </TabsContent>)}
     </Tabs>
@@ -180,8 +249,8 @@ export function EventActions(props: EventProps): JSX.Element | null {
   const present = {
     files: files.length || event.diff_stat.trim(),
     prompt: event.prompt_file || event.prompt_preview != null,
-    report: event.last_message_file || event.last_message_preview != null,
-    result: event.result_file || event.result_preview != null || event.structured_result != null,
+    report: event.last_message_file || event.last_message_preview != null ||
+      event.result_file || event.result_preview != null || event.structured_result != null,
     log: event.log_file,
   };
   const available = tabs.filter(tab => present[tab.id]);
