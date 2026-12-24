@@ -11,6 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { taskFiles } from "@/domain/files/changes";
 import { cn } from "@/lib/utils";
 import { getTask } from "@/services/mcp";
 import type { DashboardState, ModelUsage, Phase, TaskCard, TaskKey, TaskRecord } from "@/schemas/dashboard";
@@ -19,7 +20,6 @@ import {
 } from "../utils/format";
 import { CodexSpecs, ModelUsagePanel } from "./ModelUsagePanel";
 import { Notice } from "./Feedback";
-import { taskFiles } from "./FileListView";
 import { FileChangesSection } from "./FileDiffWorkbench";
 import { DepthBadge, PhaseBadge, TaskHeading } from "./TaskHeading";
 import { TimelineList } from "./TimelineList";

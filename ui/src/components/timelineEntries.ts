@@ -1,6 +1,6 @@
+import { eventFiles, fileTotals, taskFiles, type ChangedFile } from "@/domain/files/changes";
 import type { LiveRun, LiveStatus, TaskRecord, TimelineEvent, TokenUsage, Worker } from "@/schemas/dashboard";
 import { consumedTokens } from "../utils/format";
-import { eventFiles, fileTotals, taskFiles, type ChangedFile } from "./FileListView";
 import {
   buildDispatchKindMap, deriveBatchTitle, deriveEventTitle, deriveLiveRunTitle, resolveRoundNum,
 } from "./timelineTitles";

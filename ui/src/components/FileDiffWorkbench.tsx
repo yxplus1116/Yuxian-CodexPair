@@ -10,6 +10,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Feedback } from "@/contexts/FeedbackContext";
+import { fileTotals, primarySource, projectFile, type ChangedFile } from "@/domain/files/changes";
+import { fileKind } from "@/domain/files/gitStatus";
 import { getFileDiff, openFile } from "@/services/mcp";
 import { useReview } from "@/contexts/ReviewDraftsContext";
 import { sameTask, type ReviewDraft } from "../utils/review";
@@ -17,8 +19,7 @@ import type { FileDiff, TaskRecord } from "@/schemas/dashboard";
 import { DiffView } from "./DiffView";
 import { DraftBar } from "./ReviewNotes";
 import { CopyButton, Notice, copyText } from "./Feedback";
-import { Delta, FileListView, GitStatus, fileKind, fileTotals, primarySource, projectFile,
-  type ChangedFile } from "./FileListView";
+import { Delta, FileListView, GitStatus } from "./FileListView";
 
 const sources = { archive: "归档快照", working_tree: "工作区实时", commit: "提交", untracked: "新增文件" };
 type DiffMode = "unified" | "split";
