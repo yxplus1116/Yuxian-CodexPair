@@ -20,17 +20,13 @@
 
 *左侧在 Antigravity 中一键发起 `/codex-pair` 多路 Worktree 并行开发，右侧以原生侧边插件面板打开 **YuXian & Codex** 实时追踪 4 名 Codex 工人的独立工作区进度、耗时与前序时间轴。*
 
-### 高阶并发模式：Git Worktree 多路隔离并行
+### Git Worktree 隔离开发与并行协作
 
-> **一句话理解 Git Worktree**：平时你的项目只有一个工作目录，如果同时让多个 Agent 在同一个文件夹里改代码，一定会互相覆盖文件、把 Git 状态搞乱，连单元测试都会串台。**Git Worktree = 从同一个 Git 仓库瞬间克隆出多个“独立房间”（独立目录 + 独立分支 `cp/<tag>/<worker>`），共享同一份 Git 历史**——每个 Codex 工人关起门来各写各的代码、各跑各的测试，互不打扰；验收通过后按序一键合并回主分支并拆除房间，**你的主目录全程干干净净，不会被写花**。
+> Git Worktree 让每位 Codex 工人拥有独立的工作目录和 `cp/<tag>/<worker>` 分支，共享同一份 Git 历史。工人在各自目录中编码和测试，实施期间不改动你的主工作树。
 
-- **拆活并行（Multi-Worker Parallel Wave）**：发送普通 `/codex-pair`（或直接告诉 Antigravity“拆成多个 worktree 并行”）即可把复杂需求拆成 2–4 条文件边界互不重叠的子任务。例如：
-  - **房间 1（Codex 工人 1 号）**：实现核心调度 / 后端接口；
-  - **房间 2（Codex 工人 2 号）**：实现前端页面 / 记忆检索引擎；
-  - **房间 3（Codex 工人 3 号）**：实现安全沙箱 / 策略防火墙；
-  - **房间 4（Codex 工人 4 号）**：补齐单元测试 / 追踪与回归门禁。
-  若各路依赖新的共享类型或接口签名，Antigravity 会先用短轮次冻结共享契约并合入基线，随后从同一基线提交一次性并行派出全部工人；待各路完工后逐个独立验收、合并回主分支。
-- **方案竞速（`--mode race`）**：面对改动范围重叠的高风险技术选型，经你明确批准后在不同 Worktree 房间里并行实现竞争方案，由 Antigravity 按同一套验收标准实测对比后再择优合入。
+- **隔离开发**（`--mode worktree`）适合需要保留主工作树现状的任务。单项改动由一名工人完成，能按文件范围拆分的任务经批准后可并行开发。
+- **拆活并行（Multi-Worker Parallel Wave）** 也可通过普通 `/codex-pair` 指令发起。例如，让四名工人分别负责调度器、记忆引擎、沙箱和测试，确保文件范围互不重叠。若各路依赖新的共享类型或接口签名，Antigravity 会先冻结共享契约并合入基线，再从同一提交并行派出全部工人，逐路独立验收并合入目标分支。
+- **方案竞速**（`--mode race`）适用于改动范围重叠的技术选型。经你明确批准后，工人在不同工作树中并行实现竞争方案，由 Antigravity 按同一套验收标准实测对比后再择优合入。
 
 ![实时协作中的 4 名 Codex 工人组、中途纠偏栏与完整任务时间轴](assets/screenshots/01-live-multi-worker-stage.png)
 
@@ -50,12 +46,13 @@
 | --- | --- |
 | `/codex-pair 修复空状态文案并补充回归测试` | **Track A（小改动直跑）**：将明确的小任务直接派发给 Codex 实施，完成后独立核验 Diff 与测试。 |
 | `/codex-pair 规划并迁移本地存储层` | **Track B（大需求里程碑）**：自动包含一轮只读架构咨询；联合方案经你批准后按里程碑推进并逐轮验收。 |
-| `/codex-pair 拆成 4 个 worktree 并行开发调度器、记忆引擎、沙箱与追踪` | **多路 Worktree 拆活并行**：先冻结共享契约（如需），再从同一基线派生多个隔离目录与分支并发施工，逐路验收合入主分支。 |
+| `/codex-pair 拆成 4 个 worktree 并行开发调度器、记忆引擎、沙箱与追踪` | **多路 Worktree 拆活并行**：先冻结共享契约（如需），再从同一基线派生多个隔离目录与分支并发施工，逐路验收合入目标分支。 |
+| `/codex-pair --mode worktree 修复搜索框并补充回归测试` | **隔离开发**要求单项改动也使用独立工作树，文件范围互不重叠的任务可分配给多名工人并行完成。 |
 | `/codex-pair --mode council 排查结账流程变慢的根因` | **双模会诊**：两个模型各自独立提出假设，并结合代码与运行证据交叉验证。 |
 | `/codex-pair --mode review 审查我当前未提交的改动` | **反向审查**：由 Codex 审查改动、Antigravity 逐条核实发现的问题；支持指定基准分支或 Commit。 |
 | `/codex-pair --mode race 对比两种解析器提速方案` | **多路竞速**：经你明确批准后，Codex 在各自独立的 Git Worktree 中并行实现竞争方案，对比验收后再择优合入。 |
 
-`--mode` 由 Antigravity 解析编排；桥接脚本与 MCP 仅接收 `standard`、`council` 和 `review` 三种基础协作模式（竞速模式使用 `--collab-mode standard`、MCP `collab_mode: "standard"` 配合隔离的 Worker ID）。
+Antigravity 解析 `--mode`。桥接脚本与 MCP 仅接收 `standard`、`council` 和 `review`。宿主将 `worktree` 和 `race` 都映射为桥接参数 `--collab-mode standard` 和 MCP 字段 `collab_mode: "standard"`，每位工人都必须通过 `--isolated-worker` 隔离执行。
 
 五个派发子命令（`run`、`resume`、`fork`、`consult`、`review`）默认读取本机 `~/.codex/config.toml` 配置，除非显式请求覆盖模型或推理强度（`--model`、`--effort` 或 `-e`）。编码续跑（`resume`）会自动继承当前任务的推理强度覆盖值；协作深度则通过 `--collab-depth` 或 `open_codex_pair` 的 `collab_depth` 字段独立记录，续跑时省略即可保留原值。
 
@@ -63,7 +60,9 @@
 
 #### 确认方案与跟进进度
 
-Track B 进入 **待确认方案** 后，在 **实时协作** 中选择 **批准并开始实施**、**让 Codex 再挑刺一轮** 或 **带意见修改**。澄清问题可就地回复，契约变更须由你确认。
+Track B 进入 **待确认方案**（`awaiting_approval`）后，**方案审批弹窗** 展示完整 Markdown 方案。你可以选择 **批准并开始实施**、**让 Codex 再挑刺一轮** 或 **带意见修改**。澄清问题可就地回复，契约变更须由你确认。
+
+实时任务转为 `done` 时，**交付庆祝报告弹窗** 自动打开，显示庆祝效果和 Antigravity 的六段式交付报告。关闭后，你可以在 **实时协作** 或 **历史回放** 中手动重新打开报告。
 
 ![Track B 方案审批按钮、完整方案正文与前序 4 路并行批次](assets/screenshots/04-plan-approval-and-overview.png)
 
@@ -103,15 +102,21 @@ Track B 进入 **待确认方案** 后，在 **实时协作** 中选择 **批准
 
 文件范围互不重叠且无需新增共享接口时，Antigravity 从同一固定提交一次性并行启动所有隔离 Git Worktree。若各路需要新的共享类型或函数签名才能独立通过类型检查，先用约 3 分钟冻结契约，只写类型定义和空桩，不写业务或聚合逻辑。提交并合入后，以新提交为共同基准，一次性并行派发全部实现任务。
 
-每位工人可启动新的 `run`，或从同一基线会话 `fork`。派发时可用 `--worker-label "<职责名>"` 指定简短中文职责名，时间轴会同时显示职责名和 `cp/<tag>/<worker>` 分支。隔离任务 `resume` 时省略该参数即可沿用原名。
+使用 `--mode worktree` 时，即使只有一名工人也会隔离执行。每位工人可启动新的 `run`，或从同一基线会话 `fork`。派发时可用 `--worker-label "<职责名>"` 指定简短中文职责名，时间轴会同时显示职责名和 `cp/<tag>/<worker>` 分支。隔离任务 `resume` 时省略该参数即可沿用原名。
 
-竞速方案涉及重叠范围时，须先由你明确批准方案范围和比较标准。Antigravity 对各方案独立执行相同的验收检查。你批准胜出提交及合入操作后，双方工作区须保持干净，宿主用 `worktree merge --expected-head` 核对目标分支 HEAD 后合入。未经你授权，其余工作树会保留。清理后仍可查阅归档补丁。
+竞速（`--mode race`）须先由你明确批准范围和比较标准。Antigravity 用相同的检查独立验收各方案，待你批准胜出提交及合入操作后再合并。
+
+**每次合并前**，Antigravity 确认工人已空闲、双方工作树干净，重新读取并核对目标分支的当前 `HEAD`，传给 `worktree merge --expected-head <current_target_sha>`。从第二次合并起，必须核对上一次合并后的提交，不能沿用最初的基线 SHA。
+
+已验收的并行开发和 `--mode worktree` 分支使用 `--cleanup`。合并成功后移除空闲工作树，用 `git branch -d` 安全删除已合并分支，保留已合并状态和归档补丁。未合并的候选、竞速落选方案、失败或受阻的任务及有未提交改动的工作树默认保留，只有你明确授权后才清理。
+
+在本仓库的隔离工作树中验证 UI 时，若缺少依赖，可从工作树根目录运行 `cp -Rc "$repo/ui/node_modules" ui/node_modules`（`$repo` 指向已安装依赖的原仓库）。使用实体目录，避免符号链接被 Git 识别为未跟踪文件。
 
 ### 当 Codex 需要外部协助时
 
 编码派工单统一使用 `--schema run` 输出契约。当 Codex 暂停请求澄清、提议方案偏差或需要外部证据时，Antigravity 会核查项目代码、调用 `search_web` 检索最新资料，或委派 `browser` 子智能体验证真实页面，并通过 `--image` 将核实结论与截图一并回传给同一编码会话。
 
-详细桥接命令可参阅 [编排协议指南](skills/codex-pair/SKILL.md)，具体派工示例可参阅 [十套派工单模板](skills/codex-pair/references/prompt-templates.md)。
+详细桥接命令可参阅 [编排协议指南](skills/codex-pair/SKILL.md)，派工和交付示例见 [任务与交付报告模板](skills/codex-pair/references/prompt-templates.md)。
 
 ---
 
@@ -131,12 +136,13 @@ Track B 进入 **待确认方案** 后，在 **实时协作** 中选择 **批准
 
 *Left: Antigravity orchestrates a 4-worktree parallel wave from `/codex-pair`. Right: the native **YuXian & Codex** side-pane tracks all four isolated Codex workers, live elapsed timers and prior timeline rounds in real time.*
 
-### High-Throughput Parallelism: Isolated Git Worktrees
+### Isolated development and parallel Git worktrees
 
-Normally a repository has only one working folder—running multiple coding agents in the same directory causes file overwrites, corrupted Git state and colliding test runs. **Git Worktree** spawns multiple isolated "rooms" (separate directories + dedicated `cp/<tag>/<worker>` branches) sharing a single Git history, so every Codex worker codes and runs tests independently while your main working tree stays spotless:
+Git worktrees give each Codex worker a separate directory and a dedicated `cp/<tag>/<worker>` branch with shared Git history. Workers edit and test in their own checkouts, leaving your main working tree untouched during implementation.
 
-- **Multi-Worker Parallel Wave (Split & Conquer):** Ask `/codex-pair` to split a large feature across 2–4 disjoint worktrees (e.g. backend scheduler, memory engine, sandbox guard and test suite). When shared interfaces are required, Antigravity freezes types and stubs in a short baseline round first, then dispatches all worktree workers in one parallel wave, independently verifies each branch and merges them cleanly back to main.
-- **Competing Solutions (`--mode race`):** For overlapping high-risk architectural choices, explicitly approve a race to let Codex implement competing designs in separate worktrees, benchmark them under the same verification gate and merge only the winner.
+- **Isolated development (`--mode worktree`).** Use one worker for a focused edit or approve a parallel wave for tasks with disjoint file scopes.
+- **Multi-worker parallel wave.** You can also ask `/codex-pair` to split a feature across worktrees for the scheduler, memory engine, sandbox and tests. Antigravity freezes shared types and stubs first if needed, dispatches all workers from one pinned commit, then independently verifies and merges each branch into the target branch.
+- **Competing solutions (`--mode race`).** For overlapping designs, explicitly approve a race to let Codex implement each design in a separate worktree, compare results under the same checks and merge only the winner.
 
 | Live multi-worker stage | Track B plan approval |
 | --- | --- |
@@ -161,17 +167,19 @@ Normally a repository has only one working folder—running multiple coding agen
 | `/codex-pair Fix the empty-state label and add a regression test` | **Track A** sends a small, clear task straight to Codex, then verifies the diff and tests. |
 | `/codex-pair Plan and migrate the storage layer` | **Track B** includes one automatic read-only consultation. Approve the joint plan before implementation. Each milestone is verified separately. |
 | `/codex-pair Split into 4 parallel worktrees for scheduler, memory, sandbox and telemetry` | **Parallel Worktrees** freezes shared contracts if needed, launches isolated worker directories from one pinned commit, then verifies and merges each branch cleanly. |
+| `/codex-pair --mode worktree Fix the search box and add a regression test` | **Isolated development** requires a separate worktree even for one worker. Disjoint tasks can run in parallel. |
 | `/codex-pair --mode council Investigate the checkout slowdown` | Both models form independent hypotheses and test them against the evidence. |
 | `/codex-pair --mode review Review my uncommitted changes` | Codex reviews the changes and Antigravity verifies each finding. You can also specify a base branch or commit. |
 | `/codex-pair --mode race Compare two ways to speed up this parser` | After explicit approval, Codex implements competing strategies in separate Git worktrees. Compare them before choosing a winner. |
 
-Antigravity interprets `--mode`. The bridge and MCP accept only `standard`, `council` and `review` as collaboration modes. A race uses `--collab-mode standard`, MCP `collab_mode: "standard"` and isolated worker IDs.
+Antigravity interprets `--mode`. The bridge and MCP accept only `standard`, `council` and `review`. Antigravity maps both `worktree` and `race` to bridge `--collab-mode standard` and MCP `collab_mode: "standard"` and requires `--isolated-worker` for every worker.
 
 All five dispatch commands (`run`, `resume`, `fork`, `consult`, `review`) use your local `~/.codex/config.toml` defaults unless you request a model or effort override (`--model`, `--effort` or `-e`). A coding resume inherits task effort overrides. Collaboration depth is separate. Set it with `--collab-depth` or the `collab_depth` field of `open_codex_pair`. Omit it on resume to keep the stored value.
 
 ### Work from the dashboard
 
-- **Approve a plan.** When Track B reaches **待确认方案** in **实时协作**, choose **批准并开始实施** to start, **让 Codex 再挑刺一轮** for another review or **带意见修改** to request revisions. Answer questions in place. Contract changes require your approval.
+- **Plan Approval Modal.** When Track B reaches `awaiting_approval`, read the full Markdown plan and choose **Approve** (批准并开始实施), **Re-consult** (让 Codex 再挑刺一轮) or **Revise** (带意见修改). Answer questions in place. Contract changes require your approval.
+- **Completion Celebration Report Modal.** A live transition to `done` automatically opens Antigravity's six-section delivery report with a celebration visual. Reopen it manually in **Live** (实时协作) or **History** (历史回放).
 - **Follow parallel work.** The top-right card switches to **Codex 工人组**. Click a row with a bee avatar or **查看全部** to jump to **多路协同开发 · N 名 Codex 工人** on the task timeline. Each batch counts as one step in **流程总览**. Expand a worker and select **查看变更** to inspect its diff inline.
 - **Review Changed Files (改动文件).** The list updates in real time across the main workspace and all isolated workers, even before merge. Each path appears once. Use **来源筛选** to see all sources (**全部来源**), the main workspace (**主工作区**) or one worker. Select a worker and open a file to see that worker’s diff.
 - **Comment on a diff.** Add comments beside line numbers, then attach them to the next message or send a fix request. Messaging and attachment actions depend on host capabilities.
@@ -193,14 +201,18 @@ In either the side pane or global view, select a running worker when prompted. T
 
 For disjoint file scopes with no new shared interfaces, Antigravity launches all isolated Git worktrees in a single wave from the same pinned commit. If workers need new shared types or function signatures to typecheck independently, first freeze the contract in a short round (about 3 minutes). Include only types and empty stubs, with no business or aggregation logic. Commit and merge that checkpoint, then launch all implementation worktrees together from the resulting commit.
 
-Each worker starts a fresh `run` or a `fork` of the same baseline session. Optionally pass `--worker-label "<职责名>"` to show a short Chinese role alongside the `cp/<tag>/<worker>` branch in the timeline. Omit it on isolated `resume` to keep the saved label. Archived patches remain available after cleanup.
+With `--mode worktree`, even a single worker runs in isolation. Each worker starts a fresh `run` or a `fork` of the same baseline session. Optionally pass `--worker-label "<职责名>"` to show a short Chinese role alongside the `cp/<tag>/<worker>` branch in the timeline. Omit it on isolated `resume` to keep the saved label.
 
-For competing implementations with overlapping scopes, explicitly approve the scope and comparison criteria before dispatch.
+For `--mode race`, explicitly approve the scope and comparison criteria before dispatch. Antigravity independently checks every candidate against the same criteria. Compare the results before approving the winning commit and merge.
 
-Antigravity independently checks every candidate. Approve the winning commit and merge only after comparing the results. Both checkouts must be clean. The host verifies the winner and pins the target branch's reviewed HEAD with `worktree merge --expected-head`. Other candidates are preserved unless you authorize cleanup.
+**Before each merge**, Antigravity checks that the worker is idle and both checkouts are clean, then refreshes and verifies the target branch's current `HEAD` for `worktree merge --expected-head <current_target_sha>`. After the first merge, verify against the previous merge result. Never reuse the original base SHA.
+
+For accepted parallel-wave and `--mode worktree` workers, `--cleanup` removes the idle checkout after a successful merge and safely deletes the merged branch with `git branch -d`. The merged status and archived patches remain available. Unmerged candidates, race losers, failed or blocked workers and dirty checkouts are preserved unless you explicitly authorize cleanup.
+
+For UI checks in this repository, if dependencies are missing, run `cp -Rc "$repo/ui/node_modules" ui/node_modules` from the isolated worktree root with `$repo` pointing to the original repository with dependencies installed. Copy the directory because Git can treat a symlink as an untracked file.
 
 ### When Codex needs help
 
 Implementation briefs use `--schema run`. Codex can pause for clarification, a proposed deviation or external evidence. Antigravity checks the project, uses `search_web` for current sources or delegates live verification to `browser`, then relays findings and available screenshots with `--image`.
 
-See the [orchestration guide](skills/codex-pair/SKILL.md) for exact bridge commands and the [ten brief templates](skills/codex-pair/references/prompt-templates.md) for dispatch examples.
+See the [orchestration guide](skills/codex-pair/SKILL.md) for exact bridge commands and the [task brief and delivery report templates](skills/codex-pair/references/prompt-templates.md) for examples.
