@@ -6,11 +6,27 @@
 
 ## 简体中文
 
-在项目对话中输入 `/codex-pair` 即可启动双智能体结对协作：由 **Antigravity** 负责代码调研、方案规划与独立验收，由本机 **Codex CLI** 负责架构挑刺、编码实现与反向代码审查。可从右侧栏 **+** 菜单或左侧导航栏打开 **YuXian & Codex** 面板实时跟进任务进展与历史回放。
+在项目对话中输入 `/codex-pair` 即可启动 **Antigravity + 本机 Codex CLI** 双智能体工程协作：由 **Antigravity** 负责代码调研、架构规划、契约冻结与独立验收，由本机 **Codex CLI** 负责架构挑刺、多路编码实现与反向代码审查。点击 Antigravity 右侧栏 **+** 菜单或左侧导航栏，即可像原生侧边面板一样展开 **YuXian & Codex** 实时看板，边对话编排边追踪多工人并发进度与全流程历史回放。
 
-![实时协作中的 Codex 工人组、中途纠偏选择器与并行批次](assets/screenshots/01-live-multi-worker-stage.png)
+![Antigravity 左侧工作台与右侧 YuXian & Codex 侧边面板实时联动](assets/screenshots/00-antigravity-sidepane-showcase.png)
 
-*Antigravity 与 5 名 Codex 工人协作，其中 2 名正在运行，可按职责选择纠偏对象。*
+*左侧在 Antigravity 中一键发起 `/codex-pair` 多路 Worktree 并行开发，右侧以原生侧边插件面板打开 **YuXian & Codex** 实时追踪 4 名 Codex 工人的独立工作区进度、耗时与前序时间轴。*
+
+### 高阶并发模式：Git Worktree 多路隔离并行
+
+> **一句话理解 Git Worktree**：平时你的项目只有一个工作目录，如果同时让多个 Agent 在同一个文件夹里改代码，一定会互相覆盖文件、把 Git 状态搞乱，连单元测试都会串台。**Git Worktree = 从同一个 Git 仓库瞬间克隆出多个“独立房间”（独立目录 + 独立分支 `cp/<tag>/<worker>`），共享同一份 Git 历史**——每个 Codex 工人关起门来各写各的代码、各跑各的测试，互不打扰；验收通过后按序一键合并回主分支并拆除房间，**你的主目录全程干干净净，不会被写花**。
+
+- **拆活并行（Multi-Worker Parallel Wave）**：发送普通 `/codex-pair`（或直接告诉 Antigravity“拆成多个 worktree 并行”）即可把复杂需求拆成 2–4 条文件边界互不重叠的子任务。例如：
+  - **房间 1（Codex 工人 1 号）**：实现核心调度 / 后端接口；
+  - **房间 2（Codex 工人 2 号）**：实现前端页面 / 记忆检索引擎；
+  - **房间 3（Codex 工人 3 号）**：实现安全沙箱 / 策略防火墙；
+  - **房间 4（Codex 工人 4 号）**：补齐单元测试 / 追踪与回归门禁。
+  若各路依赖新的共享类型或接口签名，Antigravity 会先用短轮次冻结共享契约并合入基线，随后从同一基线提交一次性并行派出全部工人；待各路完工后逐个独立验收、合并回主分支。
+- **方案竞速（`--mode race`）**：面对改动范围重叠的高风险技术选型，经你明确批准后在不同 Worktree 房间里并行实现竞争方案，由 Antigravity 按同一套验收标准实测对比后再择优合入。
+
+![实时协作中的 4 名 Codex 工人组、中途纠偏栏与完整任务时间轴](assets/screenshots/01-live-multi-worker-stage.png)
+
+*Antigravity 与 4 名 Codex 工人并行协作（2 名运行中、2 名已合并），可按职责选择纠偏对象；下方时间轴完整串联当前并行批次与前序调研、共议、审批及第 1 轮契约冻结记录。*
 
 ### 2.1 核心特性
 
@@ -26,6 +42,7 @@
 | --- | --- |
 | `/codex-pair 修复空状态文案并补充回归测试` | **Track A（小改动直跑）**：将明确的小任务直接派发给 Codex 实施，完成后独立核验 Diff 与测试。 |
 | `/codex-pair 规划并迁移本地存储层` | **Track B（大需求里程碑）**：自动包含一轮只读架构咨询；联合方案经你批准后按里程碑推进并逐轮验收。 |
+| `/codex-pair 拆成 4 个 worktree 并行开发调度器、记忆引擎、沙箱与追踪` | **多路 Worktree 拆活并行**：先冻结共享契约（如需），再从同一基线派生多个隔离目录与分支并发施工，逐路验收合入主分支。 |
 | `/codex-pair --mode council 排查结账流程变慢的根因` | **双模会诊**：两个模型各自独立提出假设，并结合代码与运行证据交叉验证。 |
 | `/codex-pair --mode review 审查我当前未提交的改动` | **反向审查**：由 Codex 审查改动、Antigravity 逐条核实发现的问题；支持指定基准分支或 Commit。 |
 | `/codex-pair --mode race 对比两种解析器提速方案` | **多路竞速**：经你明确批准后，Codex 在各自独立的 Git Worktree 中并行实现竞争方案，对比验收后再择优合入。 |
@@ -40,9 +57,9 @@
 
 Track B 进入 **待确认方案** 后，在 **实时协作** 中选择 **批准并开始实施**、**让 Codex 再挑刺一轮** 或 **带意见修改**。澄清问题可就地回复，契约变更须由你确认。
 
-![Track B 方案审批按钮与展开的流程总览](assets/screenshots/04-plan-approval-and-overview.png)
+![Track B 方案审批按钮、完整方案正文与前序 4 路并行批次](assets/screenshots/04-plan-approval-and-overview.png)
 
-*悬停打开 **流程总览**，每批并行开发只占一步。*
+*进入 **待确认方案** 后可直接审批、要求再挑刺或带意见修改；悬停左侧 **流程总览** 按钮可快速跳转步骤，每批并行开发只占一步。*
 
 多名工人并行执行时，顶部右侧卡片切换为 **Codex 工人组**。点击带蜜蜂头像的工人行或 **查看全部**，即可跳到同一任务时间轴上的 **多路协同开发 · N 名 Codex 工人** 批次。展开工人行，点击 **查看变更** 即可就地检视该工人的 Diff。
 
@@ -60,11 +77,11 @@ Track B 进入 **待确认方案** 后，在 **实时协作** 中选择 **批准
 
 ### 全流程历史回放
 
-在 **历史回放** 中从侧栏选择任务，先看顶部五项指标，再展开并行批次中的工人行。**第 3–4 轮 · 返工 1 次** 标明轮次和返工次数。逐轮对照蓝色的 **Antigravity · 派工单** 与绿色的 **Codex · 汇报**，可追溯受阻原因和修复过程。
+在 **历史回放** 中从侧栏选择任务，先看顶部五项指标，再展开并行批次中的工人行。**第 2–3 轮 · 返工 1 次** 标明轮次和返工次数。逐轮对照蓝色的 **Antigravity · 派工单** 与绿色的 **Codex · 汇报**，可追溯受阻原因和修复过程。
 
-![历史回放中的任务指标、已交付标记与展开的工人返工记录](assets/screenshots/03-history-rework-and-roles.png)
+![历史回放中的任务指标、已交付标记、工人返工记录与完整前序时间轴](assets/screenshots/03-history-rework-and-roles.png)
 
-*从第 3 轮首次开发受阻到最终 **已交付**，可逐轮核对 Token 用量、终端日志、Diff 补丁和报告。*
+*从第 2 轮首次开发受阻、第 3 轮返工修复到最终 **已交付**，可逐轮核对 Token 用量、终端日志、Diff 补丁、骨架审查与架构共议记录。*
 
 展开 **结构化结果** 可查看归档 JSON，默认归档目录为 `~/.cache/antigravity-codex-bridge/`。
 
@@ -92,15 +109,26 @@ Track B 进入 **待确认方案** 后，在 **实时协作** 中选择 **批准
 
 ## English
 
-Start with `/codex-pair` in a project chat. **Antigravity** investigates, plans and independently verifies the work. Your local **Codex CLI** challenges plans, implements approved changes and reviews diffs. Open **YuXian & Codex** from the side-pane **+** menu or left sidebar to follow the task in real time.
+Start with `/codex-pair` in a project chat to pair **Antigravity** with your local **Codex CLI**: **Antigravity** investigates the codebase, plans milestones, freezes shared contracts and independently verifies every deliverable, while **Codex CLI** challenges architectures, implements across isolated parallel worktrees and performs reverse code reviews. Open **YuXian & Codex** directly in Antigravity's right side pane (**+** menu or left sidebar) to orchestrate and monitor multi-worker runs alongside your conversation.
 
-| Live collaboration | Track B approval |
+![Antigravity chat workbench paired with the YuXian & Codex side-pane plugin](assets/screenshots/00-antigravity-sidepane-showcase.png)
+
+*Left: Antigravity orchestrates a 4-worktree parallel wave from `/codex-pair`. Right: the native **YuXian & Codex** side-pane tracks all four isolated Codex workers, live elapsed timers and prior timeline rounds in real time.*
+
+### High-Throughput Parallelism: Isolated Git Worktrees
+
+Normally a repository has only one working folder—running multiple coding agents in the same directory causes file overwrites, corrupted Git state and colliding test runs. **Git Worktree** spawns multiple isolated "rooms" (separate directories + dedicated `cp/<tag>/<worker>` branches) sharing a single Git history, so every Codex worker codes and runs tests independently while your main working tree stays spotless:
+
+- **Multi-Worker Parallel Wave (Split & Conquer):** Ask `/codex-pair` to split a large feature across 2–4 disjoint worktrees (e.g. backend scheduler, memory engine, sandbox guard and test suite). When shared interfaces are required, Antigravity freezes types and stubs in a short baseline round first, then dispatches all worktree workers in one parallel wave, independently verifies each branch and merges them cleanly back to main.
+- **Competing Solutions (`--mode race`):** For overlapping high-risk architectural choices, explicitly approve a race to let Codex implement competing designs in separate worktrees, benchmark them under the same verification gate and merge only the winner.
+
+| Live multi-worker stage | Track B plan approval |
 | --- | --- |
-| ![Worker group and steering menu](assets/screenshots/01-live-multi-worker-stage.png) | ![Plan approval and workflow overview](assets/screenshots/04-plan-approval-and-overview.png) |
-| Steer one of the two running workers by role. | Review the plan and see each parallel batch as one step. |
-| **Changed Files** | **History** |
-| ![Source filter and inline diff](assets/screenshots/02-files-multisource-diff.png) | ![Task metrics and expanded worker history](assets/screenshots/03-history-rework-and-roles.png) |
-| Filter by worker and comment on individual lines. | Trace a blocked turn through rework to delivery. |
+| ![Four-worker group, steering bar and full timeline](assets/screenshots/01-live-multi-worker-stage.png) | ![Plan approval actions, converged plan and prior parallel wave](assets/screenshots/04-plan-approval-and-overview.png) |
+| Collaborate with 4 Codex workers while reviewing earlier consult, approval and contract-freeze turns. | Approve, challenge or revise the converged plan above the prior 4-worker parallel wave. |
+| **Changed Files & Inline Review** | **Full History Replay** |
+| ![Multi-source file list, inline diff and line-level review note](assets/screenshots/02-files-multisource-diff.png) | ![Task metrics, complete rework rounds and full timeline history](assets/screenshots/03-history-rework-and-roles.png) |
+| Aggregate diffs across 4 workers and attach line-level review annotations inline. | Trace blocked turns, rework passes, skeleton reviews and delivery with expandable structured reports. |
 
 ### What's new in 2.1
 
@@ -116,6 +144,7 @@ Start with `/codex-pair` in a project chat. **Antigravity** investigates, plans 
 | --- | --- |
 | `/codex-pair Fix the empty-state label and add a regression test` | **Track A** sends a small, clear task straight to Codex, then verifies the diff and tests. |
 | `/codex-pair Plan and migrate the storage layer` | **Track B** includes one automatic read-only consultation. Approve the joint plan before implementation. Each milestone is verified separately. |
+| `/codex-pair Split into 4 parallel worktrees for scheduler, memory, sandbox and telemetry` | **Parallel Worktrees** freezes shared contracts if needed, launches isolated worker directories from one pinned commit, then verifies and merges each branch cleanly. |
 | `/codex-pair --mode council Investigate the checkout slowdown` | Both models form independent hypotheses and test them against the evidence. |
 | `/codex-pair --mode review Review my uncommitted changes` | Codex reviews the changes and Antigravity verifies each finding. You can also specify a base branch or commit. |
 | `/codex-pair --mode race Compare two ways to speed up this parser` | After explicit approval, Codex implements competing strategies in separate Git worktrees. Compare them before choosing a winner. |
@@ -134,7 +163,7 @@ All five dispatch commands (`run`, `resume`, `fork`, `consult`, `review`) use yo
 
 ### Replay task history
 
-Select a task in **历史回放** to see five key metrics. Expand a worker in a parallel batch to trace the rounds and retries. **第 3–4 轮 · 返工 1 次** means rounds 3–4 included one rework pass. Compare the blue **Antigravity · 派工单** brief with the green **Codex · 汇报** report for each turn. **已交付** marks delivery.
+Select a task in **历史回放** to see five key metrics. Expand a worker in a parallel batch to trace the rounds and retries. **第 2–3 轮 · 返工 1 次** means rounds 2–3 included one rework pass. Compare the blue **Antigravity · 派工单** brief with the green **Codex · 汇报** report for each turn. **已交付** marks delivery.
 
 Inspect logs, token usage when available, diffs and final reports. **结构化结果** shows archived JSON. The default archive is `~/.cache/antigravity-codex-bridge/`.
 
