@@ -397,14 +397,18 @@ Apply the Active Handoff Guardrail. Identify any remaining gap in the JSON resul
 
 ---
 
-## Template 10 — Isolated Candidate / Fork Race
+## Template 10 — Isolated Worker, Parallel Wave or Fork Race
 
-After explicit approval, use the [managed worktree commands](../SKILL.md#4-prepare-and-dispatch) with `--schema run` and a distinct `--isolated-worker "$worker"` for each `run` or `fork`.
+Use `--mode worktree` for one focused worker or an approved wave of disjoint workers. Reserve `--mode race` for explicitly approved competing strategies.
+Antigravity uses the [managed worktree commands](../SKILL.md#4-prepare-and-dispatch) with `--collab-mode standard`, `--schema run` and a distinct `--isolated-worker "$worker"` for each `run` or `fork`.
 Optionally add `--worker-label "<职责或方案简称>"` alongside the worker ID. Prefer up to 16 Chinese characters (maximum 32 characters). Isolated `resume` inherits the label automatically.
-Give every candidate the same pinned base, constraints and checks. When forking, use the same baseline `--session`.
+Give workers the same pinned base and each its own scope. Use identical constraints and checks for race candidates. When forking, use the same baseline `--session`.
 Launch all approved, disjoint lanes without new shared types or signatures simultaneously in one wave from the same pinned `base_ref`.
 If independent typechecking needs new shared types or signatures, first commit and merge a brief (~3-minute) checkpoint containing only type definitions and empty stubs (no business or aggregation logic), then launch all implementation lanes together from that pinned checkpoint.
 Keep the Active Handoff Guardrail and add the UI guardrail for visual changes.
+
+Before **every** authorized merge, Antigravity refreshes and verifies the target branch's current `HEAD` for `--expected-head`.
+Never reuse the original base after the first merge. Use `worktree merge --expected-head "$target_sha" --cleanup` for accepted parallel-wave or `--mode worktree` lanes. Preserve unmerged candidates, race losers, failed or blocked lanes and dirty checkouts unless cleanup is explicitly authorized.
 
 ```markdown
 # Candidate <worker ID> for <approved objective>
@@ -416,11 +420,39 @@ Stay inside your assigned worktree, even if earlier session messages mention the
 Do not edit the parent or siblings, switch branches, merge, push or remove worktrees.
 Commit only if this brief explicitly authorizes it. Otherwise leave your changes available for review.
 
-Run <identical acceptance commands> from this checkout. Exercise <failure case> and check the final diff,
+Run <assigned acceptance commands> from this checkout. Exercise <failure case> and check the final diff,
 including untracked files. Remove only your own temporary outputs and preserve the candidate changes.
 
 Apply the Active Handoff Guardrail. Return only the run schema JSON. In summary, identify the strategy,
 changed files, trade-offs, remaining uncommitted work and any authorized commit SHA. Put each exact
 command, result and supporting detail in verification. Record limitations in residual_risks.
 Use completed only for a verified candidate. Leave winner selection and integration to the host and user.
+```
+
+---
+
+## Template 11 — Antigravity Executive Close Report (`open_codex_pair` `phase: "done"`)
+
+After [independent acceptance](../SKILL.md#6-verify-independently-and-close), Antigravity calls `open_codex_pair` with the same `cwd` and `task_id`, `phase: "done"`, `active_actor: "idle"`, `event_kind: "completed"` and repository-relative `changed_files`.
+Use the following Markdown as `event_detail`. Keep all six sections and state any gaps explicitly.
+
+```markdown
+## 交付结论
+<交付结果>。分支 `<branch>`，提交 `<SHA 或未提交>`，`main` <是否变更>。
+
+## 改动清单
+- <模块或工人> · `<相对路径>` — <关键改动>
+
+## 交叉审查与返工
+<发现的问题、修复与复验结果，或无>。
+
+## 独立验收证据
+- `<实际执行的完整命令>` — <结果，通过、失败和跳过的测试数>
+- 构建 <结果>，CSP <结果>，视觉验证 <结果或未验证原因>。
+
+## 风险、清理与下一步
+<剩余风险>。<工作树、分支、临时文件的清理或保留情况及原因>。<用户操作或无需额外操作>。
+
+## 追溯与回滚
+Codex `session_id` <按工人或角色列出>。回滚范围 `<变更前 SHA>..<交付 SHA>` <或无提交时的恢复方式>。
 ```

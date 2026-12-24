@@ -4,7 +4,7 @@ description: >-
   Use for /codex-pair or requests to pair Antigravity with local Codex CLI on
   fixes, features, refactoring, upgrades, root-cause investigation or independent
   review. Plan and verify in Antigravity, delegate implementation to Codex,
-  coordinate approved worktree races and keep the side pane in sync.
+  coordinate isolated worktrees and approved races, and keep the side pane in sync.
 ---
 
 # Codex Pair 2.1 orchestration
@@ -40,7 +40,13 @@ python3 "$bridge" check
 
 Inspect the relevant code, tests and acceptance criteria. Interpret `/codex-pair --mode` in Antigravity.
 Only `standard` (default), `council` and `review` are valid for bridge `--collab-mode` and MCP `collab_mode`.
-Map host-only `race` to `standard` with isolated worker metadata (Section 4). Track governs scope and approval.
+Antigravity maps both host-only modes below to `--collab-mode standard` and `collab_mode: "standard"`.
+Every implementation and fix in either mode **must** use `--isolated-worker` (Section 4). Track governs scope and approval.
+
+- `/codex-pair --mode worktree` keeps the main working tree untouched during implementation. Use one isolated
+  worker for focused edits or a parallel wave for approved, disjoint scopes.
+- `/codex-pair --mode race` compares explicitly approved competing implementations in separate worktrees.
+
 Open the task in the dashboard (Section 3) before the first dispatch.
 
 ### Adaptive collaboration depth
@@ -140,8 +146,12 @@ breakdowns when available. Structured answers are archived as `<run_id>.result.j
 
 ### Interactive side-pane controls
 
-In **Codex Pair**, users can approve, revise or request another consultation, answer clarifications and
-attach or send inline Diff comments where the host supports these actions. Match the workspace, task and
+- **Plan Approval Modal** (`awaiting_approval`). Send the full Markdown plan in the `plan` event's `event_detail`.
+  Offer **Approve**, **Re-consult** and **Revise**. Only approval authorizes implementation.
+- **Completion Celebration Report Modal** (`done`). On a live transition to `done`, the side pane automatically
+  opens the final report (Section 6) with a celebration visual. Users can reopen it manually in **Live** and **History**.
+
+Users can answer clarifications and attach or send inline Diff comments where supported. Match the workspace, task and
 event before acting. Recheck commented lines against the indicated run. A draft alone grants no permission.
 Users also curate Playbook rules and steer or stop controllable runs. The app-only tools
 `codex_pair_steer_run` and `codex_pair_stop_run` work in both the side pane and global view.
@@ -233,12 +243,14 @@ Use `--run-id` for concurrent controllable runs. Send 1–4000 nonblank characte
 Require both `ok` and `accepted`. On uncertainty, check `detail` and live state before retrying. A stop requests graceful
 interruption. Wait for the actual result, inspect partial edits and respect the blocked handoff. Never signal a PID.
 
-### `/codex-pair --mode race` and managed parallel worktrees
+### `/codex-pair --mode worktree` and `/codex-pair --mode race`
 
-Obtain **explicit user approval** for competing overlapping implementations, scope and comparison criteria before dispatch.
 Keep one parent `cwd` and task with `collab_mode: "standard"`. Pin `base_ref` to a shared commit SHA and record the
-baseline brief and consultation session UUID. Uncommitted parent edits do not travel with the base.
+baseline brief and any consultation session UUID. Uncommitted parent edits do not travel with the base.
+Use `--isolated-worker` for every coding turn. Workers edit and test only in their own checkouts.
 
+- For `--mode worktree`, dispatch one isolated worker for focused edits. Split separable work into disjoint lanes.
+- For `--mode race`, obtain **explicit user approval** for the overlapping strategies, scope and comparison criteria.
 - For approved lanes with disjoint file scopes and no new shared types or function signatures, launch **all isolated worktrees simultaneously in a single wave** from the same pinned `base_ref`.
 - If lanes need new shared types or function signatures to typecheck independently, first run a **types-and-stubs-only contract round** (about 3 minutes). Include only type definitions and empty stubs, with no business or aggregation logic. Commit and merge that checkpoint, pin `base_ref` to the resulting SHA, then launch **all implementation worktrees simultaneously in a single wave**.
 
@@ -267,14 +279,31 @@ python3 "$bridge" worktree list --cwd "$repo" --task-id "$task" --json
 python3 "$bridge" worktree diff --cwd "$repo" --task-id "$task" --worker "$worker" --json
 ```
 
-Use the candidate's diff viewer or inspect the actual patch in its checkout. The CLI diff reports statistics.
-Independently run the same acceptance checks in each checkout. Compare risks and trade-offs.
-Require user approval of the winning commit and merge. If uncommitted, first obtain explicit permission to commit.
-Recheck the winner's exact tip and clean, idle checkout. Verify the target branch is clean and still at the reviewed
-target SHA. `--expected-head` guards the **target**. Stop on drift or conflict and revalidate after merging.
-`python3 "$bridge" worktree merge --cwd "$repo" --task-id "$task" --worker "$winner" --expected-head "$target_sha"`
+Inspect each actual patch in the viewer or checkout. The CLI diff reports statistics. Independently run each
+lane's acceptance checks. Where ignore rules cover only directories, copy dependencies as real directories
+instead of symlinks that would dirty the checkout. For a race, compare all candidates under identical checks
+and require user approval of the winning commit and merge. Obtain explicit permission before committing pending edits.
 
-Preserve other worktrees unless cleanup is explicitly authorized. For an idle, reviewed, clean loser use
+Before **each** authorized merge, Antigravity must verify the accepted tip, an idle worker and two clean checkouts.
+Check the target branch and refresh `target_sha` with `git -C "$repo" rev-parse --verify HEAD`. For the first merge,
+match it to the reviewed target SHA. For each later merge, match it to the previous merge's verified result.
+Use `worktree merge --expected-head <current_target_sha>`. **Never reuse the original pinned base after the first
+merge.** Stop on drift or conflict and revalidate after every merge.
+
+For each accepted parallel-wave or `--mode worktree` worker, merge with automatic cleanup.
+
+```bash
+python3 "$bridge" worktree merge --cwd "$repo" --task-id "$task" --worker "$worker" --expected-head "$target_sha" --cleanup
+```
+
+After a clean merge, `--cleanup` removes the idle checkout and safely deletes the merged branch with `git branch -d`.
+Never use `--force`. In-place store maintenance preserves `status: "merged"` and sets `worktree_removed: true`
+without making a historical task active. Verify the merge and cleanup results before proceeding.
+
+For an approved race winner, use
+`python3 "$bridge" worktree merge --cwd "$repo" --task-id "$task" --worker "$winner" --expected-head "$target_sha"`.
+Preserve unmerged candidates, race losers, failed or blocked lanes and dirty checkouts unless the user explicitly
+authorizes cleanup. For an idle, reviewed, clean loser use
 `python3 "$bridge" worktree cleanup --cwd "$repo" --task-id "$task" --worker "$loser"`.
 Keep its branch by default. Never use `--force` to discard unreviewed dirty work.
 
@@ -330,5 +359,16 @@ coding session. If essential evidence is unavailable, explain the gap and escala
 - **Circuit breaker.** At most **3 review-fix rounds per milestone or issue**. Count fixes separately from
   consultations, clarifications and milestone dispatches. Stop earlier after two consecutive non-converging fixes,
   an unapproved contract or architecture change, or an external blocker. Record `blocked` and escalate with evidence.
-- **Close.** On verified acceptance, record `done` with relative `changed_files` for actual edits. Report clickable
-  `file://` links, independent checks and results, defects resolved, remaining risks and the relevant Codex `session_id`.
+- **Close.** On verified acceptance, Antigravity must call `open_codex_pair` for the same `cwd` and `task_id` with
+  `phase: "done"`, `active_actor: "idle"`, `event_kind: "completed"` and repository-relative `changed_files` for
+  actual edits. Omitting `event_kind` makes `mcp_server.py` default the report to `"plan"`. Keep clickable
+  `file://` links in the user reply. Send the concise Executive Report as Markdown in `event_detail`
+  ([Template 11](references/prompt-templates.md#template-11--antigravity-executive-close-report-open_codex_pair-phase-done)).
+  Use these six headings in order.
+
+  1. `## 交付结论` — outcome, branch, commit SHA and whether `main` changed.
+  2. `## 改动清单` — changes and key files grouped by module or worker.
+  3. `## 交叉审查与返工` — findings, fixes and rechecks, or none.
+  4. `## 独立验收证据` — exact commands, test counts, build/CSP and visual verification status. Identify skipped checks.
+  5. `## 风险、清理与下一步` — residual risks, worktree, branch and temporary file cleanup, and the user's next action.
+  6. `## 追溯与回滚` — relevant Codex `session_id` values and the commit range to revert.
