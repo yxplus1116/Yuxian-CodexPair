@@ -3,7 +3,7 @@ import { FileText } from "lucide-react";
 import { CopyButton } from "./Feedback";
 
 /** 只把行内代码和粗体转换为节点，原始标签与链接均保留为文本 */
-function inline(text: string): ReactNode[] {
+export function inline(text: string): ReactNode[] {
   return text.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/g).map((part, index) => {
     if (index % 2 === 0) return part;
     return part.startsWith("`")

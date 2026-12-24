@@ -70,6 +70,7 @@ export const buildOptions = {
   entryPoints: ["src/main.tsx"],
   outfile: "dashboard.js",
   bundle: true,
+  loader: { ".webp": "dataurl" },
   minify: true,
   target: "es2020",
   format: "iife",
@@ -97,7 +98,7 @@ export function renderDashboard(outputFiles) {
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-${scriptHash}'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-${scriptHash}'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>YuXian &amp; Codex</title>
   <style>${css}</style>

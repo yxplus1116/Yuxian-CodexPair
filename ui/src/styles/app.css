@@ -813,6 +813,30 @@ button[aria-pressed] { transition-property: box-shadow, border-color; }
 [data-list-enter] > [data-motion-key]:nth-child(4) { --stagger: 3; }
 [data-list-enter] > [data-motion-key]:nth-child(5) { --stagger: 4; }
 
+/* Tailwind v3 无法对完整的 CSS 颜色变量应用透明度修饰符。 */
+.stage-dialog [class~="bg-muted/25"] { background-color: color-mix(in srgb, var(--muted) 25%, transparent); }
+.stage-dialog [class~="bg-muted/35"] { background-color: color-mix(in srgb, var(--muted) 35%, transparent); }
+.stage-dialog [class~="bg-muted/20"] { background-color: color-mix(in srgb, var(--muted) 20%, transparent); }
+[data-theme="dark"] .stage-dialog [class~="dark:bg-muted/15"] { background-color: color-mix(in srgb, var(--muted) 15%, transparent); }
+.stage-dialog [class~="border-border/80"] { border-color: color-mix(in srgb, var(--border) 80%, transparent); }
+.stage-dialog [class~="border-border/60"] { border-color: color-mix(in srgb, var(--border) 60%, transparent); }
+.stage-dialog [class~="divide-border/50"] > * + * {
+  border-top-style: solid;
+  border-color: color-mix(in srgb, var(--border) 50%, transparent);
+}
+.stage-dialog section :not(pre) > code {
+  background: var(--soft);
+  color: var(--ink);
+  border-radius: 4px;
+  padding: 2px 4px;
+  font-size: 12px;
+}
+.stage-prose .markdown { padding: 16px 20px; }
+.stage-prose .markdown h2 { font-size: 16px; }
+.stage-prose .markdown h2:not(:first-child) { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--border); }
+.stage-prose .markdown :is(ol,ul) { margin-top: 8px; padding-inline-start: 20px; }
+.stage-prose .markdown li + li { margin-top: 6px; }
+
 /* 完工汇报弹窗打开期间持续播放散花与微光，减弱动态模式下隐藏。 */
 .report-confetti::before {
   content: "";
@@ -833,8 +857,8 @@ button[aria-pressed] { transition-property: box-shadow, border-color; }
 .report-confetti g + g { animation-delay: calc(var(--offset) - var(--period) / 2); }
 .report-stamp { animation: report-stamp 360ms cubic-bezier(0.22, 1, 0.36, 1); }
 @keyframes report-stamp {
-  from { opacity: 0; transform: scale(1.24) rotate(-14deg); }
-  to { opacity: 1; transform: scale(1) rotate(-8deg); }
+  from { opacity: 0; transform: translateX(var(--stamp-shift, -4px)) rotate(-16deg) scale(1.28); }
+  to { opacity: .95; transform: translateX(0) rotate(-10deg) scale(1); }
 }
 @keyframes report-drift {
   0% { opacity: 0; transform: translate(-3%, -38%) rotate(-9deg); }
