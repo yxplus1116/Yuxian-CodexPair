@@ -3075,7 +3075,7 @@ class WorktreeTests(GitSandbox):
         self.assertTrue(merged["merged"])
         self.assertEqual(self.file.read_text(), "legacy-winner\n")
 
-        removed = wt.remove_worktree(self.cwd, self.key, worktree_path=str(path), branch=legacy, delete_branch=True)
+        removed = wt.cleanup_merged_worktree(self.cwd, self.key, worktree_path=str(path), branch=legacy)
         self.assertTrue(removed["removed"])
         self.assertTrue(removed["branch_deleted"])
         self.assertFalse(path.exists())
@@ -3084,6 +3084,65 @@ class WorktreeTests(GitSandbox):
 
 class WorktreeRegistryTests(GitSandbox):
     """Worker metadata and explicit file views remain independent of the parent task"""
+
+    def test_worker_maintenance_only_updates_existing_lane(self):
+        task = dict(task_id="old", workers=[dict(worker_id="one", status="merged"),
+                                            dict(worker_id="two", status="completed")])
+        history = [dict(task_id=str(i)) for i in range(60)] + [task]
+        store.atomic_write_json(self.archive / "tasks.json", history)
+        update = dict(worker_id="one", worktree_removed=True)
+        with patch.object(store, "_workspace_lock", wraps=store._workspace_lock) as lock:
+            self.assertIsNone(store.update_worker_in_place(self.cwd, "unknown", update))
+            self.assertIsNone(store.update_worker_in_place(self.cwd, "old", dict(update, worker_id="other")))
+            self.assertEqual(store.load_tasks(self.key), history)
+            removed = store.update_worker_in_place(str(self.cwd), "old", update)
+            lock.assert_called_with(self.key)
+        task["workers"][0].update(update)
+        self.assertEqual(removed, task["workers"][0])
+        self.assertEqual(store.load_tasks(self.key), history)
+        self.assertTrue(store.summarize_task_card(task)["workers"][0]["worktree_removed"])
+        self.assertNotIn("worktree_removed", store.summarize_task_card(task)["workers"][1])
+
+    def test_removed_worker_archive_and_redispatch(self):
+        row = wt.create_worktree(self.cwd, self.key, "race", "one")
+        path = Path(row["worktree_path"])
+        (path / "a.txt").write_text("archived\n")
+        wt.diff_worktree(path, self.head, diff_file=self.diff)
+        args = dict(cwd=self.cwd, task_id="race")
+        old = dict(row, status="merged", run_id="old", worktree_removed=True)
+        store.upsert_task_event(**args, worker_update=old,
+                                event=dict(row, run_id="old", kind="codex_done", diff_file=str(self.diff)))
+        wt.remove_worktree(self.cwd, self.key, worktree_path=str(path), branch=row["branch"],
+                           delete_branch=True, force=True)
+        fresh = wt.create_worktree(self.cwd, self.key, "race", "one")
+        (path / "a.txt").write_text("reused\n")
+
+        def lookup():
+            return store.extract_file_diff(self.key, "a.txt", "race", "old")
+
+        with patch.object(wt, "_registered", side_effect=AssertionError("read a reused checkout")):
+            self.assertEqual(lookup()["source"], "archive")
+            self.assertIn("+archived", lookup()["raw_diff"])
+            self.diff.unlink()
+            with self.assertRaisesRegex(FileNotFoundError, "Worker diff unavailable"):
+                lookup()
+            legacy = store.load_tasks(self.key)
+            worker = legacy[0]["workers"][0]
+            worker.pop("worktree_removed")
+            worker["status"] = "removed"
+            store.save_tasks(self.key, legacy)
+            with self.assertRaisesRegex(FileNotFoundError, "Worker diff unavailable"):
+                lookup()
+
+        for status in ("running", "completed"):
+            store.upsert_task_event(**args, worker_update=dict(fresh, status=status, worktree_removed=True))
+            self.assertTrue(store.load_tasks(self.key)[0]["workers"][0]["worktree_removed"])
+            task = store.upsert_task_event(**args, worker_update=dict(fresh, run_id="new", status=status),
+                                           event=dict(fresh, run_id="new", kind="dispatch"))
+            self.assertIs(task["workers"][0]["worktree_removed"], False)
+        with self.assertRaisesRegex(FileNotFoundError, "Worker diff unavailable"):
+            lookup()
+        self.assertIn("+reused", store.extract_file_diff(self.key, "a.txt", "race", "new")["raw_diff"])
 
     def test_worker_label_validation(self):
         for error, values in (
@@ -3278,6 +3337,158 @@ class WorktreeRegistryTests(GitSandbox):
         path.symlink_to(self.cwd)
         with self.assertRaisesRegex(FileNotFoundError, "^Worker diff unavailable$"):
             lookup()
+
+
+class WorktreeCliTests(GitSandbox):
+    """Exercise merge and cleanup against an older task while another task is active"""
+
+    def setUp(self):
+        super().setUp()
+        row = wt.create_worktree(self.cwd, self.key, "race", "one")
+        self.path = Path(row["worktree_path"])
+        self.branch = row["branch"]
+        (self.path / "a.txt").write_text("candidate\n")
+        self.git("-C", self.path, "commit", "-qam", "candidate")
+        self.tip = self.git("-C", self.path, "rev-parse", "HEAD")
+        worker = dict(row, status="completed", dirty=True, commits_ahead=0)
+        store.save_tasks(self.key, [dict(task_id="race", phase="done", updated_at="2026-01-01T01:00:00Z",
+                                         finished_at="2026-01-01T00:59:00Z", workers=[worker])])
+        store.upsert_task_event(cwd=self.cwd, task_id="new")
+        self.history = store.load_tasks(self.key)
+        self.active = store.get_global_active()
+
+    def action(self, name, *flags, ok=True):
+        args = ["worktree", name, "--cwd", str(self.cwd), "--task-id", "race", "--json", *flags]
+        if name != "list":
+            args.extend(["--worker", "one"])
+        with redirect_stdout(StringIO()) as out, patch.object(store, "set_global_active") as activate:
+            code = codex_bridge.main(args)
+        activate.assert_not_called()
+        self.assertEqual(code, 0 if ok else 1, out.getvalue())
+        return json.loads(out.getvalue())
+
+    def assert_history(self, **changes):
+        self.history[1]["workers"][0].update(changes)
+        self.assertEqual(store.load_tasks(self.key), self.history)
+        self.assertEqual(store.get_global_active(), self.active)
+
+    def test_merge_cleanup(self):
+        result = self.action("merge", "--cleanup", "--expected-head", self.head)
+        self.assertTrue(result["merged"])
+        self.assertTrue(result["removed"])
+        self.assertTrue(result["branch_deleted"])
+        self.assertNotIn("cleanup_error", result)
+        self.assertEqual(self.git("rev-parse", "HEAD^2"), self.tip)
+        self.assertFalse(self.path.exists())
+        self.assertEqual(self.git("branch", "--list", self.branch), "")
+        self.assert_history(status="merged", dirty=False, commits_ahead=1, worktree_removed=True)
+        row, = self.action("list")
+        self.assertEqual((row["status"], row["exists"], row["worktree_removed"]), ("merged", False, True))
+        self.assertIn("error", self.action("cleanup", "--force", ok=False))
+
+    def test_partial_branch_deletion(self):
+        run = wt._run_git
+
+        def fail_delete(cwd, *args):
+            self.assertNotIn("--force", args)
+            self.assertNotIn("-D", args)
+            if args[:2] == ("worktree", "remove"):
+                self.assert_history(status="merged", dirty=False, commits_ahead=1)
+            if args[:2] == ("branch", "-d"):
+                self.assertFalse(self.path.exists())
+                raise RuntimeError("branch is locked")
+            return run(cwd, *args)
+
+        with patch.object(wt, "_run_git", side_effect=fail_delete):
+            result = self.action("merge", "--ff-only", "--cleanup", ok=False)
+        self.assertTrue(result["merged"])
+        self.assertTrue(result["removed"])
+        self.assertFalse(result["branch_deleted"])
+        self.assertIn("branch is locked", result["cleanup_error"])
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.tip)
+        self.assertEqual(self.git("rev-parse", self.branch), self.tip)
+        self.assert_history(status="merged", dirty=False, commits_ahead=1, worktree_removed=True)
+
+    def test_standalone_cleanup_preserves_merged_history(self):
+        result = self.action("merge")
+        self.assertTrue(self.path.exists())
+        self.assertNotIn("removed", result)
+        self.assert_history(status="merged", dirty=False, commits_ahead=1)
+        cleanup = self.action("cleanup", "--delete-branch")
+        self.assertEqual(cleanup["status"], "merged")
+        self.assertTrue(cleanup["branch_deleted"])
+        self.assert_history(worktree_removed=True)
+
+    def test_standalone_unmerged_cleanup(self):
+        result = self.action("cleanup")
+        self.assertTrue(result["removed"])
+        self.assertFalse(result["branch_deleted"])
+        self.assertEqual(result["status"], "removed")
+        self.assertEqual(self.git("rev-parse", self.branch), self.tip)
+        self.assert_history(status="removed", dirty=False, worktree_removed=True)
+
+    def test_standalone_unmerged_branch_deletion_fails_after_removal(self):
+        result = self.action("cleanup", "--delete-branch", ok=False)
+        self.assertTrue(result["removed"])
+        self.assertFalse(result["branch_deleted"])
+        self.assertIn("git branch", result["cleanup_error"])
+        self.assertFalse(self.path.exists())
+        self.assertEqual(self.git("rev-parse", self.branch), self.tip)
+        self.assert_history(status="removed", dirty=False, worktree_removed=True)
+
+    def test_automatic_cleanup_rechecks_idle_and_clean(self):
+        merge = wt.merge_worktree
+
+        def merge_then_change(*args, **kwargs):
+            result = merge(*args, **kwargs)
+            if state == "dirty":
+                (self.path / "pending").touch()
+            else:
+                store.write_live_status(self.key, dict(run_id="active", worker_id="one", running=True))
+            return result
+
+        for state in ("dirty", "running"):
+            with self.subTest(state=state), patch.object(wt, "merge_worktree", side_effect=merge_then_change), \
+                    patch.object(wt, "_run_git", wraps=wt._run_git) as git:
+                result = self.action("merge", "--cleanup", ok=False)
+                self.assertTrue(result["merged"])
+                self.assertFalse(result["removed"])
+                self.assertFalse(result["branch_deleted"])
+                self.assertIn(state, result["cleanup_error"])
+                self.assertFalse(any("--force" in c.args or "-D" in c.args or "remove" in c.args
+                                     for c in git.call_args_list))
+                self.assertTrue(self.path.exists())
+                self.assert_history(status="merged", dirty=False, commits_ahead=1)
+            (self.path / "pending").unlink(missing_ok=True)
+
+    def test_cleanup_does_not_overwrite_a_new_dispatch_before_its_heartbeat(self):
+        merge = wt.merge_worktree
+
+        def merge_then_dispatch(*args, **kwargs):
+            result = merge(*args, **kwargs)
+            self.history[1]["workers"][0].update(status="running", pid=os.getpid(), run_id="new-run")
+            store.save_tasks(self.key, self.history)
+            return result
+
+        with patch.object(wt, "merge_worktree", side_effect=merge_then_dispatch):
+            result = self.action("merge", "--cleanup", ok=False)
+        self.assertTrue(result["merged"])
+        self.assertFalse(result["removed"])
+        self.assertIn("running", result["cleanup_error"])
+        self.assertTrue(self.path.exists())
+        self.assert_history()
+
+    def test_cleanup_requires_registration_ancestry_and_exact_tip(self):
+        args = dict(branch=self.branch, worktree_path=str(self.path))
+        with self.assertRaisesRegex(RuntimeError, "ancestor"):
+            wt.cleanup_merged_worktree(self.cwd, self.key, **args)
+        self.action("merge")
+        with self.assertRaisesRegex(RuntimeError, "HEAD"):
+            wt.cleanup_merged_worktree(self.cwd, self.key, **args, expected_worker_head=self.head)
+        with patch.object(wt, "_registered", return_value={}), self.assertRaisesRegex(RuntimeError, "registered"):
+            wt.cleanup_merged_worktree(self.cwd, self.key, **args)
+        self.assertTrue(self.path.exists())
+        self.assertEqual(self.git("rev-parse", self.branch), self.tip)
 
 
 class WorktreeBridgeTests(GitSandbox):
@@ -3564,9 +3775,11 @@ if "-o" in args:
         self.assertFalse(path.exists())
         after_cleanup = store.load_tasks(self.key)[0]["workers"][0]
         self.assertEqual((after_cleanup["status"], after_cleanup["dirty"], after_cleanup["commits_ahead"]),
-                         ("removed", False, 1))
+                         ("merged", False, 1))
+        self.assertIs(after_cleanup["worktree_removed"], True)
         removed, = action("list")
         self.assertFalse(removed["exists"])
+        self.assertTrue(removed["worktree_removed"])
         for item in (row, diff, pre_merge, merged, after_merge, cleanup, after_cleanup, removed):
             self.assertEqual(item["worker_label"], "合并候选")
 

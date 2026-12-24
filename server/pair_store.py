@@ -818,6 +818,8 @@ def _update_worker(task: dict[str, Any], update: dict[str, Any], event: dict[str
     elif (update.get("status") == "running" and worker.get("status") == "running"
           and worker.get("run_id") != update.get("run_id") and is_pid_alive(worker.get("pid"))):
         raise RuntimeError("Worker is already running")
+    if update.get("worktree_path") and update.get("status") not in (None, "removed", "merged"):
+        update.setdefault("worktree_removed", False)
     worker.update(update)
     if worker.get("status") == "running":
         return
@@ -826,6 +828,30 @@ def _update_worker(task: dict[str, Any], update: dict[str, Any], event: dict[str
             or any(run.get("task_id") == task["task_id"] and run["run_id"] != run_id
                    for run in _read_live_runs_locked(directory / "live_runs"))):
         task.update(phase="codex_coding", active_actor="codex", finished_at=None)
+
+
+def update_worker_in_place(cwd: Path | str, task_id: str,
+                           worker_update: dict[str, Any]) -> dict[str, Any] | None:
+    """Maintain an existing worker without reopening, promoting or activating its task."""
+    wkey = workspace_key_for_cwd(cwd)[0]
+    with _workspace_lock(wkey):
+        tasks = load_tasks(wkey)
+        task = next((t for t in tasks if t.get("task_id") == task_id), None)
+        if task is None:
+            return None
+        worker = next((w for w in task.get("workers") or []
+                       if w.get("worker_id") == worker_update["worker_id"]), None)
+        if worker is None:
+            return None
+        # A new dispatch can reserve the checkout after the Git operation releases its lock.
+        if worker.get("status") == "running" and is_pid_alive(worker.get("pid")):
+            raise RuntimeError("Worker is running")
+        if worker.get("status") == "merged" and worker_update.get("status") == "removed":
+            worker_update = dict(worker_update, status="merged")
+        worker.update(worker_update)
+        # Maintenance must not apply the new-event retention limit to a legacy archive.
+        atomic_write_json(workspace_dir(wkey) / "tasks.json", tasks)
+        return worker
 
 
 def upsert_task_event(
@@ -1275,7 +1301,7 @@ def _task_card(task: dict[str, Any]) -> dict[str, Any]:
         "summary": task.get("summary") or "",
         "worker_count": len(task["workers"]),
         "workers": [{k: w[k] for k in ("worker_id", "worker_label", "run_id", "session_id", "status", "branch",
-                                       "worktree_branch", "worktree_path", "base_commit", "base_ref",
+                                       "worktree_branch", "worktree_path", "worktree_removed", "base_commit", "base_ref",
                                        "commits_ahead", "dirty") if k in w}
                     for w in task["workers"]],
         "event_count": len(events),
