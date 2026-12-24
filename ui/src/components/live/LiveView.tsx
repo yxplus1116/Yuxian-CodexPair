@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight, FileCode2, FileText, GitCommitHorizontal,
   ShieldCheck, Terminal,
@@ -107,6 +107,7 @@ function useEnrichedLiveTask(task: TaskRecord | null, history: DashboardState["h
 /** 排序和跳转属于当前任务，切换页签后仍沿用用户选择的顺序 */
 interface LiveTimelineProps {
   task: TaskRecord | null;
+  archived?: TaskRecord;
   live: LiveStatus;
   revision: number;
   jump?: TimelineJump;
@@ -118,14 +119,18 @@ interface LiveTimelineProps {
 }
 
 function LiveTimeline({
-  task, live, revision, jump, descending, truncatedHistory, failed, onOpenLog, onOpenFiles,
+  task, archived, live, revision, jump, descending, truncatedHistory, failed, onOpenLog, onOpenFiles,
 }: LiveTimelineProps): JSX.Element {
+  // 请求期间仍可能有实时事件到达，只在归档真正换入的那一帧静默补齐。
+  const previousArchive = useRef(archived);
+  const backfilling = !!archived && archived !== previousArchive.current;
+  useLayoutEffect(() => { previousArchive.current = archived; }, [archived]);
   return <>
     {truncatedHistory && <p className="archive-hint">{task?.events.length === 30
       ? "显示最近 30 条记录，完整时间轴可在历史回放中查看"
       : "记录尚未补齐，完整时间轴可在历史回放中查看"}</p>}
     {failed && <p className="archive-hint" role="alert">未能补齐时间轴记录或正文，请重新打开实时视图重试</p>}
-    <TimelineList task={task} live={live} revision={revision} hideHeader
+    <TimelineList task={task} live={live} revision={revision} hideHeader backfilling={backfilling}
       descending={descending} jump={jump} onOpenLog={onOpenLog} onOpenFiles={onOpenFiles} />
   </>;
 }
@@ -133,7 +138,7 @@ function LiveTimeline({
 type Panel = typeof panels[number]["id"];
 
 /** 轮询仅更新轻量快照，终端按轮次和归档路径隔离按需读取的日志 */
-function Inspector({ state, revision, enrichedTask, truncatedHistory, failed, jumpRequest, active, setActive }:
+function Inspector({ state, revision, archive, enrichedTask, truncatedHistory, failed, jumpRequest, active, setActive }:
   ReturnType<typeof useEnrichedLiveTask> & {
     state: DashboardState; revision: number; jumpRequest?: TimelineJump; active: Panel; setActive: (id: Panel) => void;
   }
@@ -189,7 +194,7 @@ function Inspector({ state, revision, enrichedTask, truncatedHistory, failed, ju
       </div>
       <TabsContent value="timeline" className="inspector-pane focus-visible:ring-inset">
         {hasTimeline ? (
-          <LiveTimeline task={enrichedTask} live={live} revision={revision} jump={jump} descending={descending}
+          <LiveTimeline task={enrichedTask} archived={archive?.full} live={live} revision={revision} jump={jump} descending={descending}
             truncatedHistory={truncatedHistory} failed={failed}
             onOpenLog={() => setActive("log")} onOpenFiles={() => setActive("files")} />
         ) : (

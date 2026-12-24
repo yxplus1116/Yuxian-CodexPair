@@ -12,6 +12,7 @@ import { Separator } from "@/components/ui/separator";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { taskFiles } from "@/domain/files/changes";
+import { useListMotion } from "@/hooks/useListMotion";
 import type { StageModals } from "@/hooks/useStageModals";
 import { cn } from "@/lib/utils";
 import { getTask } from "@/services/mcp";
@@ -222,6 +223,7 @@ function HistoryCard({ card, selected, onOpen }: { card: TaskCard; selected: boo
   const totalTokens = resolveTotalTokens(card.total_tokens, card.total_billable_tokens, card.model_usage);
   return (
     <Button
+      data-motion-key={taskId(card)}
       variant="outline"
       className={cn(
         "history-item flex h-auto w-full shrink-0 flex-col items-stretch justify-start gap-2 whitespace-normal rounded-[var(--radius-card)] bg-card p-3 text-left font-normal transition-[border-color,background-color,box-shadow] hover:text-foreground min-[640px]:max-[1119px]:px-4 min-[640px]:max-[1119px]:py-3.5",
@@ -390,6 +392,7 @@ export function HistoryView({ state, initial, revision, modals }: HistoryProps):
   const [wide, setWide] = useState(() => window.matchMedia("(min-width: 1120px)").matches);
   const listId = useId();
   const list = useRef<HTMLDivElement>(null);
+  useListMotion({ ref: list, mode: "insert", resetKey: JSON.stringify([state.active_workspace_key, query, status]) });
   const listScroll = useRef<{ top: number; windowY: number } | null>(initial ? { top: 0, windowY: 0 } : null);
 
   useEffect(() => {

@@ -1,9 +1,7 @@
-import { ClipboardCheck, GitBranch } from "lucide-react";
-import { CopyButton } from "@/components/shared/Feedback";
+import { GitBranch } from "lucide-react";
 import { StageDialog } from "@/components/shared/CompletionReportModal";
 import { DepthBadge } from "@/components/shared/TaskHeading";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import { useStageDocument, type TaskArchive } from "@/hooks/useStageModals";
 import { structuredStatusMeta } from "@/lib/format";
 import type { TaskRecord } from "@/schemas/dashboard";
@@ -29,13 +27,7 @@ export function PlanApprovalModal({ task, archive, canSendMessage, onClose }: {
 }): JSX.Element {
   const document = useStageDocument(task, "plan", archive);
   return <StageDialog title={task.title} document={document} label="方案" onClose={onClose}
-    badge={<Badge tone="amber" className="gap-1.5 py-1">
-      <ClipboardCheck className="size-4" aria-hidden="true" />待确认实施方案
-    </Badge>}
+    stamp="待批准"
     meta={<PlanMeta task={document.archived ?? task} />}
-    footer={<>
-      <PlanActions task={task} canSendMessage={canSendMessage} />
-      <CopyButton text={document.text} label="方案" className="mr-auto">复制方案</CopyButton>
-      <Button size="sm" variant="ghost" onClick={onClose}>稍后处理</Button>
-    </>} />;
+    footer={close => <PlanActions task={task} canSendMessage={canSendMessage} documentText={document.text} onClose={close} />} />;
 }

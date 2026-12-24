@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import {
   AlertCircle, CheckCircle2, CirclePause, FileText, Loader2, Timer, type LucideIcon,
 } from "lucide-react";
@@ -7,7 +7,6 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { useListMotion } from "@/hooks/useListMotion";
 import { cn, focusRing } from "@/lib/utils";
 import { AntigravityLogo, CodexLogo } from "@/components/shell/BrandLogos";
 import type { DashboardState, LiveStatus, Phase, TaskKey, TaskRecord, TimelineEvent } from "@/schemas/dashboard";
@@ -355,7 +354,6 @@ function WorkerGroup({ batch, onJumpToBatch, children }: {
     return { row, index, issue, priority: row.isRunning ? 0 : issue ? 1 : 2 };
   }).sort((a, b) => a.priority - b.priority || a.index - b.index);
   const visibleWorkers = sortedWorkers.slice(0, 4);
-  const listRef = useListMotion();
   const jump = () => onJumpToBatch?.(batch.id);
   const button = cn("flex w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 text-xs", focusRing,
     "focus-visible:ring-inset focus-visible:ring-offset-0");
@@ -371,13 +369,13 @@ function WorkerGroup({ batch, onJumpToBatch, children }: {
         {running ? `${batch.runningCount} 运行中` : `${total} 名工人`}
       </Badge>
     </div>
-    <div ref={listRef} className="flex min-w-0 flex-col gap-0.5 self-start">
+    <div className="flex min-w-0 flex-col gap-0.5 self-start">
       {visibleWorkers.map(({ row, index, issue }) => {
         const { worker, liveRun, isRunning } = row;
         const name = row.workerLabel ?? row.workerId;
         const status = isRunning ? liveRun?.last_action?.trim().split(/[\r\n]/, 1)[0] || "正在独立工作区执行任务…"
           : issue?.label ?? (worker.status === "removed" ? "已清理" : worker.status === "merged" ? "已合并" : "已完成");
-        return <button key={row.key} data-motion-key={row.key} type="button" title={`${name} · ${status}`}
+        return <button key={row.key} type="button" title={`${name} · ${status}`}
           className={cn(button, "h-8 justify-start text-left", isRunning
             ? "bg-[color-mix(in_srgb,var(--blue)_4.5%,var(--surface))]" : "enabled:hover:bg-accent/25")}
           onClick={jump} disabled={!onJumpToBatch}>
@@ -403,8 +401,7 @@ function WorkerGroup({ batch, onJumpToBatch, children }: {
             </span>}
         </button>;
       })}
-      {total > visibleWorkers.length && <button type="button" data-motion-tail=""
-        style={{ "--stagger": Math.min(visibleWorkers.length, 5) } as CSSProperties}
+      {total > visibleWorkers.length && <button type="button"
         className={cn(button, "min-h-6 justify-center text-primary enabled:hover:bg-accent/25")}
         onClick={jump} disabled={!onJumpToBatch}>+{total - visibleWorkers.length} 名 Codex 工人 · 查看全部</button>}
     </div>

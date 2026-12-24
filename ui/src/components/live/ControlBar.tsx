@@ -1,5 +1,6 @@
-import { createContext, useContext, useState, type ReactNode } from "react";
+import { createContext, useContext, useId, useRef, useState, type ReactNode } from "react";
 import { Check, CheckCircle2, CircleStop, ClipboardCheck, MessageSquareText, RefreshCw, Send } from "lucide-react";
+import { CopyButton } from "@/components/shared/Feedback";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -159,12 +160,27 @@ function useDecision(task: TaskRecord) {
   const session = useContext(DecisionContext);
   if (!session) throw new Error("缺少任务操作上下文");
   const identity = JSON.stringify([task.workspace_key, task.task_id, task.phase, controlEvent(task)]);
-  return { identity, submission: session.entries.get(identity), record: session.record };
+  const { entries, record } = session;
+  const submission = entries.get(identity);
+  const busy = submission?.status === "sending";
+
+  /** 消息确认后等待真实阶段更新，宿主拒绝时保留原文供重试。 */
+  async function send(action: ControlAction, body: string): Promise<void> {
+    if (busy || submission?.status === "sent") return;
+    record(identity, { status: "sending", body });
+    try {
+      await sendChatMessage(controlMessage(task, action, body.trim()));
+      record(identity, { status: "sent" });
+    } catch (cause) {
+      record(identity, { status: "failed", body, error: cause instanceof Error ? cause.message : "发送失败，请重试" });
+    }
+  }
+  return { identity, submission, record, busy, send };
 }
 
-function SentConfirmation({ className = "" }: { className?: string }): JSX.Element {
+function SentConfirmation({ className = "", approval }: { className?: string; approval?: boolean }): JSX.Element {
   return <div className={`row text-[var(--green)] ${className}`} role="status">
-    <CheckCircle2 aria-hidden="true" />消息已发送，等待任务更新
+    <CheckCircle2 aria-hidden="true" />{approval ? "已发送给 Antigravity，正在等待任务推进" : "消息已发送，等待任务更新"}
   </div>;
 }
 
@@ -172,69 +188,79 @@ function SentConfirmation({ className = "" }: { className?: string }): JSX.Eleme
 export function ControlBar({ task, onOpenPlan }: { task: TaskRecord; onOpenPlan: () => void }): JSX.Element | null {
   const decision = useDecision(task);
   if (task.phase === "awaiting_approval") return <div className="control-bar wrap justify-between">
-    {decision.submission?.status === "sent" ? <SentConfirmation /> : <Badge tone="amber">待确认实施方案</Badge>}
-    <Button onClick={onOpenPlan}><ClipboardCheck aria-hidden="true" />审阅并审批方案</Button>
+    {decision.submission?.status === "sent" ? <SentConfirmation approval /> :
+      <span data-tone="amber" className="text-[var(--accent-text)]">方案已经准备好，点开就能看全文并决定是否开工</span>}
+    <Button onClick={onOpenPlan}><ClipboardCheck aria-hidden="true" />查看方案并审批</Button>
   </div>;
   if (task.phase !== "clarifying" && task.phase !== "blocked") return null;
   return <Decision key={decision.identity} task={task} {...decision} />;
 }
 
-export function PlanActions({ task, canSendMessage }: { task: TaskRecord; canSendMessage: boolean }): JSX.Element {
-  const decision = useDecision(task);
-  if (!canSendMessage && decision.submission?.status !== "sent") {
-    return <p className="w-full text-xs text-muted-foreground">当前为只读模式，请复制方案后在项目对话中回复。</p>;
-  }
-  return <Decision key={decision.identity} task={task} {...decision} />;
-}
-
-/** 消息确认后等待真实阶段更新，宿主拒绝时保留原文供重试 */
-function Decision({ task, identity, submission, record }: { task: TaskRecord } & ReturnType<typeof useDecision>): JSX.Element {
-  const approval = task.phase === "awaiting_approval";
-  const [editing, setEditing] = useState(!approval || !!submission?.body);
-  const [reply, setReply] = useState(submission?.body ?? "");
-  const text = approval ? submission?.body ?? "" : reply;
-  const busy = submission?.status === "sending";
-  // 宿主回复只标记长文，发送条件仍由消息通道决定。
+export function PlanActions({ task, canSendMessage, documentText, onClose }: {
+  task: TaskRecord; canSendMessage: boolean; documentText: string; onClose: () => void;
+}): JSX.Element {
+  const { identity, submission, record, busy, send } = useDecision(task);
+  const note = useRef<HTMLTextAreaElement>(null);
+  const hintId = useId();
+  const [needsNote, setNeedsNote] = useState(false);
+  const sent = submission?.status === "sent";
+  const text = submission?.body ?? "";
   const tooLong = exceedsSteerLimit(text);
 
-  /** 批准和复核不夹带未提交的修改意见 */
-  async function send(action: ControlAction, body = ""): Promise<void> {
-    if (busy || submission?.status === "sent") return;
-    record(identity, { status: "sending", body: text });
-    try {
-      await sendChatMessage(controlMessage(task, action, body));
-      record(identity, { status: "sent" });
-    } catch (cause) {
-      record(identity, { status: "failed", body: text, error: cause instanceof Error ? cause.message : "发送失败，请重试" });
+  function revise(): void {
+    if (!text.trim()) {
+      setNeedsNote(true);
+      note.current?.focus();
+      return;
     }
+    void send("revise", text);
   }
 
-  if (submission?.status === "sent") return <SentConfirmation
-    className={approval ? "w-full rounded-md bg-[var(--soft)] p-2" : "control-bar"} />;
-  const prompt = approval ? "说明方案需要调整的地方" : task.phase === "blocked" ? "补充解除阻塞所需的指引" : "回复本轮澄清问题";
-  return <div className={approval ? "grid w-full gap-2" : "control-bar"} aria-busy={busy}>
-    {approval && <div className="wrap approval-actions max-[460px]:[&>button]:grow">
-      <Button className="max-[460px]:basis-full" disabled={busy || editing} onClick={() => void send("approve")}>
-        <Check />批准并开始实施
-      </Button>
-      <Button variant="outline" disabled={busy || editing} onClick={() => void send("consult")}>
-        <RefreshCw />让 Codex 再挑刺一轮
-      </Button>
-      <Button variant="outline" aria-expanded={editing} disabled={busy} onClick={() => setEditing(!editing)}>
-        <MessageSquareText />{editing ? "收起意见" : "带意见修改"}
-      </Button>
-    </div>}
-    {editing && <div className="wrap reply-box">
-      <Textarea className="min-h-12 resize-y leading-5" rows={2} aria-label={prompt} aria-invalid={tooLong} placeholder={prompt} value={text}
-        autoFocus={approval} disabled={busy} onChange={event => {
-          if (approval) record(identity, { status: "draft", body: event.target.value });
-          else setReply(event.target.value);
+  return <div className="grid w-full min-w-0 gap-2.5" aria-busy={busy}>
+    {sent ? <SentConfirmation approval className="rounded-md bg-[var(--soft)] p-2" /> : !canSendMessage ? (
+      <p className="text-xs text-muted-foreground">当前只能查看，你可以复制方案，到项目对话里回复。</p>
+    ) : <>
+      <Textarea ref={note} className="min-h-12 max-h-[20dvh] resize-y leading-5" rows={2} aria-label="审批说明（可选）"
+        placeholder="可选：顺便回复上面的确认项、指定分支或推理强度，或者写下需要修改的地方…"
+        value={text} disabled={busy} aria-invalid={tooLong || needsNote} aria-describedby={tooLong || needsNote ? hintId : undefined}
+        onChange={event => {
+          setNeedsNote(false);
+          record(identity, { status: "draft", body: event.target.value });
         }} />
-      <Button disabled={busy || !text.trim()}
-        onClick={() => void send(approval ? "revise" : "reply", text)}>
-        <Send />{approval ? "发送意见" : "发送回复"}
-      </Button>
-    </div>}
+      {(needsNote || tooLong) && <p id={hintId} className="inline-error" role="alert">
+        {needsNote ? "先在上面写一下想改的地方，再点「带意见修改」" : `说明超过 ${steerLimit} 字，建议精简后再发送。`}
+      </p>}
+      {busy && <p role="status" className="muted">正在发送…</p>}
+      {submission?.error && <p role="alert" className="inline-error">{submission.error}</p>}
+    </>}
+    <div className="wrap justify-between">
+      <div className="wrap">
+        <CopyButton text={documentText} label="方案">复制方案</CopyButton>
+        <Button size="sm" variant="ghost" onClick={onClose}>{sent ? "关闭" : "稍后处理"}</Button>
+      </div>
+      {canSendMessage && !sent && <div className="wrap approval-actions ml-auto max-[520px]:w-full max-[520px]:[&>button]:grow">
+        <Button variant="outline" disabled={busy} onClick={revise}><MessageSquareText />带意见修改</Button>
+        <Button variant="outline" disabled={busy} onClick={() => void send("consult", text)}>
+          <RefreshCw />让 Codex 再挑刺一轮
+        </Button>
+        <Button className="max-[520px]:basis-full" disabled={busy} onClick={() => void send("approve", text)}>
+          <Check />{text.trim() ? "批准并附带说明实施" : "批准并开始实施"}
+        </Button>
+      </div>}
+    </div>
+  </div>;
+}
+
+function Decision({ task, submission, busy, send }: { task: TaskRecord } & ReturnType<typeof useDecision>): JSX.Element {
+  const [reply, setReply] = useState(submission?.body ?? "");
+  if (submission?.status === "sent") return <SentConfirmation className="control-bar" />;
+  const prompt = task.phase === "blocked" ? "补充解除阻塞所需的指引" : "回复本轮澄清问题";
+  return <div className="control-bar" aria-busy={busy}>
+    <div className="wrap reply-box">
+      <Textarea className="min-h-12 resize-y leading-5" rows={2} aria-label={prompt} aria-invalid={exceedsSteerLimit(reply)}
+        placeholder={prompt} value={reply} disabled={busy} onChange={event => setReply(event.target.value)} />
+      <Button disabled={busy || !reply.trim()} onClick={() => void send("reply", reply)}><Send />发送回复</Button>
+    </div>
     {busy && <p role="status" className="muted">正在发送…</p>}
     {submission?.error && <p role="alert" className="inline-error">{submission.error}</p>}
   </div>;
