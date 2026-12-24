@@ -42,7 +42,7 @@ function EventMeta({ event }: { event: TimelineEvent }): JSX.Element {
         }>
           <Coins strokeWidth={1.75} />{fmtTokens(tokens)} tok
         </TooltipTrigger>
-        <TooltipContent className="whitespace-pre-line tabular-nums">{usageTitle(usage)}</TooltipContent>
+        <TooltipContent className="whitespace-pre-line tabular-nums">{usageTitle(usage, model || undefined)}</TooltipContent>
       </Tooltip>
     ) : <span><Coins strokeWidth={1.75} />{fmtTokens(tokens)} tok</span>)}
     {model && <span className="round-model" title={model}><Cpu strokeWidth={1.75} /><b>{model}</b></span>}
