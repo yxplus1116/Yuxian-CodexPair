@@ -10,7 +10,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Feedback } from "@/contexts/FeedbackContext";
-import { fileTotals, primarySource, projectFile, type ChangedFile } from "@/domain/files/changes";
+import { fileTotals, primarySource, projectFile, workerOpenBasePath, type ChangedFile } from "@/domain/files/changes";
 import { fileKind } from "@/domain/files/gitStatus";
 import { getFileDiff, openFile } from "@/services/mcp";
 import { useReview } from "@/contexts/ReviewDraftsContext";
@@ -200,7 +200,7 @@ function editorBase(task: TaskRecord, runId?: string): string {
   if (!runId) return task.cwd;
   const event = task.events.find(row => row.run_id === runId);
   const worker = task.workers?.find(row => row.run_id === runId || row.worker_id === event?.worker_id);
-  if (worker) return worker.status === "removed" ? "" : worker.worktree_path ?? "";
+  if (worker) return workerOpenBasePath(worker) ?? "";
   return event?.worker_id || event?.worktree_path ? "" : task.cwd;
 }
 
@@ -315,10 +315,12 @@ export function FileDiffWorkbench({
 }
 
 /** 历史任务的全量改动按需展开，避免加载尚未查看的补丁 */
-export function FileChangesSection(props: WorkbenchProps): JSX.Element | null {
+export function FileChangesSection({ open, onOpenChange, ...props }: WorkbenchProps & {
+  open?: boolean; onOpenChange?: (open: boolean) => void;
+}): JSX.Element | null {
   const { drafts } = useReview();
   if (!props.files.length && !drafts.some(draft => sameTask(draft, props.task))) return null;
-  return <Collapsible render={<section />} className="changes-section">
+  return <Collapsible render={<section />} className="changes-section" open={open} onOpenChange={onOpenChange}>
     <CollapsibleTrigger render={<Button variant="ghost" />}
       className="group/collapse w-full justify-start rounded-none focus-visible:ring-inset aria-expanded:border-b">
       <FileCode2 strokeWidth={1.75} />改动文件

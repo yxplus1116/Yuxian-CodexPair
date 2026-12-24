@@ -3,7 +3,7 @@ import { Button } from "@/components/ui/button";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { FeedbackProvider, Notice } from "@/components/shared/Feedback";
 import { Header } from "@/components/shell/Header";
-import { LiveView } from "@/components/live/LiveView";
+import { LiveView, liveViewState } from "@/components/live/LiveView";
 import { HistoryView } from "@/components/history/HistoryView";
 import { PlaybookPanel } from "@/components/playbook/PlaybookPanel";
 import { ControlSession } from "@/components/live/ControlBar";
@@ -11,6 +11,7 @@ import { Feedback } from "@/contexts/FeedbackContext";
 import { ReviewDrafts } from "@/contexts/ReviewDraftsContext";
 import { useDashboard } from "@/hooks/useDashboard";
 import { useReviewDrafts } from "@/hooks/useReviewDrafts";
+import { useStageModals } from "@/hooks/useStageModals";
 import type { TaskKey, View } from "@/schemas/dashboard";
 
 /** 草稿与导航共用面板生命周期，工作区业务数据仍由 MCP 快照提供 */
@@ -22,6 +23,8 @@ function DashboardShell(): JSX.Element {
   const dashboard = useDashboard(notify);
   const review = useReviewDrafts(dashboard.capabilities);
   const { state, error, workspace, workspaces, refresh } = dashboard;
+  const liveState = state && view === "live" ? liveViewState(state) : null;
+  const modals = useStageModals(view, liveState?.active_task);
   const project = workspaces.find(item => item.workspace_key === (workspace || state?.active_workspace_key));
   const anyRunning = Boolean(state?.live.running) || workspaces.some(item => item.running);
 
@@ -47,11 +50,11 @@ function DashboardShell(): JSX.Element {
           </div>}
           {!state && !error && <Notice loading="正在连接协作工作区" />}
           <ControlSession>
-            {state && view === "live" && <LiveView state={state} revision={dashboard.revision}
+            {liveState && <LiveView state={liveState} modals={modals} revision={dashboard.revision}
               canSendMessage={dashboard.capabilities.canSendMessage}
               onReplay={({ workspace_key, task_id }) => navigate("history", { workspace_key, task_id })} />}
           </ControlSession>
-          {state && view === "history" && <HistoryView key={workspace} state={state} revision={dashboard.revision}
+          {state && view === "history" && <HistoryView key={workspace} state={state} modals={modals} revision={dashboard.revision}
             initial={!workspace || replay?.workspace_key === workspace ? replay : undefined} />}
           {state && view === "playbook" && <PlaybookPanel key={project?.workspace_key} workspace={project}
             revision={dashboard.revision} onSummary={dashboard.updateSummary} />}
