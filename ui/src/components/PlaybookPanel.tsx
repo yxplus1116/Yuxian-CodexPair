@@ -17,12 +17,13 @@ import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
-import { deletePlaybookItem, getPlaybook, savePlaybookItem } from "../mcp";
+import { Feedback } from "@/contexts/FeedbackContext";
+import { deletePlaybookItem, getPlaybook, savePlaybookItem } from "@/services/mcp";
 import {
   playbookCategory, type PlaybookItem, type PlaybookResponse, type PlaybookSummary, type Workspace,
-} from "../types";
+} from "@/schemas/dashboard";
 import { fmtRelativeTime, fmtShortTime, type Tone } from "../utils/format";
-import { CopyButton, Feedback, Notice } from "./Feedback";
+import { CopyButton, Notice } from "./Feedback";
 
 /** 类别取自服务端枚举，新建和筛选共用同一套文案与语义色 */
 type Category = PlaybookItem["category"];

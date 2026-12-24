@@ -9,13 +9,14 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { getFileDiff, openFile } from "../mcp";
-import { useReview } from "../ReviewDrafts";
+import { Feedback } from "@/contexts/FeedbackContext";
+import { getFileDiff, openFile } from "@/services/mcp";
+import { useReview } from "@/contexts/ReviewDraftsContext";
 import { sameTask, type ReviewDraft } from "../utils/review";
-import type { FileDiff, TaskRecord } from "../types";
+import type { FileDiff, TaskRecord } from "@/schemas/dashboard";
 import { DiffView } from "./DiffView";
 import { DraftBar } from "./ReviewNotes";
-import { CopyButton, Feedback, Notice, copyText } from "./Feedback";
+import { CopyButton, Notice, copyText } from "./Feedback";
 import { Delta, FileListView, GitStatus, fileKind, fileTotals, primarySource, projectFile,
   type ChangedFile } from "./FileListView";
 

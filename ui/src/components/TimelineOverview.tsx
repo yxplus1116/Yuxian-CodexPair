@@ -3,7 +3,7 @@ import { LayoutList } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
 import { focusRing } from "@/lib/utils";
-import type { TimelineEvent } from "../types";
+import type { TimelineEvent } from "@/schemas/dashboard";
 import { fmtDuration, fmtShortTime, type Tone } from "../utils/format";
 import { isDeliveryCompleted, timelineActor } from "./timelineActors";
 import { buildTimelineEntries, type TimelineEntry } from "./timelineEntries";

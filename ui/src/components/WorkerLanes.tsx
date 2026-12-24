@@ -9,7 +9,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { Progress } from "@/components/ui/progress";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn, focusRing, reducedMotion } from "@/lib/utils";
-import type { TaskRecord, TimelineEvent } from "../types";
+import type { TaskRecord, TimelineEvent } from "@/schemas/dashboard";
 import {
   fmtDuration, fmtShortTime, fmtTokens, readableSummary, structuredStatusMeta, usageTitle, type Tone,
 } from "../utils/format";
@@ -23,7 +23,7 @@ import { timelineActor } from "./timelineActors";
 import type { WorkerBatchEntry, WorkerRowData, WorkerTurn } from "./timelineEntries";
 import { deriveEventTitle } from "./timelineTitles";
 
-export type { LiveRun } from "../types";
+export type { LiveRun } from "@/schemas/dashboard";
 export { collectActiveRuns } from "./timelineEntries";
 
 export interface WorkerAvatarProps {

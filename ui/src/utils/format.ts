@@ -1,4 +1,4 @@
-import type { CollabDepth, CollabMode, Phase, TaskRecord, TokenUsage } from "../types";
+import type { CollabDepth, CollabMode, Phase, TaskRecord, TokenUsage } from "@/schemas/dashboard";
 
 /** 对话操作同时携带可读项目名、唯一任务键和对应事件，避免同名任务混淆 */
 export function taskReference(task: TaskRecord, eventId?: string): string {

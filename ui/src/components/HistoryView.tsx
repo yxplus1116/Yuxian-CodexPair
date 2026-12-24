@@ -12,8 +12,8 @@ import { Separator } from "@/components/ui/separator";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
-import { getTask } from "../mcp";
-import type { DashboardState, ModelUsage, Phase, TaskCard, TaskKey, TaskRecord } from "../types";
+import { getTask } from "@/services/mcp";
+import type { DashboardState, ModelUsage, Phase, TaskCard, TaskKey, TaskRecord } from "@/schemas/dashboard";
 import {
   exactTokens, fmtDuration, fmtRelativeTime, fmtShortTime, fmtTokens, sumConsumedTokens,
 } from "../utils/format";

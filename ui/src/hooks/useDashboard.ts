@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { applyTheme, getState, host, readResult, textCapabilities } from "./mcp";
-import { dashboardSchema, type DashboardState, type HostCapabilities, type LiveStatus, type PlaybookSummary, type Workspace } from "./types";
-import type { Notify } from "./components/Feedback";
+import { applyTheme, getState, host, readResult, textCapabilities } from "@/services/mcp";
+import { dashboardSchema, type DashboardState, type HostCapabilities, type LiveStatus, type PlaybookSummary, type Workspace } from "@/schemas/dashboard";
+import type { Notify } from "@/contexts/FeedbackContext";
 
 /** 当前筛选和最近一次有效快照，手动刷新同时更新历史详情 */
 interface Dashboard {

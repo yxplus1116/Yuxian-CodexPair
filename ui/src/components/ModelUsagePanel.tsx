@@ -7,7 +7,7 @@ import { Separator } from "@/components/ui/separator";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn, focusRing } from "@/lib/utils";
 import { AntigravityLogo, CodexLogo } from "./BrandLogos";
-import type { ModelUsage } from "../types";
+import type { ModelUsage } from "@/schemas/dashboard";
 import { consumedTokens, exactTokens, fmtDuration, fmtTokens, sumConsumedTokens, usageTitle } from "../utils/format";
 
 /** 实时卡片显示轻量行内参数，历史详情保留独立标志与强度标签 */

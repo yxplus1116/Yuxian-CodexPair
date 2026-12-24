@@ -13,7 +13,7 @@ import { CodexLogo } from "./BrandLogos";
 import { taskFiles } from "./FileListView";
 import { isDeliveryCompleted, timelineActor } from "./timelineActors";
 import { buildTimelineEntries } from "./timelineEntries";
-import type { LiveStatus, TaskRecord, TimelineEvent } from "../types";
+import type { LiveStatus, TaskRecord, TimelineEvent } from "@/schemas/dashboard";
 import {
   consumedTokens, fmtDuration, fmtShortTime, fmtTokens, phases, structuredStatusMeta, usageTitle,
 } from "../utils/format";

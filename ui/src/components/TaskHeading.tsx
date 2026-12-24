@@ -4,7 +4,7 @@ import {
   Folder, GitBranch, Layers3, MessageCircleQuestion, MessagesSquare, Repeat, ScanSearch, Search, Zap, type LucideIcon,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
-import type { CollabDepth, Phase, TaskRecord } from "../types";
+import type { CollabDepth, Phase, TaskRecord } from "@/schemas/dashboard";
 import { collabDepthsMeta, collabModes, fmtDuration, phases } from "../utils/format";
 import { SessionButton } from "./Feedback";
 

@@ -2,8 +2,8 @@ import { memo, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowDownToLine, LoaderCircle, RefreshCw, Terminal } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { getArtifact } from "../mcp";
-import type { Artifact } from "../types";
+import { getArtifact } from "@/services/mcp";
+import type { Artifact } from "@/schemas/dashboard";
 import type { Tone } from "../utils/format";
 import { CopyButton } from "./Feedback";
 

@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { AlertCircle, Check, CheckCircle2, Copy, LoaderCircle, X, type LucideIcon } from "lucide-react";
 import { Button, type ButtonProps } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -7,11 +7,8 @@ import {
   ToastClose, ToastContent, ToastDescription, ToastPortal, ToastProvider, ToastRoot, ToastViewport,
   createToastManager, useToastManager,
 } from "@/components/ui/toast";
+import { Feedback, type Notify } from "@/contexts/FeedbackContext";
 import { cn } from "@/lib/utils";
-
-/** 统一反馈出口，异步操作完成后才提示成功 */
-export type Notify = (text: string, error?: boolean, manualCopy?: string) => void;
-export const Feedback = createContext<Notify>(() => {});
 
 /** 无剪贴板权限时保留完整内容，直到用户手动关闭 */
 export interface Message {

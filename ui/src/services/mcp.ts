@@ -4,7 +4,7 @@ import {
   artifactSchema, dashboardSchema, diffRequest, diffSchema, liveControlResultSchema, playbookResponseSchema, taskSchema,
   type HostCapabilities, type LiveControlResult, type PlaybookResponse, type SavePlaybookParams,
   type Artifact, type DashboardState, type DiffRequest, type FileDiff, type TaskKey, type TaskRecord,
-} from "./types";
+} from "@/schemas/dashboard";
 
 /** 打包入口已包含 Protocol 运行时，独立发行的声明缺少其继承的宿主请求签名 */
 const paneResult = z.object({ isError: z.boolean().optional() });

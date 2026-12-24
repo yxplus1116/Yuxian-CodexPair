@@ -1,7 +1,7 @@
 import { FolderKanban } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import type { Workspace } from "../types";
+import type { Workspace } from "@/schemas/dashboard";
 
 // 工作区键始终为字符串，数字哨兵不会与真实键冲突，也不会触发 Select 的空值占位。
 const ALL_WORKSPACES = -1;

@@ -1,6 +1,6 @@
 import { FileCode2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
-import type { FileStat, TaskRecord, TimelineEvent, Worker } from "../types";
+import type { FileStat, TaskRecord, TimelineEvent, Worker } from "@/schemas/dashboard";
 import { parseGitLine, type FileChange, type Tone } from "../utils/format";
 
 export interface FileSource extends Partial<Pick<FileStat, "added" | "deleted" | "is_binary">> {

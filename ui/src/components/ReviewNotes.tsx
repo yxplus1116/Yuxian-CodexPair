@@ -4,11 +4,12 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Textarea } from "@/components/ui/textarea";
-import { attachModelContext, clearModelContext, sendChatMessage } from "../mcp";
-import { useReview } from "../ReviewDrafts";
-import type { TaskRecord } from "../types";
+import { Feedback } from "@/contexts/FeedbackContext";
+import { attachModelContext, clearModelContext, sendChatMessage } from "@/services/mcp";
+import { useReview } from "@/contexts/ReviewDraftsContext";
+import type { TaskRecord } from "@/schemas/dashboard";
 import { formatDrafts, sameTask, type ReviewDraft } from "../utils/review";
-import { CopyButton, Feedback } from "./Feedback";
+import { CopyButton } from "./Feedback";
 
 /** 代码行和过期批注使用同一编辑器，取消修改时保留上次保存的内容 */
 export function ReviewNote({ draft }: { draft: ReviewDraft }): JSX.Element {

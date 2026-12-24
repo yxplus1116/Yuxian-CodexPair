@@ -6,9 +6,9 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { getTask } from "../mcp";
+import { getTask } from "@/services/mcp";
 import { AntigravityLogo, CodexLogo } from "./BrandLogos";
-import type { DashboardState, LiveStatus, TaskRecord, TimelineEvent } from "../types";
+import type { DashboardState, LiveStatus, TaskRecord, TimelineEvent } from "@/schemas/dashboard";
 import { CollaborationStage, type StageProps } from "./CollaborationStage";
 import { CopyButton } from "./Feedback";
 import { taskFiles } from "./FileListView";

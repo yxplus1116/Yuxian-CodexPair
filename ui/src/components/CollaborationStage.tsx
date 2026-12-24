@@ -9,7 +9,7 @@ import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/h
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn, focusRing } from "@/lib/utils";
 import { AntigravityLogo, CodexLogo } from "./BrandLogos";
-import type { DashboardState, LiveStatus, Phase, TaskKey, TaskRecord, TimelineEvent } from "../types";
+import type { DashboardState, LiveStatus, Phase, TaskKey, TaskRecord, TimelineEvent } from "@/schemas/dashboard";
 import { fmtDuration, phases, readableSummary, structuredStatusMeta, type Tone } from "../utils/format";
 import { CodexSpecs } from "./ModelUsagePanel";
 import { TaskHeading } from "./TaskHeading";

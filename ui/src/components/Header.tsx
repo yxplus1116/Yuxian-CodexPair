@@ -3,7 +3,7 @@ import { BookMarked, History, Radio, RefreshCw } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import type { PlaybookSummary, View, Workspace } from "../types";
+import type { PlaybookSummary, View, Workspace } from "@/schemas/dashboard";
 import { WorkspaceSelect } from "./WorkspaceSelect";
 import { BrandMark } from "./BrandMark";
 

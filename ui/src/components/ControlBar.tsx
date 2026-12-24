@@ -4,10 +4,10 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import { sendChatMessage, steerRun, stopRun } from "../mcp";
-import type { LiveStatus, TaskRecord, Worker } from "../types";
+import { Feedback } from "@/contexts/FeedbackContext";
+import { sendChatMessage, steerRun, stopRun } from "@/services/mcp";
+import type { LiveStatus, TaskRecord, Worker } from "@/schemas/dashboard";
 import { taskReference } from "../utils/format";
-import { Feedback } from "./Feedback";
 
 /** 只在用户明确操作后发起请求，避免将一次追问解释为批准 */
 const instructions = {

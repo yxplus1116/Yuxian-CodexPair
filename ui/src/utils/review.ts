@@ -1,4 +1,4 @@
-import type { FileDiff, TaskKey, TaskRecord } from "../types";
+import type { FileDiff, TaskKey, TaskRecord } from "@/schemas/dashboard";
 import { taskReference } from "./format";
 
 /** 任务视图没有轮次，空串与按轮次读取的快照严格隔离 */

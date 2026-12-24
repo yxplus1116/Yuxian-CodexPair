@@ -1,4 +1,4 @@
-import type { LiveRun, LiveStatus, TaskRecord, TimelineEvent, TokenUsage, Worker } from "../types";
+import type { LiveRun, LiveStatus, TaskRecord, TimelineEvent, TokenUsage, Worker } from "@/schemas/dashboard";
 import { consumedTokens } from "../utils/format";
 import { eventFiles, fileTotals, taskFiles, type ChangedFile } from "./FileListView";
 import {

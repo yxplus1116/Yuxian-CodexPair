@@ -1,5 +1,5 @@
 import { Activity, User, type LucideIcon } from "lucide-react";
-import type { TimelineEvent } from "../types";
+import type { TimelineEvent } from "@/schemas/dashboard";
 import type { Tone } from "../utils/format";
 import { AntigravityLogo, CodexLogo } from "./BrandLogos";
 

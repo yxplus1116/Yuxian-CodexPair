@@ -1,7 +1,7 @@
 import { memo, useLayoutEffect, useMemo, useRef } from "react";
 import { AlertCircle, Binary, Plus } from "lucide-react";
-import type { DiffLine, FileDiff } from "../types";
-import { useReview } from "../ReviewDrafts";
+import type { DiffLine, FileDiff } from "@/schemas/dashboard";
+import { useReview } from "@/contexts/ReviewDraftsContext";
 import { checkDrafts, lineKey, patchAnchors, sameFile, type ReviewDraft, type ReviewFile } from "../utils/review";
 import { ReviewNote } from "./ReviewNotes";
 
