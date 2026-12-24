@@ -12,8 +12,8 @@
 
 > **你提需求** → **Antigravity（Gemini / Claude）调研规划** ⇄ **Codex CLI（OpenAI）架构挑刺** → **Antigravity 冻结契约并分派多名 Codex 工人（隔离 Worktree 并行施工）** → **工人回传 Diff 与报告** → **Antigravity 独立验收、打回返工与合并** → **Antigravity 统一向你汇报交付**
 
-- **Antigravity · Gemini / Claude 顶级模型（总控 Tech Lead · 总汇报人）**：全面对接你的需求，发挥长上下文调研、顶层架构规划与严谨审查优势，负责代码调研、方案规划与共享契约冻结，统一拆活并管理/分派多名本机 Codex 工人；工人回传后逐路独立审查 Diff 与测试门禁、调度返工并安全合并分支，全部通过后单独向你汇总最终结果与验收证据。
-- **本机 Codex CLI · OpenAI 顶级模型（架构挑刺 + 多路隔离编码工人）**：受 Antigravity 统一派单调度，发挥 OpenAI 顶级编程模型在底层推演与硬核编码上的强项——规划阶段独立做只读架构挑刺与风险评审，实施阶段在各自隔离的 Git Worktree 房间内并行编码、自测与反向代码审查，完工后回传交差。
+- **Antigravity（总控 Tech Lead · 总汇报人）**：全面对接你的需求，发挥长上下文调研、顶层架构规划与严谨审查优势，负责代码调研、方案规划与共享契约冻结，统一拆活并管理/分派多名本机 Codex 工人；工人回传后逐路独立审查 Diff 与测试门禁、调度返工并安全合并分支，全部通过后单独向你汇总最终结果与验收证据。
+- **本机 Codex CLI（架构挑刺 + 多路隔离编码工人）**：受 Antigravity 统一派单调度，发挥底层推演与硬核编码优势——规划阶段独立做只读架构挑刺与风险评审，实施阶段在各自隔离的 Git Worktree 房间内并行编码、自测与反向代码审查，完工后回传交差。
 - **YuXian & Codex 实时看板（原生侧边面板）**：点击 Antigravity 右侧栏 **+** 菜单或左侧导航栏即可展开，全流程透明可视——无需手动切多个终端，即可随时查看工人组进度、审查跨源 Diff、发送中途纠偏与回放历史记录。
 
 ![Antigravity 左侧工作台与右侧 YuXian & Codex 侧边面板实时联动](assets/screenshots/00-antigravity-sidepane-showcase.png)
@@ -123,8 +123,8 @@ Track B 进入 **待确认方案** 后，在 **实时协作** 中选择 **批准
 
 > **Your Request** → **Antigravity (Gemini / Claude) Research & Planning** ⇄ **Codex CLI (OpenAI) Critique** → **Antigravity Freezes Contracts & Dispatches Codex Workers (Isolated Worktrees)** → **Workers Hand Back Diffs & Reports** → **Antigravity Independently Verifies, Directs Rework & Merges** → **Antigravity Reports Final Delivery to You**
 
-- **Antigravity · Gemini / Claude Frontier Models (Tech Lead & Single Reporter):** Owns your request end to end—leverages long-context investigation, architectural planning and rigorous review to map callers, freeze shared contracts and dispatch local Codex workers; independently verifies every returned diff and test gate, orchestrates rework and merges branches before giving you one clean final delivery report.
-- **Local Codex CLI · OpenAI Frontier Models (Architecture Critic & Parallel Coding Workers):** Managed and dispatched by Antigravity—leverages OpenAI's frontier coding models to challenge designs in read-only consultation, implement approved scopes concurrently in isolated Git worktrees, run self-checks and reverse code reviews, then hand back structured results to Antigravity.
+- **Antigravity (Tech Lead & Single Reporter):** Owns your request end to end—leverages long-context investigation, architectural planning and rigorous review to map callers, freeze shared contracts and dispatch local Codex workers; independently verifies every returned diff and test gate, orchestrates rework and merges branches before giving you one clean final delivery report.
+- **Local Codex CLI (Architecture Critic & Parallel Coding Workers):** Managed and dispatched by Antigravity—leverages deep technical reasoning and high-velocity coding to challenge designs in read-only consultation, implement approved scopes concurrently in isolated Git worktrees, run self-checks and reverse code reviews, then hand back structured results to Antigravity.
 - **YuXian & Codex Dashboard (Native Side Pane):** Open from Antigravity's right **+** menu or left sidebar for full transparency—watch every worker's live status, review multi-source diffs, steer active turns and replay complete task histories alongside your chat.
 
 ![Antigravity chat workbench paired with the YuXian & Codex side-pane plugin](assets/screenshots/00-antigravity-sidepane-showcase.png)
