@@ -6,7 +6,18 @@
 
 ## 简体中文
 
-在项目对话中输入 `/codex-pair` 即可启动 **Antigravity + 本机 Codex CLI** 双智能体工程协作：由 **Antigravity** 负责代码调研、架构规划、契约冻结与独立验收，由本机 **Codex CLI** 负责架构挑刺、多路编码实现与反向代码审查。点击 Antigravity 右侧栏 **+** 菜单或左侧导航栏，即可像原生侧边面板一样展开 **YuXian & Codex** 实时看板，边对话编排边追踪多工人并发进度与全流程历史回放。
+**YuXian & Codex · Pair** 是一款专为 **Antigravity** 打造的**自研双智能体工程协作插件**，将 Antigravity 与本机 **Codex CLI** 编排为分工明确、互相制衡的闭环研发团队，并在 Antigravity 侧边栏原生集成实时协作看板。
+
+在项目对话中输入 `/codex-pair`，即可驱动如下双智能体闭环协作流程：
+
+> **Antigravity 调研规划** → **Codex CLI 架构挑刺** → **契约冻结 & 多路并发编码** → **回传 Antigravity 独立验收** → **反向审查 / 干净合入**
+
+1. **调研与规划（Antigravity）**：深入代码库完成调用链调研、模块边界拆解与实施方案设计；
+2. **架构挑刺（Codex CLI）**：由本机 Codex CLI 对方案进行只读独立评审与风险挑刺，暴露盲区并收敛方案后交由你确认；
+3. **契约冻结与多路编码（Antigravity + Codex CLI）**：复杂需求先冻结共享接口契约并合入基线，随后派出多名 Codex 工人进入各自隔离的 Git Worktree 房间并行实现、自测并执行反向代码审查；
+4. **回传与独立验收（Antigravity）**：各路完成后携改动 Diff、测试输出与结构化汇报回传给 Antigravity，由其对照边界用例与自动化门禁逐项独立复验；若发现问题则定点返工或反向质检复核，全部通过后再安全合入主分支。
+
+点击 Antigravity 右侧栏 **+** 菜单或左侧导航栏，即可像原生侧边面板一样展开 **YuXian & Codex** 实时看板，边对话编排边追踪多工人并发进度、中途纠偏与全流程历史回放。
 
 ![Antigravity 左侧工作台与右侧 YuXian & Codex 侧边面板实时联动](assets/screenshots/00-antigravity-sidepane-showcase.png)
 
@@ -109,7 +120,18 @@ Track B 进入 **待确认方案** 后，在 **实时协作** 中选择 **批准
 
 ## English
 
-Start with `/codex-pair` in a project chat to pair **Antigravity** with your local **Codex CLI**: **Antigravity** investigates the codebase, plans milestones, freezes shared contracts and independently verifies every deliverable, while **Codex CLI** challenges architectures, implements across isolated parallel worktrees and performs reverse code reviews. Open **YuXian & Codex** directly in Antigravity's right side pane (**+** menu or left sidebar) to orchestrate and monitor multi-worker runs alongside your conversation.
+**YuXian & Codex · Pair** is a **purpose-built, independently developed multi-agent engineering plugin for Antigravity**. It orchestrates **Antigravity** and your local **Codex CLI** into a tightly structured, check-and-balance delivery loop with a native real-time dashboard right inside Antigravity's side pane.
+
+Send `/codex-pair` in any project chat to drive the closed-loop workflow:
+
+> **Antigravity Research & Planning** → **Codex CLI Architecture Critique** → **Contract Freeze & Parallel Worktree Coding** → **Handoff to Antigravity Independent Verification** → **Reverse Review & Clean Merge**
+
+1. **Investigate & Plan (Antigravity):** Traces callers, maps module boundaries and drafts the milestone architecture.
+2. **Challenge the Design (Codex CLI):** Runs an independent read-only critique to surface edge cases and risks before converging the plan for your approval.
+3. **Freeze Contracts & Code in Parallel (Antigravity + Codex CLI):** Freezes shared interfaces at a pinned commit when needed, then dispatches multiple Codex workers into isolated Git worktrees to implement, test and reverse-review diffs concurrently.
+4. **Handoff & Independently Verify (Antigravity):** Every worker hands back its diff, test evidence and structured report to Antigravity for independent verification against private boundary checks and full test gates—iterating with reverse QA if needed before merging cleanly into main.
+
+Open **YuXian & Codex** from Antigravity's right side-pane **+** menu or left sidebar to monitor live parallel workers, steer active turns and replay full task histories alongside your chat.
 
 ![Antigravity chat workbench paired with the YuXian & Codex side-pane plugin](assets/screenshots/00-antigravity-sidepane-showcase.png)
 
