@@ -434,25 +434,26 @@ Use completed only for a verified candidate. Leave winner selection and integrat
 ## Template 11 — Antigravity Executive Close Report (`open_codex_pair` `phase: "done"`)
 
 After [independent acceptance](../SKILL.md#6-verify-independently-and-close), Antigravity calls `open_codex_pair` with the same `cwd` and `task_id`, `phase: "done"`, `active_actor: "idle"`, `event_kind: "completed"` and repository-relative `changed_files`.
-Use the following Markdown as `event_detail` in the side pane. Keep all six headings. Write as if you were handing the work to a teammate. Start with what changed for the user, give the evidence in plain language and say what you couldn't verify.
+Use this Markdown for the side pane's `event_detail`. Keep the headings in order. Only the third heading is optional.
+
+1. `## 这次完成了什么` Use Markdown bullets only, never a paragraph. Give one short bullet per core user-visible outcome or fix. Skip implementation details. End with one bullet for the branch, commit SHA (or uncommitted status) and whether `main` changed.
+2. `## 验证与注意事项` Use concise bullets for exact key commands and results (tests, build, CSP). Include real gaps such as unverified visuals, review findings and fixes, remaining risks or user actions. Omit “no issues” filler. Mention cleanup only if unfinished or action is needed.
+3. `## 关键改动` Optional. Include only when 2–4 short grouped pointers clarify a multi-module change. Skip simple changes. The modal already lists workers and offers 查看改动文件. Never list changes file by file.
+4. `## 追溯与回滚` Give only the commit range to revert (or how to undo just these uncommitted edits) and relevant Codex `session_id` values in 1–2 lines.
 
 ```markdown
 ## 这次完成了什么
-<用一两句话说清解决了什么问题，用户现在能做什么>。改动在 `<分支>`，<提交 SHA 或尚未提交>。`main` <是否有变化>。
+- <用户能感知的核心成果或修复，每项一句>
+- `<分支>`，<提交 SHA 或尚未提交>，`main` <是否有变化>。
 
-## 改了哪些地方
-- <按模块或工人分组，列出关键文件的相对路径，说清改了什么、为什么改>
+## 验证与注意事项
+- `<关键验证命令>` <测试、构建或 CSP 检查结果>
+- <仅在有实际内容时列出验证缺口、审查修复、剩余风险或用户操作>
 
-## 审查时发现了什么
-<说清交叉审查发现的问题、影响、修复办法和复查结果。没有发现问题也直说>。
+## 关键改动
+- <仅在跨模块改动需要说明时保留本节，按模块归纳 2–4 条要点>
 
-## 怎么验证的
-- `<独立验收时实际执行的完整命令>` <逐条写出结果，测试列出通过、失败和跳过的数量>
-- <写明构建和 CSP 检查的结果，以及实际看过哪些界面和状态。没做的检查要说明原因>。
-
-## 还要注意什么
-<还有什么风险，可能影响谁>。<工作树、分支和临时文件清理了哪些，保留了哪些，为什么>。<需要用户确认或执行的下一步，或写“无需额外操作”>。
-
-## 如何查记录和回滚
-<按工人或角色列出 Codex `session_id`>。回滚范围是 `<变更前 SHA>..<交付 SHA>`。<如果还没提交，改为说明如何只撤销本次改动>。
+## 追溯与回滚
+回滚：<变更前 SHA>..<交付 SHA>（未提交时改写为仅撤销本次改动的方法）
+`session_id`：<相关 Codex 会话 ID>
 ```

@@ -368,12 +368,10 @@ coding session. If essential evidence is unavailable, explain the gap and escala
   `phase: "done"`, `active_actor: "idle"`, `event_kind: "completed"` and repository-relative `changed_files` for
   actual edits. Omitting `event_kind` makes `mcp_server.py` default the report to `"plan"`. Keep clickable
   `file://` links in the user reply. The side pane's **Completion Celebration Report Modal** shows your Markdown
-  `event_detail`. Lead with what the user can do now. Use short sentences, name any gaps and keep the six
-  headings from [Template 11](references/prompt-templates.md#template-11--antigravity-executive-close-report-open_codex_pair-phase-done) in order.
+  `event_detail`. Follow [Template 11](references/prompt-templates.md#template-11--antigravity-executive-close-report-open_codex_pair-phase-done)
+  in order. Only the third heading is optional.
 
-  1. `## 这次完成了什么` Give the outcome, branch, commit SHA (or uncommitted status) and whether `main` changed.
-  2. `## 改了哪些地方` Group key files by module or worker and explain why each change matters.
-  3. `## 审查时发现了什么` Describe what review caught, how you fixed it and what the recheck showed. Say if nothing came up.
-  4. `## 怎么验证的` List the exact commands and results, test counts, build, CSP and visual checks. Explain any skips.
-  5. `## 还要注意什么` Cover remaining risks, worktree, branch and temporary file cleanup, and any next step for the user.
-  6. `## 如何查记录和回滚` Give the relevant Codex `session_id` values and the commit range to revert or how to undo uncommitted edits.
+  1. `## 这次完成了什么` Use Markdown bullets only, never a paragraph. Give one short bullet per core user-visible outcome or fix. Skip implementation details. End with one bullet for the branch, commit SHA (or uncommitted status) and whether `main` changed.
+  2. `## 验证与注意事项` Use concise bullets for exact key commands and results (tests, build, CSP). Include real gaps such as unverified visuals, review findings and fixes, remaining risks or user actions. Omit “no issues” filler. Mention cleanup only if unfinished or action is needed.
+  3. `## 关键改动` Optional. Include only when 2–4 short grouped pointers clarify a multi-module change. Skip simple changes. The modal already lists workers and offers 查看改动文件. Never list changes file by file.
+  4. `## 追溯与回滚` Give only the commit range to revert (or how to undo just these uncommitted edits) and relevant Codex `session_id` values in 1–2 lines.

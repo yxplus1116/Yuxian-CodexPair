@@ -151,7 +151,14 @@ button[aria-pressed] { transition-property: box-shadow, border-color; }
   text-align: right;
   border-right: 1px solid var(--border);
 }
-.log-line code { padding-inline: 12px var(--pad); white-space: pre-wrap; min-width: 0; tab-size: 4; }
+.log-line code {
+  flex: 1;
+  min-width: 0;
+  padding-inline: 12px var(--pad);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 4;
+}
 .log-line:not([data-tone="neutral"]) { color: var(--accent-text); }
 .log-line:is([data-tone="red"],[data-tone="amber"]) { background: var(--tint); }
 .log-line[data-tone="result"] { background: var(--soft); color: var(--ink); font-weight: 600; margin-block: 4px; }
@@ -273,9 +280,16 @@ button[aria-pressed] { transition-property: box-shadow, border-color; }
   background: var(--canvas); position: sticky; top: 0;
 }
 .artifact-tools button { min-height: 28px; }
-.artifact:has(.result-json) { display: flex; flex-direction: column; height: 100%; }
-.result-json { flex: 1; overflow: auto; padding: var(--pad); font-size: 13px; line-height: 1.65; tab-size: 2; }
-.result-json:focus-visible { outline-offset: -2px; }
+.artifact:has(.result-json) {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.result-json { overflow-x: hidden; }
+.result-json .log-line code { tab-size: 2; }
 .artifact .terminal { display: flex; flex-direction: column; height: 100%; }
 .artifact:has(.terminal) { height: 100%; }
 .artifact .log-body { flex: 1; min-height: 0; max-height: none; }
@@ -799,33 +813,40 @@ button[aria-pressed] { transition-property: box-shadow, border-color; }
 [data-list-enter] > [data-motion-key]:nth-child(4) { --stagger: 3; }
 [data-list-enter] > [data-motion-key]:nth-child(5) { --stagger: 4; }
 
-/* 仅实时交付时挂载，收尾后不留静态彩带。 */
-.report-confetti {
-  background: linear-gradient(110deg, transparent 35%, color-mix(in srgb, var(--green) 12%, transparent), transparent 65%)
-    180% 0 / 240% 100% no-repeat;
-  animation: report-shimmer 2200ms ease-out both;
+/* 完工汇报弹窗打开期间持续播放散花与微光，减弱动态模式下隐藏。 */
+.report-confetti::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(110deg, transparent 25%, var(--green), transparent 75%);
+  animation: report-shimmer 8s ease-in-out infinite;
 }
-.report-confetti svg { position: absolute; top: 0; width: min(40%, 180px); }
-.report-confetti .left { left: 0; }
-.report-confetti .right { right: 0; transform: scaleX(-1); }
-.report-confetti g { transform-origin: top left; animation: report-burst 1900ms cubic-bezier(.2,.8,.2,1) both; }
-.report-confetti g + g { animation-delay: 160ms; }
-.report-confetti .right g { animation-duration: 2s; }
+.report-confetti svg { position: absolute; top: 0; width: 25%; height: 100%; overflow: visible; }
+.report-confetti .left { left: 0; --period: 3.4s; --offset: -0.6s; }
+.report-confetti .center-left { left: 25%; --period: 4.8s; --offset: -3.6s; transform: scaleX(-1); }
+.report-confetti .center-right { left: 50%; --period: 4.1s; --offset: -1.7s; }
+.report-confetti .right { left: 75%; --period: 5.5s; --offset: -4.8s; transform: scaleX(-1); }
+.report-confetti g {
+  transform-origin: center;
+  animation: report-drift var(--period) linear var(--offset) infinite;
+}
+.report-confetti g + g { animation-delay: calc(var(--offset) - var(--period) / 2); }
 .report-stamp { animation: report-stamp 360ms cubic-bezier(0.22, 1, 0.36, 1); }
 @keyframes report-stamp {
   from { opacity: 0; transform: scale(1.24) rotate(-14deg); }
   to { opacity: 1; transform: scale(1) rotate(-8deg); }
 }
-@keyframes report-burst {
-  0% { opacity: 0; transform: scale(.12) rotate(-12deg); }
-  22% { opacity: .95; }
-  65% { opacity: .65; }
-  100% { opacity: 0; transform: translateY(22px) scale(1.1) rotate(4deg); }
+@keyframes report-drift {
+  0% { opacity: 0; transform: translate(-3%, -38%) rotate(-9deg); }
+  22% { opacity: .48; transform: translate(2%, -12%) rotate(2deg); }
+  50% { transform: translate(-2%, 18%) rotate(-4deg); }
+  72% { opacity: .36; transform: translate(3%, 45%) rotate(6deg); }
+  100% { opacity: 0; transform: translate(0, 82%) rotate(12deg); }
 }
 @keyframes report-shimmer {
-  from { background-position: 100% 0; opacity: 1; }
-  70% { background-position: 0 0; opacity: 1; }
-  to { background-position: 0 0; opacity: 0; }
+  from { opacity: 0; transform: translateX(-100%); }
+  50% { opacity: .08; }
+  to { opacity: 0; transform: translateX(100%); }
 }
 @media (prefers-reduced-motion: reduce) {
   [data-slot="dialog-backdrop"] { backdrop-filter: none; }
