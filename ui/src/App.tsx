@@ -1,12 +1,12 @@
 import { useContext, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { FeedbackProvider, Notice } from "@/components/Feedback";
-import { Header } from "./components/Header";
-import { LiveView } from "./components/LiveView";
-import { HistoryView } from "./components/HistoryView";
-import { PlaybookPanel } from "./components/PlaybookPanel";
-import { ControlSession } from "./components/ControlBar";
+import { FeedbackProvider, Notice } from "@/components/shared/Feedback";
+import { Header } from "@/components/shell/Header";
+import { LiveView } from "@/components/live/LiveView";
+import { HistoryView } from "@/components/history/HistoryView";
+import { PlaybookPanel } from "@/components/playbook/PlaybookPanel";
+import { ControlSession } from "@/components/live/ControlBar";
 import { Feedback } from "@/contexts/FeedbackContext";
 import { ReviewDrafts } from "@/contexts/ReviewDraftsContext";
 import { useDashboard } from "@/hooks/useDashboard";

@@ -1,7 +1,7 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { MarkdownView } from "./MarkdownView";
+import { MarkdownView } from "@/components/shared/MarkdownView";
 
 /** 按实际排版决定是否折叠，完整 Markdown 始终保留在同一阅读位置 */
 export function EventDetail({ text }: { text: string }): JSX.Element {

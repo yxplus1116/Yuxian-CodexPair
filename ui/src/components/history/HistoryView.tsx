@@ -18,11 +18,11 @@ import type { DashboardState, ModelUsage, Phase, TaskCard, TaskKey, TaskRecord }
 import {
   exactTokens, fmtDuration, fmtRelativeTime, fmtShortTime, fmtTokens, sumConsumedTokens,
 } from "@/lib/format";
-import { CodexSpecs, ModelUsagePanel } from "./ModelUsagePanel";
-import { Notice } from "./Feedback";
-import { FileChangesSection } from "./FileDiffWorkbench";
-import { DepthBadge, PhaseBadge, TaskHeading } from "./TaskHeading";
-import { TimelineList } from "./TimelineList";
+import { CodexSpecs, ModelUsagePanel } from "@/components/shared/ModelUsagePanel";
+import { Notice } from "@/components/shared/Feedback";
+import { FileChangesSection } from "@/components/files/FileDiffWorkbench";
+import { DepthBadge, PhaseBadge, TaskHeading } from "@/components/shared/TaskHeading";
+import { TimelineList } from "@/components/timeline/TimelineList";
 
 /** 相同任务号可出现在不同项目中，选择和请求均按复合键区分 */
 function taskId({ workspace_key, task_id }: TaskKey): string {

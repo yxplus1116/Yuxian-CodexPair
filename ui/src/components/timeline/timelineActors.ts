@@ -1,7 +1,7 @@
 import { Activity, User, type LucideIcon } from "lucide-react";
 import type { TimelineEvent } from "@/schemas/dashboard";
 import type { Tone } from "@/lib/format";
-import { AntigravityLogo, CodexLogo } from "./BrandLogos";
+import { AntigravityLogo, CodexLogo } from "@/components/shell/BrandLogos";
 
 /** 时间轴和总览共用参与者身份，总览使用短名称为步骤标题留出空间 */
 export interface ActorIdentity {

@@ -23,7 +23,7 @@ import {
   playbookCategory, type PlaybookItem, type PlaybookResponse, type PlaybookSummary, type Workspace,
 } from "@/schemas/dashboard";
 import { fmtRelativeTime, fmtShortTime, type Tone } from "@/lib/format";
-import { CopyButton, Notice } from "./Feedback";
+import { CopyButton, Notice } from "@/components/shared/Feedback";
 
 /** 类别取自服务端枚举，新建和筛选共用同一套文案与语义色 */
 type Category = PlaybookItem["category"];

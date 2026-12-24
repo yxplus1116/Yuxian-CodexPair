@@ -18,7 +18,7 @@ import { sameTask, type ReviewDraft } from "@/domain/review";
 import type { FileDiff, TaskRecord } from "@/schemas/dashboard";
 import { DiffView } from "./DiffView";
 import { DraftBar } from "./ReviewNotes";
-import { CopyButton, Notice, copyText } from "./Feedback";
+import { CopyButton, Notice, copyText } from "@/components/shared/Feedback";
 import { Delta, FileListView, GitStatus } from "./FileListView";
 
 const sources = { archive: "归档快照", working_tree: "工作区实时", commit: "提交", untracked: "新增文件" };

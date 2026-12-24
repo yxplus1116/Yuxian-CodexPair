@@ -8,16 +8,16 @@ import { Card } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { taskFiles } from "@/domain/files/changes";
 import { getTask } from "@/services/mcp";
-import { AntigravityLogo, CodexLogo } from "./BrandLogos";
+import { AntigravityLogo, CodexLogo } from "@/components/shell/BrandLogos";
 import type { DashboardState, LiveStatus, TaskRecord, TimelineEvent } from "@/schemas/dashboard";
 import { CollaborationStage, type StageProps } from "./CollaborationStage";
-import { CopyButton } from "./Feedback";
-import { FileDiffWorkbench } from "./FileDiffWorkbench";
-import { MarkdownView } from "./MarkdownView";
-import { TerminalLogView } from "./TerminalLogView";
+import { CopyButton } from "@/components/shared/Feedback";
+import { FileDiffWorkbench } from "@/components/files/FileDiffWorkbench";
+import { MarkdownView } from "@/components/shared/MarkdownView";
+import { TerminalLogView } from "@/components/shared/TerminalLogView";
 import { buildTimelineEntries, collectActiveRuns } from "@/domain/timeline/entries";
-import { TimelineList, TimelineSort, type TimelineJump } from "./TimelineList";
-import { TimelineOverviewTrigger } from "./TimelineOverview";
+import { TimelineList, TimelineSort, type TimelineJump } from "@/components/timeline/TimelineList";
+import { TimelineOverviewTrigger } from "@/components/timeline/TimelineOverview";
 
 const examples = [
   "/codex-pair 帮我排查并修复当前项目里的一个 Bug",

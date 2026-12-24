@@ -10,17 +10,17 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { taskFiles } from "@/domain/files/changes";
 import { cn, focusRing, reducedMotion } from "@/lib/utils";
 import { EventActions } from "./ArtifactModal";
-import { CodexLogo } from "./BrandLogos";
+import { CodexLogo } from "@/components/shell/BrandLogos";
 import { isDeliveryCompleted, timelineActor } from "./timelineActors";
 import { buildTimelineEntries } from "@/domain/timeline/entries";
-import type { LiveStatus, TaskRecord, TimelineEvent } from "@/schemas/dashboard";
+import type { LiveRun, LiveStatus, TaskRecord, TimelineEvent } from "@/schemas/dashboard";
 import {
   consumedTokens, fmtDuration, fmtShortTime, fmtTokens, phases, shortBranchName, structuredStatusMeta, usageTitle,
 } from "@/lib/format";
 import { TimelineOverviewTrigger } from "./TimelineOverview";
 import { EventDetail } from "./EventDetail";
-import { SessionButton } from "./Feedback";
-import { LiveElapsed, WorkerAvatar, WorkerBatchNode, type LiveRun } from "./WorkerLanes";
+import { SessionButton } from "@/components/shared/Feedback";
+import { LiveElapsed, WorkerAvatar, WorkerBatchNode } from "./WorkerLanes";
 
 /** 轮次元数据保持单行高度，只有确实提供计量或退出码时才显示相应字段 */
 function EventMeta({ event }: { event: TimelineEvent }): JSX.Element {

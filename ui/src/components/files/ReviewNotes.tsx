@@ -9,7 +9,7 @@ import { attachModelContext, clearModelContext, sendChatMessage } from "@/servic
 import { useReview } from "@/contexts/ReviewDraftsContext";
 import type { TaskRecord } from "@/schemas/dashboard";
 import { formatDrafts, sameTask, type ReviewDraft } from "@/domain/review";
-import { CopyButton } from "./Feedback";
+import { CopyButton } from "@/components/shared/Feedback";
 
 /** 代码行和过期批注使用同一编辑器，取消修改时保留上次保存的内容 */
 export function ReviewNote({ draft }: { draft: ReviewDraft }): JSX.Element {

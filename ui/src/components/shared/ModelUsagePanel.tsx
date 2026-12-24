@@ -6,7 +6,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Separator } from "@/components/ui/separator";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn, focusRing } from "@/lib/utils";
-import { AntigravityLogo, CodexLogo } from "./BrandLogos";
+import { AntigravityLogo, CodexLogo } from "@/components/shell/BrandLogos";
 import type { ModelUsage } from "@/schemas/dashboard";
 import { consumedTokens, exactTokens, fmtDuration, fmtTokens, sumConsumedTokens, usageTitle } from "@/lib/format";
 

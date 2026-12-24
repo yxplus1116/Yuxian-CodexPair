@@ -14,17 +14,14 @@ import {
   fmtDuration, fmtShortTime, fmtTokens, readableSummary, shortBranchName, structuredStatusMeta, usageTitle, type Tone,
 } from "@/lib/format";
 import { EventActions } from "./ArtifactModal";
-import { AntigravityLogo, CodexLogo } from "./BrandLogos";
+import { AntigravityLogo, CodexLogo } from "@/components/shell/BrandLogos";
 import { EventDetail } from "./EventDetail";
-import { SessionButton } from "./Feedback";
-import { FileDiffWorkbench } from "./FileDiffWorkbench";
-import { Delta } from "./FileListView";
+import { SessionButton } from "@/components/shared/Feedback";
+import { FileDiffWorkbench } from "@/components/files/FileDiffWorkbench";
+import { Delta } from "@/components/files/FileListView";
 import { timelineActor } from "./timelineActors";
 import type { WorkerBatchEntry, WorkerRowData, WorkerTurn } from "@/domain/timeline/entries";
 import { deriveEventTitle } from "@/domain/timeline/titles";
-
-export type { LiveRun } from "@/schemas/dashboard";
-export { collectActiveRuns } from "@/domain/timeline/entries";
 
 export interface WorkerAvatarProps {
   seed: string;

@@ -9,11 +9,11 @@ import { eventFiles, fileTotals, type ChangedFile } from "@/domain/files/changes
 import { getArtifact } from "@/services/mcp";
 import type { Artifact, TaskRecord, TimelineEvent } from "@/schemas/dashboard";
 import { fmtDuration, fmtShortTime } from "@/lib/format";
-import { CopyButton, Notice } from "./Feedback";
-import { FileDiffWorkbench } from "./FileDiffWorkbench";
-import { Delta } from "./FileListView";
-import { MarkdownView } from "./MarkdownView";
-import { TerminalLogView } from "./TerminalLogView";
+import { CopyButton, Notice } from "@/components/shared/Feedback";
+import { FileDiffWorkbench } from "@/components/files/FileDiffWorkbench";
+import { Delta } from "@/components/files/FileListView";
+import { MarkdownView } from "@/components/shared/MarkdownView";
+import { TerminalLogView } from "@/components/shared/TerminalLogView";
 import { buildDispatchKindMap, deriveEventTitle } from "@/domain/timeline/titles";
 
 /** 同一组定义驱动时间轴按钮和弹窗标签，缺失的材料不提供入口 */
