@@ -768,3 +768,19 @@ button[aria-pressed] { transition-property: box-shadow, border-color; }
   }
 }
 }
+
+/* 工人列表入场动效 */
+@keyframes worker-enter {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+[data-list-enter] > [data-motion-key],
+[data-list-enter] > [data-motion-tail] {
+  animation: worker-enter 220ms cubic-bezier(.2,.8,.2,1) calc(var(--stagger, 5) * 40ms) both;
+}
+[data-list-enter] > [data-motion-key]:nth-child(1) { --stagger: 0; }
+[data-list-enter] > [data-motion-key]:nth-child(2) { --stagger: 1; }
+[data-list-enter] > [data-motion-key]:nth-child(3) { --stagger: 2; }
+[data-list-enter] > [data-motion-key]:nth-child(4) { --stagger: 3; }
+[data-list-enter] > [data-motion-key]:nth-child(5),
+[data-list-enter] > [data-motion-tail] { --stagger: 4; }

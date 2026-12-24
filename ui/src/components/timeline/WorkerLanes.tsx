@@ -8,6 +8,7 @@ import { Card, CardHeader } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Progress } from "@/components/ui/progress";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useListMotion } from "@/hooks/useListMotion";
 import { cn, focusRing, reducedMotion } from "@/lib/utils";
 import type { TaskRecord, TimelineEvent } from "@/schemas/dashboard";
 import {
@@ -287,7 +288,7 @@ function WorkerRow({ row, index, task, revision }: WorkerContext & { row: Worker
   const sessionId = liveRun?.session_id || latestTurn?.done?.session_id || latestTurn?.dispatch?.session_id || worker.session_id;
   const canInspect = Boolean(row.inspectRunId && (row.files.length > 0 || worker.diff_stat.trim()));
 
-  return <Collapsible className="min-w-0 border-0">
+  return <Collapsible data-motion-key={row.key} className="min-w-0 border-0">
     <WorkerTrigger row={row} index={index} />
     <CollapsibleContent className="border-t border-[var(--rule)] bg-[color-mix(in_srgb,var(--canvas)_45%,var(--surface))] px-3.5 py-3">
       <div className="mb-3 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground empty:hidden">
@@ -395,6 +396,7 @@ function BatchProgress({ batch }: { batch: WorkerBatchEntry }): JSX.Element {
 }
 
 export function WorkerBatchNode({ batch, task, revision }: WorkerBatchNodeProps): JSX.Element {
+  const listRef = useListMotion();
   return <Card role="region" aria-label={batch.title} className={cn(
     "overflow-hidden bg-card shadow-[var(--shadow)]",
     batch.isRunning ? "border-[color:color-mix(in_srgb,var(--blue)_42%,var(--border))]" : "border-border",
@@ -416,7 +418,7 @@ export function WorkerBatchNode({ batch, task, revision }: WorkerBatchNodeProps)
       </div>
       <BatchProgress batch={batch} />
     </CardHeader>
-    <div className="divide-y divide-[var(--rule)] border-t border-[var(--rule)]">
+    <div ref={listRef} className="divide-y divide-[var(--rule)] border-t border-[var(--rule)]">
       {batch.workers.map((row, index) => <WorkerRow key={row.key} row={row} index={index} task={task} revision={revision} />)}
     </div>
   </Card>;
