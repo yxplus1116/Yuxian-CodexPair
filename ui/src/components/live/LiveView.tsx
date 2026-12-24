@@ -7,10 +7,12 @@ import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { taskFiles } from "@/domain/files/changes";
-import { getTask } from "@/services/mcp";
+import { isClipped, useTaskArchive, type StageModals } from "@/hooks/useStageModals";
 import { AntigravityLogo, CodexLogo } from "@/components/shell/BrandLogos";
-import type { DashboardState, LiveStatus, TaskRecord, TimelineEvent } from "@/schemas/dashboard";
+import type { DashboardState, LiveStatus, TaskRecord } from "@/schemas/dashboard";
 import { CollaborationStage, type StageProps } from "./CollaborationStage";
+import { PlanApprovalModal } from "./PlanApprovalModal";
+import { CompletionReportModal } from "@/components/shared/CompletionReportModal";
 import { CopyButton } from "@/components/shared/Feedback";
 import { FileDiffWorkbench } from "@/components/files/FileDiffWorkbench";
 import { MarkdownView } from "@/components/shared/MarkdownView";
@@ -59,10 +61,6 @@ const panels = [
   { id: "log", prefix: "", name: "实时日志", icon: Terminal },
 ] as const;
 
-function isClipped(event: TimelineEvent): boolean {
-  return event.detail.endsWith("\n... (点击查看完整内容)");
-}
-
 /** 保留归档顺序，重叠部分以实时快照为准，末尾追加归档尚未收录的新事件。 */
 function mergeLiveTask(task: TaskRecord, full: TaskRecord): TaskRecord {
   const pending = new Map(task.events.map(event => [event.event_id, event]));
@@ -95,31 +93,15 @@ function useEnrichedLiveTask(task: TaskRecord | null, history: DashboardState["h
   const clippedIds = events.filter(isClipped).map(event => event.event_id);
   const needsFetch = Boolean(workspaceKey && taskId)
     && (eventCount > events.length || events.length >= 30 || clippedIds.length > 0);
-  const clippedKey = JSON.stringify(clippedIds);
   const firstId = events[0]?.event_id;
   const lastId = events[events.length - 1]?.event_id;
-  const [cached, setCached] = useState<TaskRecord>();
-  const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    setFailed(false);
-    if (!needsFetch) {
-      setCached(undefined);
-      return;
-    }
-    let active = true;
-    void getTask({ workspace_key: workspaceKey, task_id: taskId }).then(full => {
-      if (!active) return;
-      if (full.workspace_key === workspaceKey && full.task_id === taskId) setCached(full);
-      else setFailed(true);
-    }).catch(() => { if (active) setFailed(true); });
-    return () => { active = false; };
-  }, [workspaceKey, taskId, needsFetch, task?.updated_at, eventCount, firstId, lastId, clippedKey]);
-
-  const archive = needsFetch && cached?.workspace_key === workspaceKey && cached.task_id === taskId ? cached : undefined;
-  const enrichedTask = useMemo(() => task && archive ? mergeLiveTask(task, archive) : task, [task, archive]);
+  const archive = useTaskArchive(task, needsFetch
+    ? JSON.stringify([task?.updated_at, eventCount, firstId, lastId, clippedIds]) : undefined);
+  const full = archive?.full;
+  const enrichedTask = useMemo(() => task && full ? mergeLiveTask(task, full) : task, [task, full]);
   const truncatedHistory = eventCount > (enrichedTask?.events.length ?? 0)
-    || (!card && events.length === 30 && !archive);
-  return { enrichedTask, truncatedHistory, failed };
+    || (!card && events.length === 30 && !full);
+  return { archive, enrichedTask, truncatedHistory, failed: Boolean(archive?.failed) };
 }
 
 /** 排序和跳转属于当前任务，切换页签后仍沿用用户选择的顺序 */
@@ -148,11 +130,14 @@ function LiveTimeline({
   </>;
 }
 
+type Panel = typeof panels[number]["id"];
+
 /** 轮询仅更新轻量快照，终端按轮次和归档路径隔离按需读取的日志 */
-function Inspector({ state, revision, enrichedTask, truncatedHistory, failed, jumpRequest }:
-  ReturnType<typeof useEnrichedLiveTask> & { state: DashboardState; revision: number; jumpRequest?: TimelineJump }
+function Inspector({ state, revision, enrichedTask, truncatedHistory, failed, jumpRequest, active, setActive }:
+  ReturnType<typeof useEnrichedLiveTask> & {
+    state: DashboardState; revision: number; jumpRequest?: TimelineJump; active: Panel; setActive: (id: Panel) => void;
+  }
 ): JSX.Element {
-  const [active, setActive] = useState<typeof panels[number]["id"]>("timeline");
   const [descending, setDescending] = useState(true);
   const [jump, setJump] = useState<TimelineJump>();
   const { active_task: task, live, live_prompt_preview: prompt } = state;
@@ -235,28 +220,43 @@ function Inspector({ state, revision, enrichedTask, truncatedHistory, failed, ju
   );
 }
 
-/** 新任务切换时重置查看器，轮询同一任务时保持页签和抽屉 */
-export function LiveView(props: StageProps & { revision: number }): JSX.Element {
-  const { active_task: task, live, active_workspace_key: workspace } = props.state;
-  if (!task && !live.running && !live.active_runs?.some(run => run.running)) return <Onboarding />;
-  // 任务被归档轮换移除时，服务端可能回退到同一工作区的其他记录
-  let state = props.state;
+/** 归档轮换时服务端可能回退到其他任务，弹窗与舞台必须看到同一个快照。 */
+export function liveViewState(state: DashboardState): DashboardState {
+  const { active_task: task, live } = state;
   if (live.task_id && task && task.task_id !== live.task_id) {
-    state = live.running ? { ...state, active_task: null }
+    return live.running ? { ...state, active_task: null }
       : { ...state, live: { last_action: "", active_runs: live.active_runs } };
   }
-  return <LiveTask key={JSON.stringify([workspace, state.active_task?.task_id ?? live.task_id])}
-    {...props} state={state} />;
+  return state;
 }
 
-function LiveTask({ state, revision, ...stage }: StageProps & { revision: number }): JSX.Element {
-  const archive = useEnrichedLiveTask(state.active_task, state.history);
+type LiveProps = Omit<StageProps, "onOpenStage"> & { revision: number; modals: StageModals };
+
+/** 新任务切换时重置查看器，轮询同一任务时保持页签和抽屉 */
+export function LiveView(props: LiveProps): JSX.Element {
+  const { state } = props;
+  const { active_task: task, live, active_workspace_key: workspace } = state;
+  if (!task && !live.running && !live.active_runs?.some(run => run.running)) return <Onboarding />;
+  return <LiveTask key={JSON.stringify([workspace, state.active_task?.task_id ?? live.task_id])}
+    {...props} />;
+}
+
+function LiveTask({ state, revision, modals, ...stage }: LiveProps): JSX.Element {
+  const task = state.active_task;
+  const modal = modals.forTask(task);
+  const details = useEnrichedLiveTask(task, state.history);
+  const [active, setActive] = useState<Panel>("timeline");
   const [jumpRequest, setJumpRequest] = useState<TimelineJump>();
   function onJumpToBatch(id: string): void {
     setJumpRequest(previous => ({ id, nonce: (previous?.nonce ?? 0) + 1 }));
   }
   return <>
-    <CollaborationStage {...stage} state={state} enrichedTask={archive.enrichedTask} onJumpToBatch={onJumpToBatch} />
-    <Inspector state={state} revision={revision} {...archive} jumpRequest={jumpRequest} />
+    <CollaborationStage {...stage} state={state} enrichedTask={details.enrichedTask}
+      onOpenStage={modals.open} onJumpToBatch={onJumpToBatch} />
+    <Inspector state={state} revision={revision} {...details} jumpRequest={jumpRequest} active={active} setActive={setActive} />
+    {task && modal?.kind === "plan" && <PlanApprovalModal key={modal.key} task={task} archive={details.archive}
+      canSendMessage={stage.canSendMessage} onClose={modals.close} />}
+    {task && modal?.kind === "completed" && <CompletionReportModal key={modal.key} task={task} archive={details.archive}
+      celebrate={modal.celebrate} onClose={modals.close} onOpenFiles={() => setActive("files")} />}
   </>;
 }

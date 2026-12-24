@@ -771,16 +771,48 @@ button[aria-pressed] { transition-property: box-shadow, border-color; }
 
 /* 工人列表入场动效 */
 @keyframes worker-enter {
-  from { opacity: 0; transform: translateY(6px); }
+  from { opacity: 0; transform: translateY(10px) scale(0.985); }
   to { opacity: 1; transform: none; }
 }
 [data-list-enter] > [data-motion-key],
 [data-list-enter] > [data-motion-tail] {
-  animation: worker-enter 220ms cubic-bezier(.2,.8,.2,1) calc(var(--stagger, 5) * 40ms) both;
+  animation: worker-enter 280ms cubic-bezier(.2,.8,.2,1) calc(var(--stagger, 5) * 60ms) both;
 }
 [data-list-enter] > [data-motion-key]:nth-child(1) { --stagger: 0; }
 [data-list-enter] > [data-motion-key]:nth-child(2) { --stagger: 1; }
 [data-list-enter] > [data-motion-key]:nth-child(3) { --stagger: 2; }
 [data-list-enter] > [data-motion-key]:nth-child(4) { --stagger: 3; }
-[data-list-enter] > [data-motion-key]:nth-child(5),
-[data-list-enter] > [data-motion-tail] { --stagger: 4; }
+[data-list-enter] > [data-motion-key]:nth-child(5) { --stagger: 4; }
+
+/* 仅实时交付时挂载，收尾后不留静态彩带。 */
+.report-confetti {
+  background: linear-gradient(110deg, transparent 35%, color-mix(in srgb, var(--green) 12%, transparent), transparent 65%)
+    180% 0 / 240% 100% no-repeat;
+  animation: report-shimmer 2200ms ease-out both;
+}
+.report-confetti svg { position: absolute; top: 0; width: min(40%, 180px); }
+.report-confetti .left { left: 0; }
+.report-confetti .right { right: 0; transform: scaleX(-1); }
+.report-confetti g { transform-origin: top left; animation: report-burst 1900ms cubic-bezier(.2,.8,.2,1) both; }
+.report-confetti g + g { animation-delay: 160ms; }
+.report-confetti .right g { animation-duration: 2s; }
+.report-emblem { animation: report-pop 480ms cubic-bezier(.2,.8,.2,1.3) both; }
+@keyframes report-pop {
+  from { opacity: 0; transform: scale(.55) rotate(-22deg); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes report-burst {
+  0% { opacity: 0; transform: scale(.12) rotate(-12deg); }
+  22% { opacity: .95; }
+  65% { opacity: .65; }
+  100% { opacity: 0; transform: translateY(22px) scale(1.1) rotate(4deg); }
+}
+@keyframes report-shimmer {
+  from { background-position: 100% 0; opacity: 1; }
+  70% { background-position: 0 0; opacity: 1; }
+  to { background-position: 0 0; opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .report-confetti { display: none; }
+  .report-emblem { animation: none; }
+}

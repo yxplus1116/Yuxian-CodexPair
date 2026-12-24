@@ -89,7 +89,10 @@ function LiveRunNode({ run, title, task, fileCount, onOpenFiles }: {
               <span className="truncate">{modelLabel}</span>
             </Badge>
           )}
-          <Badge tone="blue">运行中</Badge>
+          <Badge tone="blue" className="gap-1">
+            <Loader2 className="size-3 shrink-0 animate-spin motion-reduce:animate-none" strokeWidth={2} aria-hidden="true" />
+            运行中
+          </Badge>
           {phaseMeta && <Badge tone={phaseMeta.tone}>{phaseMeta.label}</Badge>}
         </div>
         <div className="ml-auto flex shrink-0 flex-wrap items-center gap-2 text-xs tabular-nums">

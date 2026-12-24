@@ -1,6 +1,6 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
 import {
-  AlertCircle, CheckCircle2, CirclePause, Loader2, Timer, type LucideIcon,
+  AlertCircle, CheckCircle2, CirclePause, FileText, Loader2, Timer, type LucideIcon,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -327,6 +327,7 @@ export interface StageProps {
   enrichedTask?: TaskRecord | null;
   onJumpToBatch?: (batchId: string) => void;
   canSendMessage: boolean;
+  onOpenStage: (task: TaskRecord) => void;
   onReplay: (task: TaskKey) => void;
 }
 
@@ -378,7 +379,7 @@ function WorkerGroup({ batch, onJumpToBatch, children }: {
           : issue?.label ?? (worker.status === "removed" ? "已清理" : worker.status === "merged" ? "已合并" : "已完成");
         return <button key={row.key} data-motion-key={row.key} type="button" title={`${name} · ${status}`}
           className={cn(button, "h-8 justify-start text-left", isRunning
-            ? "bg-[color-mix(in_srgb,var(--blue)_5.5%,var(--surface))]" : "enabled:hover:bg-accent/50")}
+            ? "bg-[color-mix(in_srgb,var(--blue)_4.5%,var(--surface))]" : "enabled:hover:bg-accent/25")}
           onClick={jump} disabled={!onJumpToBatch}>
           <WorkerAvatar seed={row.workerId} index={index} status={isRunning ? "running" : issue ? "issue" : "done"} size="sm" />
           <span className={cn("shrink-0 truncate font-semibold text-foreground", isRunning ? "max-w-[42%]" : "max-w-[56%]")}>
@@ -402,8 +403,10 @@ function WorkerGroup({ batch, onJumpToBatch, children }: {
             </span>}
         </button>;
       })}
-      {total > 4 && <button type="button" data-motion-tail="" className={cn(button, "min-h-6 justify-center text-primary enabled:hover:bg-accent/50")}
-        onClick={jump} disabled={!onJumpToBatch}>+{total - 4} 名 Codex 工人 · 查看全部</button>}
+      {total > visibleWorkers.length && <button type="button" data-motion-tail=""
+        style={{ "--stagger": Math.min(visibleWorkers.length, 5) } as CSSProperties}
+        className={cn(button, "min-h-6 justify-center text-primary enabled:hover:bg-accent/25")}
+        onClick={jump} disabled={!onJumpToBatch}>+{total - visibleWorkers.length} 名 Codex 工人 · 查看全部</button>}
     </div>
   </div>;
 }
@@ -455,7 +458,7 @@ function codexActivity(phase: Phase, live: LiveStatus, last?: TimelineEvent): st
 }
 
 /** 任务头部、交接状态与当前活动共用实时快照 */
-export function CollaborationStage({ state, onReplay, canSendMessage, enrichedTask, onJumpToBatch }: StageProps): JSX.Element {
+export function CollaborationStage({ state, onReplay, canSendMessage, enrichedTask, onJumpToBatch, onOpenStage }: StageProps): JSX.Element {
   const { active_task: task, live: latest, active_workspace_key: workspace } = state;
   const entries = useMemo(() => buildTimelineEntries(enrichedTask ?? task, latest), [enrichedTask, task, latest]);
   const batch = entries.slice().reverse().find((entry): entry is WorkerBatchEntry =>
@@ -484,6 +487,9 @@ export function CollaborationStage({ state, onReplay, canSendMessage, enrichedTa
     <Card className="stage shrink-0" role="region" aria-label="协作任务">
       <TaskHeading compact task={task} phase={phase}
         workspace={state.workspaces.find(item => item.workspace_key === workspace)?.name}>
+        {task?.phase === "done" && <Button size="sm" variant="outline" className="ml-auto" onClick={() => onOpenStage(task)}>
+          <FileText aria-hidden="true" />查看总汇报
+        </Button>}
         {(runs.length > 1 || (!latest.running && runs.length > 0)) &&
           <Badge tone="blue" className="gap-1.5">
             <Loader2 className="spin size-3" strokeWidth={2} aria-hidden="true" />{runs.length} 名工人运行中
@@ -503,7 +509,8 @@ export function CollaborationStage({ state, onReplay, canSendMessage, enrichedTa
       </div>
       {workspace && <LiveRunControls key={JSON.stringify([workspace, task?.task_id])}
         workspace={workspace} taskId={task?.task_id} live={latest} workers={(enrichedTask ?? task)?.workers} />}
-      {canSendMessage && task && task.phase === phase && <ControlBar task={task} />}
+      {task && (task.phase === "awaiting_approval" || (canSendMessage && task.phase === phase)) &&
+        <ControlBar task={task} onOpenPlan={() => onOpenStage(task)} />}
     </Card>
   );
 }

@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import {
-  ArrowLeft, ChevronDown, Clock3, Coins, FileCode2, Folder, GitBranch, History, Layers,
+  ArrowLeft, ChevronDown, Clock3, Coins, FileCode2, FileText, Folder, GitBranch, History, Layers,
   Repeat, Search, ShieldCheck, Timer, X,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -12,6 +12,7 @@ import { Separator } from "@/components/ui/separator";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { taskFiles } from "@/domain/files/changes";
+import type { StageModals } from "@/hooks/useStageModals";
 import { cn } from "@/lib/utils";
 import { getTask } from "@/services/mcp";
 import type { DashboardState, ModelUsage, Phase, TaskCard, TaskKey, TaskRecord } from "@/schemas/dashboard";
@@ -20,6 +21,7 @@ import {
 } from "@/lib/format";
 import { CodexSpecs, ModelUsagePanel } from "@/components/shared/ModelUsagePanel";
 import { Notice } from "@/components/shared/Feedback";
+import { CompletionReportModal } from "@/components/shared/CompletionReportModal";
 import { FileChangesSection } from "@/components/files/FileDiffWorkbench";
 import { DepthBadge, PhaseBadge, TaskHeading } from "@/components/shared/TaskHeading";
 import { TimelineList } from "@/components/timeline/TimelineList";
@@ -283,8 +285,9 @@ function HistoryCard({ card, selected, onOpen }: { card: TaskCard; selected: boo
 }
 
 /** 同一任务更新时保留已展开的抽屉，不同任务切换时由父级按键重新挂载 */
-function Detail({ target, preview, revision, onBack }: {
+function Detail({ target, preview, revision, onBack, modals }: {
   target: TaskKey;
+  modals: StageModals;
   preview?: TaskCard;
   revision: string;
   onBack: () => void;
@@ -293,6 +296,11 @@ function Detail({ target, preview, revision, onBack }: {
   const [task, setTask] = useState<TaskRecord>();
   const [retry, setRetry] = useState(0);
   const [error, setError] = useState("");
+  const [filesOpen, setFilesOpen] = useState(false);
+  const filesRef = useRef<HTMLDivElement>(null);
+  const modal = task && modals.forTask(task);
+
+  useEffect(() => modals.close, [modals.close]);
 
   useEffect(() => {
     let active = true;
@@ -328,7 +336,11 @@ function Detail({ target, preview, revision, onBack }: {
         {error ? <Notice error={error} retry={() => setRetry(value => value + 1)} />
           : !task ? <Notice loading="正在读取历史任务" /> : <>
             <div className="bg-[color-mix(in_srgb,var(--canvas)_45%,var(--surface))] [&_.codex-specs]:gap-2 [&_.codex-specs]:px-[var(--pad)] [&_.codex-specs]:pb-3">
-              <TaskHeading task={task} phase={task.phase} />
+              <TaskHeading task={task} phase={task.phase}>
+                {task.phase === "done" && <Button size="sm" variant="outline" onClick={() => modals.open(task)}>
+                  <FileText aria-hidden="true" />查看总汇报
+                </Button>}
+              </TaskHeading>
               <div className="detail-context">
                 <Tooltip>
                   <TooltipTrigger delay={250} render={
@@ -345,8 +357,16 @@ function Detail({ target, preview, revision, onBack }: {
               <CodexSpecs rows={task.model_usage} model={task.codex_model}
                 effort={task.codex_effort || task.effort_override} withLogo />
             </div>
-            <FileChangesSection task={task} files={taskFiles(task)} revision={revision} />
+            <div ref={filesRef}>
+              <FileChangesSection task={task} files={taskFiles(task)} revision={revision}
+                open={filesOpen} onOpenChange={setFilesOpen} />
+            </div>
             <TimelineList task={task} revision={revision} />
+            {modal?.kind === "completed" && <CompletionReportModal key={modal.key} task={task}
+              celebrate={false} onClose={modals.close} onOpenFiles={() => {
+                setFilesOpen(true);
+                requestAnimationFrame(() => filesRef.current?.scrollIntoView({ block: "start" }));
+              }} />}
           </>}
       </div>
     </Card>
@@ -356,12 +376,13 @@ function Detail({ target, preview, revision, onBack }: {
 /** 回放可直接定位当前任务，即使它已不在最近 50 条摘要中 */
 interface HistoryProps {
   state: DashboardState;
+  modals: StageModals;
   initial?: TaskKey;
   revision: number;
 }
 
 /** 窄/中栏按列表和详情逐级查看，宽屏 (>=1120px) 保留双栏独立滚动 */
-export function HistoryView({ state, initial, revision }: HistoryProps): JSX.Element {
+export function HistoryView({ state, initial, revision, modals }: HistoryProps): JSX.Element {
   const [selection, setSelection] = useState(initial);
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState<Status>("all");
@@ -462,7 +483,7 @@ export function HistoryView({ state, initial, revision }: HistoryProps): JSX.Ele
           </section>
         )}
         {(wide || showDetail) && target && (
-          <Detail key={taskId(target)} target={target} preview={current} revision={detailVersion}
+          <Detail key={taskId(target)} target={target} preview={current} revision={detailVersion} modals={modals}
             onBack={() => setShowDetail(false)} />
         )}
         {wide && !target && (

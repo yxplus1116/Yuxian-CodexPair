@@ -9,6 +9,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { Progress } from "@/components/ui/progress";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useListMotion } from "@/hooks/useListMotion";
+import { workerOpenBasePath } from "@/domain/files/changes";
 import { cn, focusRing, reducedMotion } from "@/lib/utils";
 import type { TaskRecord, TimelineEvent } from "@/schemas/dashboard";
 import {
@@ -113,7 +114,9 @@ export interface WorkerBatchNodeProps {
   onOpenLog?: () => void;
 }
 
-function workerStatus({ isRunning, worker, latestDone }: WorkerRowData): { label: string; tone: Tone } {
+export function workerStatus({ isRunning, worker, latestDone }: Pick<WorkerRowData, "isRunning" | "worker" | "latestDone">): {
+  label: string; tone: Tone;
+} {
   if (isRunning) return { label: "运行中", tone: "blue" };
   if (worker.status === "merged") return { label: "已合并", tone: "green" };
   if (worker.status === "removed") return { label: "已清理", tone: "neutral" };
@@ -192,9 +195,9 @@ function WorkerTrigger({ row, index }: { row: WorkerRowData; index: number }): J
   const roundLabel = workerRoundLabel(row);
   const summary = !isRunning && workerSummary(row.latestTurn?.done ?? row.latestDone);
   return <CollapsibleTrigger type="button" className={cn(
-    "group/worker flex w-full flex-col items-stretch gap-2 rounded-none px-3.5 py-3 text-left",
-    isRunning ? "bg-[color-mix(in_srgb,var(--blue)_5.5%,var(--surface))]"
-      : "bg-card hover:bg-[color-mix(in_srgb,var(--accent)_55%,var(--card))]",
+    "group/worker flex w-full flex-col items-stretch gap-1.5 rounded-none px-3.5 pt-2.5 pb-2 text-left",
+    isRunning ? "bg-[color-mix(in_srgb,var(--blue)_4%,var(--surface))] hover:bg-[color-mix(in_srgb,var(--blue)_6%,var(--surface))]"
+      : "bg-card hover:bg-[color-mix(in_srgb,var(--accent)_24%,var(--card))]",
     focusRing, "focus-visible:ring-inset focus-visible:ring-offset-0",
   )}>
     <span className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
@@ -214,7 +217,10 @@ function WorkerTrigger({ row, index }: { row: WorkerRowData; index: number }): J
         {roundLabel && <Badge variant="secondary" shape="chip" className="whitespace-normal tabular-nums">
           {roundLabel}
         </Badge>}
-        <Badge tone={status.tone}><span className="truncate">{status.label}</span></Badge>
+        <Badge tone={status.tone} className={isRunning ? "gap-1" : undefined}>
+          {isRunning && <Loader2 className="size-3 shrink-0 animate-spin motion-reduce:animate-none" strokeWidth={2} aria-hidden="true" />}
+          <span className="truncate">{status.label}</span>
+        </Badge>
         {Boolean(worker.dirty) && !isRunning && worker.status !== "merged" && worker.status !== "removed" &&
           <Badge tone="amber" shape="chip">有未提交改动</Badge>}
       </span>
@@ -247,14 +253,15 @@ function TurnDetail({ event, role }: { event?: TimelineEvent; role: "dispatch" |
   const dispatch = role === "dispatch";
   const Logo = dispatch ? AntigravityLogo : CodexLogo;
   return <div className="mt-3.5 first:mt-0">
-    <div data-tone={dispatch ? "blue" : "green"} className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+    <div data-tone={dispatch ? "blue" : "green"}
+      className="mb-2 flex flex-wrap items-center justify-between gap-2 border-l-[3px] border-l-[var(--tone-accent)] pl-2.5 py-0.5">
       <span className="inline-flex min-w-0 items-center gap-1.5 text-[var(--accent-text)]">
-        <span className="inline-grid size-4 shrink-0 place-items-center [&_svg]:size-4" aria-hidden="true">
+        <span className="inline-grid size-[18px] shrink-0 place-items-center [&_svg]:size-[18px]" aria-hidden="true">
           <Logo />
         </span>
-        <strong className="text-[13px] font-semibold">{dispatch ? "Antigravity" : "Codex"}</strong>
+        <strong className="text-[15px] font-semibold leading-snug">{dispatch ? "Antigravity" : "Codex"}</strong>
         <span aria-hidden="true" className="opacity-45">·</span>
-        <span className="text-xs font-medium opacity-85">{dispatch ? "派工单" : "汇报"}</span>
+        <span className="text-[13px] font-medium opacity-85">{dispatch ? "派工单" : "汇报"}</span>
       </span>
       <time dateTime={event.timestamp} title={event.timestamp} className="text-xs tabular-nums text-muted-foreground">
         {fmtShortTime(event.timestamp)}
@@ -339,7 +346,7 @@ function WorkerRow({ row, index, task, revision }: WorkerContext & { row: Worker
       {canInspect && showDiff && row.inspectRunId && (
         <div className="mt-3 border-t border-[var(--rule)]">
           <FileDiffWorkbench key={row.inspectRunId} task={task} files={row.files} runId={row.inspectRunId}
-            openBasePath={worker.status === "removed" ? undefined : worker.worktree_path ?? undefined}
+            openBasePath={workerOpenBasePath(worker)}
             diffStat={worker.diff_stat}
             revision={row.isRunning && liveRun?.updated_at ? `${revision}/${liveRun.updated_at}` : revision}
             live={row.isRunning} />

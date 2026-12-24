@@ -123,6 +123,7 @@ const workerFields = {
 /** 历史卡片只返回候选摘要，运行中也可能尚无文件统计 */
 export const workerSchema = z.object({
   ...workerFields,
+  worktree_removed: z.boolean().optional(),
   worker_id: z.string().min(1),
   task_id: z.string().optional(),
   workspace_key: z.string().optional(),

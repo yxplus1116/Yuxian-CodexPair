@@ -62,6 +62,20 @@ function snapshotFiles(task: TaskRecord | Worker, events = new Map<string, Chang
   return files;
 }
 
+/** 交付只计父任务的采纳清单，不把各路候选补丁或缺失的行数计入总量。 */
+export function acceptedFileTotals(task: TaskRecord) {
+  const files = [...snapshotFiles(task).values()];
+  const totals = files.some(file => file.is_binary) ? {} : fileTotals(files);
+  return { ...totals, count: files.length };
+}
+
+export function workerOpenBasePath(
+  worker?: Pick<Worker, "status" | "worktree_path" | "worktree_removed">, fallbackPath?: string,
+): string | undefined {
+  if (worker?.status === "removed" || worker?.worktree_removed === true) return undefined;
+  return worker?.worktree_path || fallbackPath || undefined;
+}
+
 /** 列表顺序保持稳定，默认补丁优先真实父任务改动，其次按事件顺序选择候选。 */
 export function primarySource(sources: FileSource[]): FileSource {
   let latest: FileSource | undefined;
@@ -115,7 +129,7 @@ export function taskFiles(task: TaskRecord | Worker): ChangedFile[] {
     const snapshotRun = snapshot?.size ? worker?.run_id?.trim() || latest?.run_id : done?.run_id;
     const runId = [snapshotRun, done?.run_id, latest?.run_id, worker?.run_id].find(id => id?.trim()) || undefined;
     const label = worker?.worker_label?.trim() || events.find(event => event.worker_label?.trim())?.worker_label?.trim() || workerId;
-    const openBasePath = worker?.status === "removed" ? undefined : worker?.worktree_path || latest?.worktree_path || undefined;
+    const openBasePath = workerOpenBasePath(worker, latest?.worktree_path ?? undefined);
     for (const file of workerFiles.values()) {
       const { path, status, added, deleted, is_binary } = file;
       if (!files.has(path)) files.set(path, file);
