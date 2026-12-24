@@ -4,9 +4,9 @@ import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
 import { focusRing } from "@/lib/utils";
 import type { TimelineEvent } from "@/schemas/dashboard";
-import { fmtDuration, fmtShortTime, type Tone } from "../utils/format";
+import { fmtDuration, fmtShortTime, type Tone } from "@/lib/format";
 import { isDeliveryCompleted, timelineActor } from "./timelineActors";
-import { buildTimelineEntries, type TimelineEntry } from "./timelineEntries";
+import { buildTimelineEntries, type TimelineEntry } from "@/domain/timeline/entries";
 
 /** 事件保持归档顺序，选择后由所在视图负责切换页签和定位 */
 interface OverviewProps {

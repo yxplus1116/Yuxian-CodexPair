@@ -3,7 +3,7 @@ import { AlertCircle, Binary, Plus } from "lucide-react";
 import { alignChanges, type Pair } from "@/domain/files/diff";
 import type { FileDiff } from "@/schemas/dashboard";
 import { useReview } from "@/contexts/ReviewDraftsContext";
-import { checkDrafts, lineKey, patchAnchors, sameFile, type ReviewDraft, type ReviewFile } from "../utils/review";
+import { checkDrafts, lineKey, patchAnchors, sameFile, type ReviewDraft, type ReviewFile } from "@/domain/review";
 import { ReviewNote } from "./ReviewNotes";
 
 /** 索引只包含本文件通过签名核验的批注，避免逐行扫描全部草稿 */

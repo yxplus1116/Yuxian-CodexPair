@@ -11,8 +11,8 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { cn, focusRing, reducedMotion } from "@/lib/utils";
 import type { TaskRecord, TimelineEvent } from "@/schemas/dashboard";
 import {
-  fmtDuration, fmtShortTime, fmtTokens, readableSummary, structuredStatusMeta, usageTitle, type Tone,
-} from "../utils/format";
+  fmtDuration, fmtShortTime, fmtTokens, readableSummary, shortBranchName, structuredStatusMeta, usageTitle, type Tone,
+} from "@/lib/format";
 import { EventActions } from "./ArtifactModal";
 import { AntigravityLogo, CodexLogo } from "./BrandLogos";
 import { EventDetail } from "./EventDetail";
@@ -20,11 +20,11 @@ import { SessionButton } from "./Feedback";
 import { FileDiffWorkbench } from "./FileDiffWorkbench";
 import { Delta } from "./FileListView";
 import { timelineActor } from "./timelineActors";
-import type { WorkerBatchEntry, WorkerRowData, WorkerTurn } from "./timelineEntries";
-import { deriveEventTitle } from "./timelineTitles";
+import type { WorkerBatchEntry, WorkerRowData, WorkerTurn } from "@/domain/timeline/entries";
+import { deriveEventTitle } from "@/domain/timeline/titles";
 
 export type { LiveRun } from "@/schemas/dashboard";
-export { collectActiveRuns } from "./timelineEntries";
+export { collectActiveRuns } from "@/domain/timeline/entries";
 
 export interface WorkerAvatarProps {
   seed: string;
@@ -106,22 +106,6 @@ export function LiveElapsed({ startedEpoch, elapsedSec, className }: {
       {fmtDuration(seconds)}
     </span>
   );
-}
-
-/** 将旧版超长 codex-pair 托管分支名简写为 cp/<tag>/<worker>，新版短分支直接原样展示 */
-export function shortBranchName(branch: string): string {
-  const legacyDated = /^codex-pair\/\d{8}-\d{6}-([0-9a-fA-F]+)\/(.+)$/.exec(branch);
-  if (legacyDated) return `cp/${legacyDated[1]}/${legacyDated[2]}`;
-  const legacyManaged = /^codex-pair\/([^/]+)\/(.+)$/.exec(branch);
-  if (legacyManaged) {
-    const compact = `cp/${legacyManaged[1]}/${legacyManaged[2]}`;
-    return compact.length > 24 ? `…/${legacyManaged[2]}` : compact;
-  }
-  if (/^cp\/[^/]+\/[^/]+$/.test(branch)) return branch;
-  if (branch.length > 24 && branch.includes("/")) {
-    return `…/${branch.slice(branch.lastIndexOf("/") + 1)}`;
-  }
-  return branch;
 }
 
 export interface WorkerBatchNodeProps {

@@ -5,7 +5,7 @@ import {
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import type { CollabDepth, Phase, TaskRecord } from "@/schemas/dashboard";
-import { collabDepthsMeta, collabModes, fmtDuration, phases } from "../utils/format";
+import { collabDepthsMeta, collabModes, fmtDuration, phases } from "@/lib/format";
 import { SessionButton } from "./Feedback";
 
 /** 实时与回放使用相同的阶段名称和颜色 */

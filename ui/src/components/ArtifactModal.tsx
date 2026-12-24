@@ -8,13 +8,13 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { eventFiles, fileTotals, type ChangedFile } from "@/domain/files/changes";
 import { getArtifact } from "@/services/mcp";
 import type { Artifact, TaskRecord, TimelineEvent } from "@/schemas/dashboard";
-import { fmtDuration, fmtShortTime } from "../utils/format";
+import { fmtDuration, fmtShortTime } from "@/lib/format";
 import { CopyButton, Notice } from "./Feedback";
 import { FileDiffWorkbench } from "./FileDiffWorkbench";
 import { Delta } from "./FileListView";
 import { MarkdownView } from "./MarkdownView";
 import { TerminalLogView } from "./TerminalLogView";
-import { buildDispatchKindMap, deriveEventTitle } from "./timelineTitles";
+import { buildDispatchKindMap, deriveEventTitle } from "@/domain/timeline/titles";
 
 /** 同一组定义驱动时间轴按钮和弹窗标签，缺失的材料不提供入口 */
 const tabs = [

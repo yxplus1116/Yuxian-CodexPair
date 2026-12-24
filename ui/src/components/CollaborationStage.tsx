@@ -10,11 +10,11 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { cn, focusRing } from "@/lib/utils";
 import { AntigravityLogo, CodexLogo } from "./BrandLogos";
 import type { DashboardState, LiveStatus, Phase, TaskKey, TaskRecord, TimelineEvent } from "@/schemas/dashboard";
-import { fmtDuration, phases, readableSummary, structuredStatusMeta, type Tone } from "../utils/format";
+import { fmtDuration, phases, readableSummary, structuredStatusMeta, type Tone } from "@/lib/format";
 import { CodexSpecs } from "./ModelUsagePanel";
 import { TaskHeading } from "./TaskHeading";
 import { ControlBar, LiveRunControls } from "./ControlBar";
-import { buildTimelineEntries, type WorkerBatchEntry, type WorkerRowData } from "./timelineEntries";
+import { buildTimelineEntries, type WorkerBatchEntry, type WorkerRowData } from "@/domain/timeline/entries";
 import { LiveElapsed, WorkerAvatar } from "./WorkerLanes";
 
 /** 交接方向与状态共用任务阶段，审批中不传输信号 */

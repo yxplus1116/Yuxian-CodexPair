@@ -17,7 +17,7 @@ import { getTask } from "@/services/mcp";
 import type { DashboardState, ModelUsage, Phase, TaskCard, TaskKey, TaskRecord } from "@/schemas/dashboard";
 import {
   exactTokens, fmtDuration, fmtRelativeTime, fmtShortTime, fmtTokens, sumConsumedTokens,
-} from "../utils/format";
+} from "@/lib/format";
 import { CodexSpecs, ModelUsagePanel } from "./ModelUsagePanel";
 import { Notice } from "./Feedback";
 import { FileChangesSection } from "./FileDiffWorkbench";

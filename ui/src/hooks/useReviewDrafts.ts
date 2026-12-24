@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from "react";
 import type { Delivery, ReviewState } from "@/contexts/ReviewDraftsContext";
 import type { HostCapabilities, TaskKey } from "@/schemas/dashboard";
-import type { ReviewAnchor, ReviewDraft, ReviewFile } from "@/utils/review";
+import type { ReviewAnchor, ReviewDraft, ReviewFile } from "@/domain/review";
 
 /** 输入缓冲跟随 App 生存，逐字输入不必重绘整份代码和时间轴 */
 export function useReviewDrafts(capabilities: HostCapabilities): ReviewState {

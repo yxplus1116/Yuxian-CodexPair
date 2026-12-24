@@ -22,7 +22,7 @@ import { deletePlaybookItem, getPlaybook, savePlaybookItem } from "@/services/mc
 import {
   playbookCategory, type PlaybookItem, type PlaybookResponse, type PlaybookSummary, type Workspace,
 } from "@/schemas/dashboard";
-import { fmtRelativeTime, fmtShortTime, type Tone } from "../utils/format";
+import { fmtRelativeTime, fmtShortTime, type Tone } from "@/lib/format";
 import { CopyButton, Notice } from "./Feedback";
 
 /** 类别取自服务端枚举，新建和筛选共用同一套文案与语义色 */

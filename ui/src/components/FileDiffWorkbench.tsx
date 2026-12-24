@@ -14,7 +14,7 @@ import { fileTotals, primarySource, projectFile, type ChangedFile } from "@/doma
 import { fileKind } from "@/domain/files/gitStatus";
 import { getFileDiff, openFile } from "@/services/mcp";
 import { useReview } from "@/contexts/ReviewDraftsContext";
-import { sameTask, type ReviewDraft } from "../utils/review";
+import { sameTask, type ReviewDraft } from "@/domain/review";
 import type { FileDiff, TaskRecord } from "@/schemas/dashboard";
 import { DiffView } from "./DiffView";
 import { DraftBar } from "./ReviewNotes";

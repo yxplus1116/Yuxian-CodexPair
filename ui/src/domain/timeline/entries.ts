@@ -1,9 +1,9 @@
 import { eventFiles, fileTotals, taskFiles, type ChangedFile } from "@/domain/files/changes";
 import type { LiveRun, LiveStatus, TaskRecord, TimelineEvent, TokenUsage, Worker } from "@/schemas/dashboard";
-import { consumedTokens } from "../utils/format";
+import { consumedTokens } from "@/lib/format";
 import {
   buildDispatchKindMap, deriveBatchTitle, deriveEventTitle, deriveLiveRunTitle, resolveRoundNum,
-} from "./timelineTitles";
+} from "./titles";
 
 export interface WorkerTurn {
   runId: string;

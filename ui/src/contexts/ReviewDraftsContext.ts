@@ -1,6 +1,6 @@
 import { createContext, useContext, type Dispatch, type SetStateAction } from "react";
 import type { HostCapabilities, TaskKey } from "@/schemas/dashboard";
-import type { ReviewAnchor, ReviewDraft, ReviewFile } from "@/utils/review";
+import type { ReviewAnchor, ReviewDraft, ReviewFile } from "@/domain/review";
 
 /** 发送状态随面板保留，切换工作台不能重复发起同一次请求 */
 export type Delivery = "send" | "attach" | "detach" | undefined;

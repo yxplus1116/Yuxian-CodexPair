@@ -1,5 +1,5 @@
 import type { LiveRun, TimelineEvent } from "@/schemas/dashboard";
-import { formatDurationInText } from "../utils/format";
+import { formatDurationInText } from "@/lib/format";
 
 export type DispatchKindMap = ReadonlyMap<string, string>;
 

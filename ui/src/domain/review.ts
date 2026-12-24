@@ -1,5 +1,5 @@
 import type { FileDiff, TaskKey, TaskRecord } from "@/schemas/dashboard";
-import { taskReference } from "./format";
+import { taskReference } from "@/lib/format";
 
 /** 任务视图没有轮次，空串与按轮次读取的快照严格隔离 */
 export interface ReviewFile extends TaskKey {

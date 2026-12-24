@@ -170,3 +170,19 @@ export function fmtRelativeTime(iso: string, now = Date.now()): string {
   if (minutes < 1440) return `${Math.floor(minutes / 60)} 小时前`;
   return fmtShortTime(iso).slice(0, 11);
 }
+
+/** 将旧版超长 codex-pair 托管分支名简写为 cp/<tag>/<worker>，新版短分支直接原样展示 */
+export function shortBranchName(branch: string): string {
+  const legacyDated = /^codex-pair\/\d{8}-\d{6}-([0-9a-fA-F]+)\/(.+)$/.exec(branch);
+  if (legacyDated) return `cp/${legacyDated[1]}/${legacyDated[2]}`;
+  const legacyManaged = /^codex-pair\/([^/]+)\/(.+)$/.exec(branch);
+  if (legacyManaged) {
+    const compact = `cp/${legacyManaged[1]}/${legacyManaged[2]}`;
+    return compact.length > 24 ? `…/${legacyManaged[2]}` : compact;
+  }
+  if (/^cp\/[^/]+\/[^/]+$/.test(branch)) return branch;
+  if (branch.length > 24 && branch.includes("/")) {
+    return `…/${branch.slice(branch.lastIndexOf("/") + 1)}`;
+  }
+  return branch;
+}

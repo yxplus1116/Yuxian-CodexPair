@@ -2,7 +2,7 @@ import { FileCode2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import type { ChangedFile } from "@/domain/files/changes";
 import { fileKind } from "@/domain/files/gitStatus";
-import type { Tone } from "@/utils/format";
+import type { Tone } from "@/lib/format";
 
 /** 列表和差异标题沿用同一个 Git 徽标 */
 export function GitStatus({ status }: { status: string }): JSX.Element {

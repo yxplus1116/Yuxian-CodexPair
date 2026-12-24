@@ -4,7 +4,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { getArtifact } from "@/services/mcp";
 import type { Artifact } from "@/schemas/dashboard";
-import type { Tone } from "../utils/format";
+import type { Tone } from "@/lib/format";
 import { CopyButton } from "./Feedback";
 
 /** 实时尾部默认跟随新行，历史归档默认从第一行开始 */

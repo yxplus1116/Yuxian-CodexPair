@@ -8,7 +8,7 @@ import { Feedback } from "@/contexts/FeedbackContext";
 import { attachModelContext, clearModelContext, sendChatMessage } from "@/services/mcp";
 import { useReview } from "@/contexts/ReviewDraftsContext";
 import type { TaskRecord } from "@/schemas/dashboard";
-import { formatDrafts, sameTask, type ReviewDraft } from "../utils/review";
+import { formatDrafts, sameTask, type ReviewDraft } from "@/domain/review";
 import { CopyButton } from "./Feedback";
 
 /** 代码行和过期批注使用同一编辑器，取消修改时保留上次保存的内容 */

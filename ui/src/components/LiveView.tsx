@@ -15,7 +15,7 @@ import { CopyButton } from "./Feedback";
 import { FileDiffWorkbench } from "./FileDiffWorkbench";
 import { MarkdownView } from "./MarkdownView";
 import { TerminalLogView } from "./TerminalLogView";
-import { buildTimelineEntries, collectActiveRuns } from "./timelineEntries";
+import { buildTimelineEntries, collectActiveRuns } from "@/domain/timeline/entries";
 import { TimelineList, TimelineSort, type TimelineJump } from "./TimelineList";
 import { TimelineOverviewTrigger } from "./TimelineOverview";
 
